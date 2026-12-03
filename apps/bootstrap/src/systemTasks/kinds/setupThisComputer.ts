@@ -16,6 +16,8 @@ import {
 } from '@happier-dev/protocol';
 import {
   ensureHappierCliPathExposure,
+  HappierUpdatesDisabledError,
+  readDefaultManagedReleaseChannelSync,
   removeHappierCliPathExposure,
   resolveFirstPartyInstallLayout,
   writeHappierCliChoice,
@@ -51,7 +53,7 @@ import {
   readPinnedServiceInventory,
   relayUrlsOverlap,
 } from '../localDaemonCli.js';
-import type { LocalFirstPartyCommandProvenance } from '../localFirstPartyCommand.js';
+import { resolveInstalledLocalFirstPartyCommand, type LocalFirstPartyCommandProvenance } from '../localFirstPartyCommand.js';
 import { ACCEPTED_BOOTSTRAP_CHANNELS, normalizeBootstrapChannel } from '../taskRuntime.js';
 
 export type SetupThisComputerParams = Readonly<{
@@ -310,6 +312,13 @@ export function createSetupThisComputerKind(
           );
         }
         throwIfCancelled(ctx.signal);
+        if (answer === 'managed' && resolveInstalledLocalFirstPartyCommand({
+          componentId: 'happier-cli', processEnv: process.env,
+          releaseRing: readDefaultManagedReleaseChannelSync({ processEnv: process.env }),
+        })?.provenance !== 'managed') {
+          const error = new HappierUpdatesDisabledError();
+          throw new systemTasks.SystemTaskExecutionError(error.code, error.message);
+        }
         if (answer === 'own' && question.keepBlockedBy) {
           // RV3-1: the question said keeping this CLI cannot make the terminal run it (a managed CLI
           // Happier did not expose answers first), so "own" is not an answer it offered.

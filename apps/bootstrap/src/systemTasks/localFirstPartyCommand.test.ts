@@ -13,7 +13,7 @@ describe('ensureLocalFirstPartyComponentCommand', () => {
         vi.clearAllMocks();
     });
 
-    it('records the actual custom home before Desktop acquisition and retains sharing across apps', async () => {
+    it('records an externally installed custom home and retains sharing across apps', async () => {
         const rootDir = mkdtempSync(join(tmpdir(), 'hsetup-desktop-home-'));
         const happyHomeDir = join(rootDir, 'custom-home');
         const stateDir = join(rootDir, 'desktop-state');
@@ -33,10 +33,8 @@ describe('ensureLocalFirstPartyComponentCommand', () => {
         chmodSync(join(payloadRoot, binaryName), 0o755);
         const params = { componentId: 'happier-cli' as const, releaseRing: 'stable' as const, processEnv };
         try {
-            await ensureLocalFirstPartyComponentCommand(params, {
-                // The verified download is the external boundary; installation and resolution stay real.
-                preparePayload: async () => ({ versionId: '0.2.21', payloadRoot, cleanup: async () => {} }),
-            });
+            await installVersionedPayload({ componentId: 'happier-cli', versionId: '0.2.21', payloadRoot, releaseRing: 'stable', processEnv, desktopBundleId: bundleId });
+            await ensureLocalFirstPartyComponentCommand(params);
             const statePath = join(stateDir, 'desktop-installations.json');
             expect(existsSync(statePath)).toBe(true);
             expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual({
@@ -55,7 +53,7 @@ describe('ensureLocalFirstPartyComponentCommand', () => {
         }
     });
 
-    it('keeps non-CLI acquisition failures provider-neutral', async () => {
+    it('refuses missing first-party server acquisition before callbacks', async () => {
         const rootDir = mkdtempSync(join(tmpdir(), 'hsetup-server-acquisition-failure-'));
         const preparePayload = vi.fn(async () => {
             throw new Error('release unavailable');
@@ -73,7 +71,7 @@ describe('ensureLocalFirstPartyComponentCommand', () => {
             }, {
                 preparePayload,
                 installPayload: vi.fn(),
-            })).rejects.toMatchObject({ code: 'first_party_component_install_failed' });
+            })).rejects.toMatchObject({ code: 'happier_updates_disabled' });
         } finally {
             rmSync(rootDir, { recursive: true, force: true });
         }
@@ -225,6 +223,7 @@ describe('ensureLocalFirstPartyComponentCommand', () => {
                 processEnv: { HAPPIER_HOME_DIR: happyHomeDir, HAPPIER_STACK_REPO_DIR: repoRoot },
             })).toEqual({ command: repoPath, provenance: 'override' });
 
+            await writeHappierCliChoice({ choice: { mode: 'managed' }, processEnv: { HAPPIER_HOME_DIR: happyHomeDir } });
             expect(resolveExplicitOrInstalledLocalFirstPartyCommand({
                 componentId: 'happier-cli',
                 releaseRing: 'preview',
@@ -253,7 +252,7 @@ describe('ensureLocalFirstPartyComponentCommand', () => {
             // Nobody was asked yet: the CLI on PATH answers, so no read acquires a second one.
             expect(resolve()).toEqual({ command: npmHappier, provenance: 'override' });
 
-            // "Let Happier manage it" with nothing installed yet: acquisition runs.
+            // A historical managed choice with nothing installed does not fall back to the foreign CLI.
             await writeHappierCliChoice({ choice: { mode: 'managed' }, processEnv });
             expect(resolve()).toBeNull();
 

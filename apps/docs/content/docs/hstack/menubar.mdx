@@ -46,7 +46,7 @@ The menu supports two modes:
 - **Selfhost mode** (`selfhost`): lightweight “control panel” for running Happier.
   - Shows only the main stack essentials (Server/Daemon/Autostart/Tailscale) plus a small **Maintenance** section.
   - Hides developer-oriented sections like stacks enumeration, git/worktrees, and worktree tooling.
-- **Dev mode** (`dev`): full stack control plane (stacks + Components (git/worktrees)).
+- **Dev mode** (`dev`): full stack control plane (stacks + Components (git/worktrees)). Its explicit Git/worktree actions remain contributor operations, not a Happier runtime updater. Bootstrap consumes existing source only; missing-runtime guidance requires external custom deployment, never an official-latest installer.
 
 ### How to switch modes
 
@@ -187,12 +187,9 @@ Notes:
 
 ## Maintenance (selfhost mode)
 
-In **selfhost** mode, the menu includes a **Maintenance** section that can:
+In this unreleased custom development build, **Maintenance** keeps diagnostic and restart actions for the already installed runtime. It does not read historical update caches, show update availability, or offer `hstack self check` / `hstack self update`.
 
-- show whether a `hstack` update is available (from cached `~/.happier-stack/cache/update.json`)
-- run:
-  - `hstack self check`
-  - `hstack self update`
+Ordinary menu refresh, daemon recovery and service restart remain available; none acquires a new Happier version. Replacing the runtime requires separately authorized external deployment of a fixed custom package. See the [custom update policy](/releases/updates).
 
 ## Terminal preference for interactive actions
 

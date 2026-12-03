@@ -73,6 +73,7 @@ export function registerExecutionRunHandlers(
     parentProvider: ACPProvider;
     createBackend: (opts: {
       runId?: string;
+      authorizeMemory?: RpcHandlerContext['authorizeMemory'];
       backendId: string;
       backendTarget?: BackendTargetRefV1;
       permissionMode: string;
@@ -179,13 +180,14 @@ export function registerExecutionRunHandlers(
     return resolveCliFeatureDecision({ featureId: 'execution.runs', env: process.env }).state === 'enabled';
   }
 
-  async function startRun(raw: unknown): Promise<
+  async function startRun(raw: unknown, context?: RpcHandlerContext): Promise<
     | ({ ok: true } & ExecutionRunStartResult)
     | { ok: false; error: string; errorCode: string }
   > {
     if (!isExecutionRunsEnabled()) return executionRunsDisabled();
     const parsed = ExecutionRunStartRequestSchema.safeParse(raw);
     if (!parsed.success) return invalidParams();
+    const { waitForCompletion: _waitForCompletion, waitTimeoutSeconds: _waitTimeoutSeconds, ...startRequest } = parsed.data;
     const startRequestFingerprint = parsed.data.startRequestId
       ? fingerprintExecutionRunStartRequest(parsed.data)
       : undefined;
@@ -296,7 +298,7 @@ export function registerExecutionRunHandlers(
     try {
       const accountSettings = await ctx.resolveAccountSettings?.() ?? null;
       const startParams: any = {
-        ...(parsed.data as any),
+        ...startRequest,
         ...(startRequestFingerprint ? { startRequestFingerprint } : {}),
         ...(hasNormalizedReviewIntentInput ? { intentInput: normalizedReviewIntentInput } : {}),
       };
@@ -393,7 +395,7 @@ export function registerExecutionRunHandlers(
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      } as any);
+      } as any, context);
       return { ok: true, ...started };
     } catch (error) {
       // ER-CS: the run never started; release the daemon-side registration + materialized root now
@@ -417,14 +419,25 @@ export function registerExecutionRunHandlers(
     }
   }
 
-  rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async (raw: unknown) => {
-    const started = await startRun(raw);
+  rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async (
+    raw: unknown,
+    _legacyLocalOptions?: undefined,
+    context?: RpcHandlerContext,
+  ) => {
+    context?.signal.throwIfAborted();
+    const started = await startRun(raw, context);
     if (!started.ok) return started;
+    // startRun has validated the request; observation uses the same canonical wait owner.
+    const request = ExecutionRunStartRequestSchema.parse(raw);
+    const wait = request.waitForCompletion === true
+      ? await waitForRun({ runId: started.runId, timeoutSeconds: request.waitTimeoutSeconds }, context)
+      : undefined;
     return {
       runId: started.runId,
       callId: started.callId,
       sidechainId: started.sidechainId,
       ...(started.requestedConfiguration ? { requestedConfiguration: started.requestedConfiguration } : {}),
+      ...(request.waitForCompletion === true ? { wait } : {}),
     };
   });
 
@@ -443,11 +456,7 @@ export function registerExecutionRunHandlers(
     return result ?? { ok: false, error: 'Not found', errorCode: 'execution_run_not_found' };
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, async (
-    raw: unknown,
-    _legacyLocalOptions?: undefined,
-    context?: RpcHandlerContext,
-  ) => {
+  async function waitForRun(raw: unknown, context?: RpcHandlerContext) {
     if (!isExecutionRunsEnabled()) return { ok: false, code: 'execution_run_not_allowed', message: 'Execution runs feature disabled' };
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, code: 'execution_run_invalid_action_input', message: 'Invalid params' };
     const request = raw as Record<string, unknown>;
@@ -518,7 +527,13 @@ export function registerExecutionRunHandlers(
       };
     }
     return { ok: false, code: 'execution_run_failed', message: 'Execution run wait ended before terminal state' };
-  });
+  }
+
+  rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, async (
+    raw: unknown,
+    _legacyLocalOptions?: undefined,
+    context?: RpcHandlerContext,
+  ) => await waitForRun(raw, context));
 
   rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, async (raw: unknown) => {
     if (!isExecutionRunsEnabled()) return executionRunsDisabled();

@@ -11,7 +11,7 @@ import { auth } from "@/app/auth/auth";
 import { decrementWebSocketConnection, incrementWebSocketConnection, websocketEventsCounter } from "../monitoring/metrics2";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import { usageHandler } from "./socket/usageHandler";
-import { rpcHandler } from "./socket/rpcHandler";
+import { registerSocketRpcMemoryRootRevalidation, rpcHandler } from "./socket/rpcHandler";
 import { pingHandler } from "./socket/pingHandler";
 import { sessionUpdateHandler } from "./socket/sessionUpdateHandler";
 import { machineUpdateHandler } from "./socket/machineUpdateHandler";
@@ -19,7 +19,7 @@ import { machineTransferHandler } from "./socket/machineTransferHandler";
 import { artifactUpdateHandler } from "./socket/artifactUpdateHandler";
 import { accessKeyHandler } from "./socket/accessKeyHandler";
 import { getSocketRooms } from "./socketRooms";
-import { CONNECTED_SERVICE_READER_SUPPORT_SOCKET_AUTH_FIELD, readConnectedServiceReaderSupport } from "@happier-dev/protocol";
+import { CONNECTED_SERVICE_READER_SUPPORT_SOCKET_AUTH_FIELD, readConnectedServiceReaderSupport, SESSION_UPDATE_INTEREST_SOCKET_AUTH_FIELD, LIVE_TRANSCRIPT_DISABLED_SOCKET_AUTH_FIELD } from "@happier-dev/protocol";
 import {
     SOCKET_RPC_DEFAULT_MAX_HTTP_BUFFER_BYTES,
     SOCKET_RPC_PING_INTERVAL_MS,
@@ -142,6 +142,7 @@ export function startSocket(app: Fastify) {
     }
 
     let rpcListeners = new Map<string, Map<string, Socket>>();
+    if (shouldEnableRedisAdapter) registerSocketRpcMemoryRootRevalidation(io, rpcListeners);
     const machineSocketOwnershipRegistry = createMachineSocketOwnershipRegistry({
         io,
         config: shouldEnableRedisAdapter ? { enabled: true, instanceId } : { enabled: false },
@@ -320,22 +321,26 @@ export function startSocket(app: Fastify) {
                 machineId
             };
         } else {
+            const interest: unknown = socket.handshake.auth[SESSION_UPDATE_INTEREST_SOCKET_AUTH_FIELD];
             connection = {
                 connectionType: 'user-scoped',
                 socket,
-                userId
+                userId,
+                ...(clientType === 'user-scoped' && typeof interest === 'string' && interest.trim() && interest === interest.trim()
+                    ? { sessionUpdateInterest: interest }
+                    : {}),
+                ...(clientType === 'user-scoped' && socket.handshake.auth[LIVE_TRANSCRIPT_DISABLED_SOCKET_AUTH_FIELD] === true
+                    ? { liveTranscriptDisabled: true }
+                    : {}),
             };
         }
         eventRouter.addConnection(userId, connection);
         incrementWebSocketConnection(connection.connectionType);
 
-        // Join Socket.IO rooms for multi-process fanout (Phase 5).
-        // Note: we keep the existing in-memory routing for now; rooms are a forward-compat hook.
+        // Join Socket.IO rooms for multi-process fanout.
         socket.join(getSocketRooms({
-            userId,
+            ...connection,
             clientType: metadata.clientType,
-            sessionId,
-            machineId,
             connectedServiceIds: socketData.connectedServiceIds,
         }));
 

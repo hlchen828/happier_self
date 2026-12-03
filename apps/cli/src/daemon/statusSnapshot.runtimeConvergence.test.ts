@@ -138,7 +138,7 @@ describe('readDaemonStatusSnapshot runtimeConvergence', () => {
     }));
   }
 
-  it('names the validated account and reports the cached CLI update of this channel without a network check', async () => {
+  it('names the validated account while ignoring cached CLI update reminders', async () => {
     const relayUrl = await startRelay('acct_b', { username: 'bea' });
     await seedHome({ relayUrl, accountId: 'acct_b', machineId: 'machine-b' });
     const cacheFile = `${configuration.happyHomeDir}/cache/${configuration.publicReleaseRing === 'stable' ? 'update.json' : `update.${configuration.publicReleaseRing === 'publicdev' ? 'dev' : 'preview'}.json`}`;
@@ -160,8 +160,8 @@ describe('readDaemonStatusSnapshot runtimeConvergence', () => {
     expect(snapshot.auth.accountLabel).toBe('bea');
     expect(snapshot.cliUpdate).toEqual({
       currentVersion: configuration.currentCliVersion,
-      latestVersion: latest,
-      updateAvailable: true,
+      latestVersion: null,
+      updateAvailable: false,
       // K5: the same facts every daemon publishes in its machine metadata. A test process runs
       // from the repo, not a managed install, so it names no update command and no remote update.
       channel: configuration.publicReleaseRing === 'publicdev' ? 'dev' : configuration.publicReleaseRing,

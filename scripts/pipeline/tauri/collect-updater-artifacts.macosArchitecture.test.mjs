@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-test('collection rejects a macOS updater whose app or hsetup cannot run on the advertised architecture', { skip: process.platform === 'win32' }, (t) => {
+test('collection rejects a macOS installer whose app or hsetup cannot run on the advertised architecture', { skip: process.platform === 'win32' }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-macos-arch-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const binDir = path.join(root, 'bin');
   fs.mkdirSync(binDir);
   // lipo is an Apple OS boundary unavailable on Linux. Its fixture reports the
-  // architectures of the extracted executable; archive extraction stays real.
+  // architectures of the built executable; installer/app filesystem traversal stays real.
   fs.writeFileSync(path.join(binDir, 'lipo'), `#!${process.execPath}
 const fs = require('node:fs');
 if (process.argv[2] !== '-archs') process.exit(2);
@@ -37,9 +37,7 @@ process.stdout.write(fs.readFileSync(process.argv[3], 'utf8'));
     fs.mkdirSync(macosDir, { recursive: true });
     fs.writeFileSync(path.join(macosDir, 'happier-desktop-preview'), appArch);
     if (helperArch !== null) fs.writeFileSync(path.join(macosDir, 'hsetup'), helperArch);
-    const archive = path.join(bundleDir, 'Happier.app.tar.gz');
-    execFileSync('tar', ['-czf', archive, '-C', bundleDir, 'Happier (preview).app']);
-    fs.writeFileSync(`${archive}.sig`, 'signature');
+    fs.writeFileSync(path.join(bundleDir, 'Happier.dmg'), 'custom-dmg');
     const result = spawnSync(process.execPath, [script, '--environment', 'preview', '--platform-key', platformKey,
       '--ui-version', '0.2.12', '--tauri-target', triple, '--ui-dir', uiDir], {
       cwd: fixtureRoot, encoding: 'utf8', env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },

@@ -3,12 +3,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { UpdatesSummary } from '@/updates/items/buildUpdatesSummary';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { UpdatesPopoverButton } from './UpdatesPopoverButton';
-import { UpdateRow } from './UpdateRow';
 import { UpdatesContent } from './UpdatesContent';
 import { useUpdatesContentModel, type UpdatesContentModel } from '@/updates/useUpdatesContentModel';
 
@@ -142,13 +142,17 @@ describe('UpdatesPopoverButton', () => {
         const screen = await renderScreen(<UpdatesPopoverButton summary={FAILED} variant="icon" testID="pill" />);
         const pill = screen.findByTestId('pill');
         expect(pill?.props.accessibilityLabel).toBe('updates.a11y.pillFailed');
-        expect(screen.findAllByTestId('pill').find((node) => node.props.webTooltip)?.props.webTooltip).toBe('updates.pill.failed');
+        await act(async () => { pill?.props.onHoverIn?.(); });
+        const tooltips = screen.findAllByType(DeferredAnchoredTooltip);
+        expect(tooltips).toHaveLength(1);
+        expect(tooltips[0]!.props.label).toBe(pill?.props.accessibilityLabel);
+        await act(async () => { pill?.props.onHoverOut?.(); });
         // No words in the chrome: only the mark and the count.
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props?.children === 'updates.pill.failed')).toHaveLength(0);
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props?.children === '3').length).toBeGreaterThan(0);
     });
 
-    it('pressing Update on another machine runs it inline: no confirmation, the popover stays open', async () => {
+    it('never renders or executes a Happier update from stale remote machine metadata', async () => {
         modal.confirm.mockClear();
         rpc.invoke.mockClear();
         machinesState.value = [{
@@ -166,9 +170,9 @@ describe('UpdatesPopoverButton', () => {
             await act(async () => {
                 await screen.findByTestId('pill')?.props.onPress({});
             });
-            await screen.pressByTestIdAsync('updates.row.studio:happier-cli.action');
+            expect(screen.findAllByTestId('updates.row.studio:happier-cli')).toHaveLength(0);
             expect(modal.confirm).not.toHaveBeenCalled();
-            expect(rpc.invoke).toHaveBeenCalledWith('studio', expect.objectContaining({ id: 'tool.systemTasks', method: 'start' }), expect.anything());
+            expect(rpc.invoke).not.toHaveBeenCalled();
             expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
         } finally {
             machinesState.value = [];
@@ -184,70 +188,47 @@ describe('UpdatesPopoverButton', () => {
         const pending = new Promise<void>((resolve) => { release = resolve; });
         function Screen() { return <UpdatesContent model={useUpdatesContentModel()} presentation="screen" />; }
         const screen = await renderScreen(<Screen />);
-        rpc.detect.mockImplementationOnce(async () => {
-            await pending;
-            return { supported: true, response: { protocolVersion: 1, results: { 'tool.systemTasks': { ok: true, checkedAt: Date.now(), data: { kinds: ['cli.update.v1'] } } } } };
+        const detect = rpc.detect.getMockImplementation()!;
+        rpc.detect.mockImplementation(async (machineId, request, ...args) => {
+            if (machineId === 'check-busy'
+                && typeof request === 'object' && request !== null
+                && 'bypassCache' in request && request.bypassCache === true) {
+                await pending;
+            }
+            return detect(machineId, request, ...args);
         });
         try {
             await act(async () => { screen.findByTestId('updates.checkNow')?.props.onPress(); });
-            const hasSpinner = screen.findAllByTestId('updates.checkNow.spinner').length > 0;
-            const busy = screen.findByTestId('updates.checkNow')?.props.accessibilityState?.busy;
+            await vi.waitFor(() => expect(rpc.detect).toHaveBeenCalledWith(
+                'check-busy', expect.objectContaining({ bypassCache: true }), expect.anything(),
+            ));
+            expect(screen.findAllByTestId('updates.checkNow.spinner').length).toBeGreaterThan(0);
+            expect(screen.findByTestId('updates.checkNow')?.props.accessibilityState?.busy).toBe(true);
             await act(async () => { release(); });
-            expect(hasSpinner).toBe(true);
-            expect(busy).toBe(true);
             expect(screen.findAllByTestId('updates.checkNow.spinner')).toHaveLength(0);
-        } finally { release(); machinesState.value = []; await screen.unmount(); }
-    });
-
-    it('the row\'s session-impact note is part of its accessible name', async () => {
-        const item = {
-            id: 'studio:happier-cli', subject: { kind: 'happier-cli' }, machineId: 'studio', title: 'Happier CLI',
-            currentVersion: '0.2.12', latestVersion: '0.2.13', state: 'available', progressPercent: null, step: null,
-            managedBy: 'happier', action: { kind: 'run', verb: 'update' }, failure: null, skipped: false,
-        } as const;
-        const screen = await renderScreen(
-            <UpdateRow item={item} where="studio" presentation="popover" secondaryAction={false} onRun={() => {}} sessionsRunning />,
-        );
-        const labels = screen.findAll((node) => typeof node.props?.accessibilityLabel === 'string').map((node) => String(node.props.accessibilityLabel));
-        expect(labels.some((label) => label.includes('updates.row.restartsService'))).toBe(true);
-    });
-
-    it('shows session impact by item machine identity, including this computer', async () => {
-        const item = {
-            id: 'local:happier-cli', subject: { kind: 'happier-cli' }, machineId: 'local', title: 'Happier CLI',
-            currentVersion: '0.2.12', latestVersion: '0.2.13', state: 'available', progressPercent: null, step: null,
-            managedBy: 'happier', action: { kind: 'run', verb: 'update' }, failure: null, skipped: false,
-        } as const;
-        const model: UpdatesContentModel = {
-            summary: { ...TWO, actionableCount: 1 },
-            groups: [{ id: 'this-computer', kind: 'thisComputer', machineName: 'local', machineId: 'unrelated-group-id', online: true, items: [item] }],
-            checkedAt: null, uncheckedMachineCount: 0, sessionsRunningOn: new Set(['local']),
-            runItem: async () => {}, updateAll: async () => {}, stopAfterCurrent: () => {}, batch: null,
-            checking: false, checkNow: () => {}, skipAppVersion: null, openWhatsNew: () => {}, whatsNewUnread: false,
-        };
-        const screen = await renderScreen(<UpdatesContent model={model} presentation="popover" />);
-        const hasNote = () => screen.findAll((node) => typeof node.props?.accessibilityLabel === 'string')
-            .some((node) => String(node.props.accessibilityLabel).includes('updates.row.restartsService'));
-        expect(hasNote()).toBe(true);
-        await screen.update(<UpdatesContent model={{ ...model, sessionsRunningOn: new Set(['unrelated-group-id']) }} presentation="popover" />);
-        expect(hasNote()).toBe(false);
+        } finally {
+            release();
+            rpc.detect.mockImplementation(detect);
+            machinesState.value = [];
+            await screen.unmount();
+        }
     });
 
     it.each(['unknown', 'unchecked', 'checking'] as const)('keeps a %s CLI row visible in the popover instead of collapsing it as current', async (state) => {
         const item = {
-            id: 'windows:happier-cli', subject: { kind: 'happier-cli' }, machineId: 'windows', title: 'Happier CLI',
+            id: 'windows:installable:gh', subject: { kind: 'installable', key: 'gh' }, machineId: 'windows', title: 'GitHub CLI',
             currentVersion: '0.2.16-dev.9', latestVersion: '0.2.16-dev.9', state, progressPercent: null, step: null,
-            managedBy: 'happier', action: { kind: 'manual', command: 'hdev self update' }, failure: null, skipped: false,
+            managedBy: 'happier', action: { kind: 'manual', command: 'brew upgrade gh' }, failure: null, skipped: false,
         } as const;
         const model: UpdatesContentModel = {
             summary: { ...TWO, actionableCount: 0, phase: 'none', status: 'unknown' },
             groups: [{ id: 'windows', kind: 'machine', machineName: 'Windows', machineId: 'windows', online: true, items: [item] }],
-            checkedAt: Date.now(), uncheckedMachineCount: 0, sessionsRunningOn: new Set(),
+            checkedAt: Date.now(), uncheckedMachineCount: 0,
             runItem: async () => {}, updateAll: async () => {}, stopAfterCurrent: () => {}, batch: null,
-            checking: false, checkNow: () => {}, skipAppVersion: null, openWhatsNew: () => {}, whatsNewUnread: false,
+            checking: false, checkNow: () => {}, openWhatsNew: () => {}, whatsNewUnread: false,
         };
         const screen = await renderScreen(<UpdatesContent model={model} presentation="popover" />);
-        expect(screen.findAllByTestId('updates.row.windows:happier-cli').length).toBeGreaterThan(0);
-        expect(screen.findAllByTestId('updates.row.windows:happier-cli.action')).toHaveLength(0);
+        expect(screen.findAllByTestId('updates.row.windows:installable:gh').length).toBeGreaterThan(0);
+        expect(screen.findAllByTestId('updates.row.windows:installable:gh.action')).toHaveLength(0);
     });
 });

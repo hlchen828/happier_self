@@ -210,7 +210,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     systemUser: parsed.systemUser,
   });
   // `--migrate` (explicit, discoverable) or `HAPPIER_INSTALLER_MIGRATION=1`
-  // (legacy env hook used by the self-update + install-payload migration path)
+  // (legacy env hook retained for externally supplied install-payload migration)
   // both enable migration-scope auto-apply for the 0.2.3 convergence findings.
   const onMigration = parsed.migrate
     || String(process.env.HAPPIER_INSTALLER_MIGRATION ?? '').trim() === '1';
@@ -322,7 +322,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   assertRepairPlanSystemUserAvailable({ plan, systemUser });
 
   if (onMigration && parsed.execute) {
-    // `--migrate --yes` ran headlessly (self-update / install-payload promotion).
+    // `--migrate --yes` ran headlessly for external install-payload promotion.
     // Print a banner so the user sees why these service actions are happening.
     printMigrationBanner({ report });
   }

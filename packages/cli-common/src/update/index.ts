@@ -1,10 +1,9 @@
-import { spawnSync, spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
-import { resolveWindowsCommandInvocation } from '../process/index.js';
+// Legacy update entry points below are inert in the custom product; version/path helpers remain.
 
 export type UpdateCache = {
   checkedAt: number | null;
@@ -83,7 +82,7 @@ export function acquireSingleFlightLock(params: Readonly<{ lockPath: string; now
 
 export function normalizeSemverBase(raw: string): string | null {
   const s = String(raw ?? '').trim();
-  const m = /^(\d+)\.(\d+)\.(\d+)(?:-.+)?$/.exec(s);
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(s);
   if (!m) return null;
   return `${m[1]}.${m[2]}.${m[3]}`;
 }
@@ -174,16 +173,7 @@ export function shouldNotifyUpdate(params: Readonly<{
   notifyIntervalMs: number;
   nowMs?: number;
 }>): boolean {
-  const now = params.nowMs ?? Date.now();
-  if (!params.isTTY) return false;
-  if (!params.updateAvailable) return false;
-  if (!params.latest) return false;
-  if (params.cmd === 'self' || params.cmd === 'help' || params.cmd === '--help' || params.cmd === '-h') return false;
-  const interval = Number(params.notifyIntervalMs);
-  const last = Number(params.notifiedAt ?? 0);
-  if (!last) return true;
-  if (!Number.isFinite(interval) || interval <= 0) return true;
-  return now - last > interval;
+  return false;
 }
 
 export function readUpdateCache(path: string): UpdateCache | null {
@@ -226,12 +216,7 @@ export type DetachedSpawnResult = Readonly<{
   admission: NodeJS.ReadableStream | null;
 }>;
 
-/**
- * Start this program (the running binary, or `script` under the running Node/Bun) detached, so it
- * outlives the caller: the background update check, and the daemon-started CLI updater, which must
- * survive the service restart it performs. Output is discarded, or appended to `logPath`. Never
- * throws; reports whether the process started.
- */
+/** Retired updater compatibility entry point: no child process, pipe, or log is created. */
 export function spawnDetachedNode(params: Readonly<{
   script: string;
   args: string[];
@@ -245,43 +230,7 @@ export function spawnDetachedNode(params: Readonly<{
    */
   admissionFdEnvName?: string;
 }>): DetachedSpawnResult {
-  let logFd: number | null = null;
-  try {
-    const resolved = resolveSpawnDetachedNodeInvocation({
-      execPath: process.execPath,
-      script: params.script,
-      args: params.args,
-    });
-    if (params.logPath) {
-      mkdirSync(dirname(params.logPath), { recursive: true });
-      logFd = openSync(params.logPath, 'a');
-    }
-    const output = logFd === null ? 'ignore' : logFd;
-    const child = spawn(resolved.file, resolved.args, {
-      stdio: params.admissionFdEnvName ? ['ignore', output, output, 'pipe'] : ['ignore', output, output],
-      cwd: resolved.isRuntime ? params.cwd : process.cwd(),
-      env: { ...params.env, ...(params.admissionFdEnvName ? { [params.admissionFdEnvName]: '3' } : {}) },
-      detached: true,
-      windowsHide: true,
-    });
-    child.on('error', () => {
-      // Reported through the return value's absent pid; never an unhandled error event.
-    });
-    child.unref();
-    if (typeof child.pid !== 'number') return { started: false, admission: null };
-    const admission = params.admissionFdEnvName ? child.stdio[3] : null;
-    return { started: true, admission: admission && 'on' in admission ? admission as NodeJS.ReadableStream : null };
-  } catch {
-    return { started: false, admission: null };
-  } finally {
-    if (logFd !== null) {
-      try {
-        closeSync(logFd);
-      } catch {
-        // The child holds its own copy of the descriptor.
-      }
-    }
-  }
+  return { started: false, admission: null };
 }
 
 export function readNpmDistTagVersion(params: Readonly<{
@@ -290,30 +239,7 @@ export function readNpmDistTagVersion(params: Readonly<{
   cwd: string;
   env: NodeJS.ProcessEnv;
 }>): string | null {
-  try {
-    const pkg = String(params.packageName ?? '').trim();
-    const tag = String(params.distTag ?? '').trim();
-    if (!pkg || !tag) return null;
-    const invocation = resolveWindowsCommandInvocation({
-      command: 'npm',
-      args: ['view', `${pkg}@${tag}`, 'version'],
-      env: params.env,
-      resolveCommandOnPath: true,
-    });
-    const res = spawnSync(invocation.command, invocation.args, {
-      encoding: 'utf8',
-      cwd: params.cwd,
-      env: params.env,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true,
-      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    });
-    if (typeof res.status === 'number' && res.status !== 0) return null;
-    const out = String(res.stdout ?? '').trim();
-    return out || null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export function installRuntimeFromNpm(params: Readonly<{
@@ -322,37 +248,7 @@ export function installRuntimeFromNpm(params: Readonly<{
   cwd: string;
   env: NodeJS.ProcessEnv;
 }>): { ok: true } | { ok: false; errorMessage: string } {
-  const spec = String(params.spec ?? '').trim();
-  if (!spec) return { ok: false, errorMessage: 'Missing spec' };
-  try {
-    mkdirSync(params.runtimeDir, { recursive: true });
-  } catch {
-    // ignore
-  }
-  try {
-    const invocation = resolveWindowsCommandInvocation({
-      command: 'npm',
-      args: ['install', '--no-audit', '--no-fund', '--silent', '--prefix', params.runtimeDir, spec],
-      env: params.env,
-      resolveCommandOnPath: true,
-    });
-    const res = spawnSync(invocation.command, invocation.args, {
-      cwd: params.cwd,
-      env: params.env,
-      stdio: 'inherit',
-      windowsHide: true,
-      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    });
-    if (typeof res.status === 'number' && res.status !== 0) {
-      return { ok: false, errorMessage: `npm install exited with status ${res.status}` };
-    }
-    if (res.error) {
-      return { ok: false, errorMessage: String(res.error.message || res.error) };
-    }
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, errorMessage: e instanceof Error ? e.message : String(e) };
-  }
+  return { ok: false, errorMessage: 'Built-in Happier runtime acquisition is disabled. Deploy an authorized custom package externally.' };
 }
 
 export function formatUpdateNotice(params: Readonly<{
@@ -361,19 +257,8 @@ export function formatUpdateNotice(params: Readonly<{
   to: string;
   updateCommand: string;
 }>): string {
-  const tool = String(params.toolName ?? '').trim() || 'tool';
-  const from = String(params.from ?? '').trim() || 'current';
-  const to = String(params.to ?? '').trim() || 'latest';
-  const cmd = String(params.updateCommand ?? '').trim() || 'self update';
-  return `[${tool}] update available: ${from} -> ${to} (run: ${cmd})`;
+  return '';
 }
-
-/**
- * The one owner of "is a newer Happier CLI available on this ring?" as cached on disk (plan R13
- * S-1). `happier self check` is the only writer (`recordCliUpdateCheck`); the terminal notice, the
- * daemon status, doctor repair and the per-machine update facts all read through
- * `readCachedCliUpdateState`. The file is per ring under `<home>/cache/`.
- */
 
 /**
  * The `next` npm dist-tag is shared by preview and dev, so a looked-up version can belong to the
@@ -412,30 +297,16 @@ export type CachedCliUpdateState = Readonly<{
   checkedAt: number | null;
 }>;
 
-/**
- * The running CLI's update state from the ring's cached check. Read-only and offline. `latest` is
- * filtered to the ring and compared with the version actually running (never the cached
- * `updateAvailable`), so a CLI updated since the check reports no update and a cache an older
- * writer filled with another ring's version reads as unknown. `null` when nothing was cached.
- */
+/** Retired domain reader: historical cache bytes cannot revive CLI update facts. */
 export function readCachedCliUpdateState(params: Readonly<{
   homeDir: string;
   publicReleaseRing: PublicReleaseRingId;
   currentVersion: string;
 }>): CachedCliUpdateState | null {
-  const cached = readUpdateCache(resolveCliUpdateCachePath(params));
-  if (!cached) return null;
-  const cachedLatest = typeof cached.latest === 'string' ? cached.latest : null;
-  const latestVersion = doesVersionMatchReleaseRing(cachedLatest, params.publicReleaseRing) ? cachedLatest : null;
-  return {
-    currentVersion: params.currentVersion,
-    latestVersion,
-    updateAvailable: Boolean(latestVersion && compareVersions(latestVersion, params.currentVersion) > 0),
-    checkedAt: typeof cached.checkedAt === 'number' ? cached.checkedAt : null,
-  };
+  return null;
 }
 
-/** Record one update check (`happier self check`, the only writer), keeping the notice time. */
+/** Retired domain writer; existing cache bytes are left unchanged. */
 export function recordCliUpdateCheck(params: Readonly<{
   homeDir: string;
   publicReleaseRing: PublicReleaseRingId;
@@ -446,15 +317,5 @@ export function recordCliUpdateCheck(params: Readonly<{
   invokerVersion: string | null;
   nowMs?: number;
 }>): void {
-  const cachePath = resolveCliUpdateCachePath(params);
-  const latest = doesVersionMatchReleaseRing(params.latest, params.publicReleaseRing) ? params.latest : null;
-  writeUpdateCache(cachePath, {
-    checkedAt: params.nowMs ?? Date.now(),
-    latest,
-    current: params.current,
-    runtimeVersion: params.runtimeVersion,
-    invokerVersion: params.invokerVersion,
-    updateAvailable: Boolean(params.current && latest && compareVersions(latest, params.current) > 0),
-    notifiedAt: readUpdateCache(cachePath)?.notifiedAt ?? null,
-  });
+  // Retired writer: old caches are not modified or used to enable updates.
 }

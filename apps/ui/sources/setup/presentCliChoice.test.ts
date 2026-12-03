@@ -42,6 +42,12 @@ describe('presentCliChoice (R12)', () => {
         alertAsyncSpy.mockClear();
     });
 
+    it('does not revive an update prompt from a historical below-floor CLI choice', async () => {
+        await presentCliChoice({ ...NPM_CLI, belowSetupFloor: true });
+        const [, body] = alertAsyncSpy.mock.calls[0] ?? [];
+        expect(body).toBe('setupSurface.cliChoiceBody:{"path":"/usr/local/bin/happier"}');
+    });
+
     it('names the CLI it found and returns the answer, or null when dismissed', async () => {
         pressOnOpen('setupSurface.cliChoiceManage');
         await expect(presentCliChoice(NPM_CLI)).resolves.toBe('managed');

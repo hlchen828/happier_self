@@ -229,31 +229,15 @@ describe('resolveRemoteSshHostTrustDefault', () => {
 });
 
 describe('installRemoteCliDefault', () => {
-    it('delegates remote CLI installation to the shared first-party installer', async () => {
-        const invocations: Array<Record<string, unknown>> = [];
-
-        await installRemoteCliDefault({
-            parsed: createParsedRemoteBootstrapParams(),
-            auth: { mode: 'agent' },
-            knownHostsMode: 'system',
-        }, {
-            installRemoteFirstPartyComponent: async (params) => {
-                invocations.push(params as Record<string, unknown>);
-                return {
-                    binaryPath: '$HOME/.happier/cli/current/happier',
-                    versionId: '1.2.3',
-                    source: 'https://example.test/happier.tgz',
-                };
-            },
-        });
-
-        expect(invocations).toEqual([
-            expect.objectContaining({
-                componentId: 'happier-cli',
-                channel: 'stable',
-                knownHostsMode: 'system',
-            }),
-        ]);
+    it('rejects implicit first-party installation before its legacy acquisition callback', async () => {
+        const effects: unknown[] = [];
+        await expect(installRemoteCliDefault({
+            parsed: createParsedRemoteBootstrapParams(), auth: { mode: 'agent' }, knownHostsMode: 'system',
+        }, { installRemoteFirstPartyComponent: async (params) => {
+            effects.push(params);
+            throw new Error('must not acquire');
+        } })).rejects.toMatchObject({ code: 'happier_updates_disabled' });
+        expect(effects).toEqual([]);
     });
 });
 

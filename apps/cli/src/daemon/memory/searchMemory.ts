@@ -19,6 +19,7 @@ function deepHitKey(hit: Readonly<{ sessionId: string; seqFrom: number; seqTo: n
 
 export function searchTier1Memory(params: Readonly<{
   dbPath: string;
+  sourceMachineId: string;
   query: MemorySearchQueryV1;
 }>): MemorySearchResultV1 {
   const maxResults = params.query.maxResults ?? 20;
@@ -29,6 +30,7 @@ export function searchTier1Memory(params: Readonly<{
     const hits = db.search({
       query: params.query.query,
       scope: params.query.scope,
+      sourceMachineId: params.sourceMachineId || '',
       maxResults,
     });
     return {
@@ -60,6 +62,7 @@ export function searchTier1Memory(params: Readonly<{
 
 export async function searchTier2Memory(params: Readonly<{
   dbPath: string;
+  sourceMachineId: string;
   query: MemorySearchQueryV1;
   previewChars: number;
   candidateLimit?: number;
@@ -78,6 +81,7 @@ export async function searchTier2Memory(params: Readonly<{
     const candidates = db.search({
       query: params.query.query,
       scope: params.query.scope,
+      sourceMachineId: params.sourceMachineId || '',
       maxResults: candidateLimit,
     });
 
@@ -146,7 +150,8 @@ export async function searchTier2Memory(params: Readonly<{
           summary: trimToMaxChars(hit.text, previewChars) || hit.text,
           score: hit.finalScore ?? hit.baseScore,
         }))
-        .filter((hit) => hit.score >= minScore),
+        .filter((hit) => hit.score >= minScore)
+        .slice(0, maxResults),
     };
   } catch (e: any) {
     return {

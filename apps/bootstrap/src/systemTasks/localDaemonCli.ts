@@ -2,13 +2,8 @@ import { resolve as resolvePath } from 'node:path';
 
 import { systemTasks } from '@happier-dev/cli-common';
 import {
-  formatPinnedDaemonServiceRestartCommand,
   readDesktopInstallationContext,
-  planServiceDaemonsRestartAfterCliUpdate,
-  resolveManagedCliToolNameForRing,
   STANDARD_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS,
-  type ServiceDaemonBeforeCliUpdate,
-  type ManagedCliUpdateRestart,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/providers';
 import { createServerUrlComparableKey, DoctorSnapshotDaemonStatusSchema, type DoctorSnapshotDaemonStatus } from '@happier-dev/protocol';
@@ -130,16 +125,11 @@ export type DaemonStatusSnapshot = Readonly<{
   }>;
   runtimeConvergence: DaemonRuntimeConvergence | null;
   cli: Readonly<{
-    /**
-     * The answering CLI's update state from its cached daily check (plan R17/K1). `managed` says
-     * whether this app's install path placed that CLI (`acquisition.provenance`), i.e. whether the
-     * app may update it in place (`cli.update.v1`). `null` when the CLI cached no check yet or
-     * predates the field.
-     */
+    /** Legacy field retained as null; cached update facts never become bootstrap controls. */
     update: DaemonCliUpdateState | null;
     /**
      * R12 — this computer's one-CLI answer and the CLI that is not the managed one (the kept CLI,
-     * or an old copy still on PATH), with the commands that remove or update it. Read from the
+     * or an old copy still on PATH), with origin/removal facts and no update action. Read from the
      * app's own records, not the answering CLI, so any CLI version reports it.
      */
     choice: LocalHappierCliChoiceFacts;
@@ -195,7 +185,7 @@ const DEFAULT_DAEMON_READY_POLL_MS = 500;
  * A resolved CLI and the environment a command spawns it with. Every command this module issues
  * answers for "this computer" under one context rule (plan R13 a): without `processEnv` it runs with
  * the inherited relay selectors cleared (`createSelectedCliInvocation`), so the app's status reads,
- * the service toggle, `cli.update.v1` and a setup run's apply all address this Happier home's
+ * the service toggle and a setup run's apply all address this Happier home's
  * persisted selection — the relay setup writes and the background service serves. Only a setup
  * scope's `target` invocation carries an explicit environment.
  */
@@ -777,9 +767,8 @@ export async function readDaemonStatus(
     },
     runtimeConvergence: status.runtimeConvergence ?? null,
     cli: {
-      update: status.cliUpdate
-        ? { ...status.cliUpdate, managed: resolvedCli.provenance === 'managed' }
-        : null,
+      // Older installed CLIs may still emit cached upgrade facts; they never become controls here.
+      update: null,
       choice: readLocalHappierCliChoiceFacts(process.env),
     },
   };
@@ -1190,78 +1179,4 @@ async function delay(ms: number, signal: AbortSignal): Promise<void> {
     };
     signal.addEventListener('abort', abortHandler, { once: true });
   });
-}
-
-/** One service as the CLI reports it before the update, for the shared restart rule. */
-function observeService(
-  label: string,
-  status: DaemonStatusSnapshot,
-  invocation: LocalHappierCliInvocation,
-  managedBy: 'desktop' | null = null,
-  restartCommand?: string,
-): ServiceDaemonBeforeCliUpdate<LocalHappierCliInvocation> {
-  return {
-    label,
-    managedBy,
-    ...(restartCommand ? { restartCommand } : {}),
-    serviceInstalled: status.service.installed,
-    daemonRunning: status.daemon.running,
-    serviceManaged: status.daemon.serviceManaged === true,
-    target: invocation,
-  };
-}
-
-/** Shared bootstrap service observation and restart proof for explicit and setup-floor updates. */
-export async function planLocalHappierCliUpdateRestart(params: Readonly<{
-  current: SetupCapableLocalHappierCli;
-  releaseRing: PublicReleaseRingId;
-  processEnv?: NodeJS.ProcessEnv;
-  emit?: (event: unknown) => void;
-}>): Promise<ManagedCliUpdateRestart | null> {
-  const { current, releaseRing } = params;
-  const processEnv = params.processEnv ?? process.env;
-  const reportProgress = (message: string) => {
-    if (params.emit) params.emit({ type: 'progress', stepId: 'cli.update.restartServices', message });
-    else process.stderr.write(`[happier] ${message}\n`);
-  };
-  const service = createSelectedCliInvocation({ cli: current, processEnv });
-  const [status, pinned] = await Promise.all([
-    readDaemonStatus(releaseRing, service),
-    readPinnedDaemonServices(releaseRing, service),
-  ]);
-  // M6 — an incomplete inventory is not "no pinned daemons": the relays whose service could
-  // not be read (or a list the CLI could not give) are named on the run's own event stream,
-  // since those daemons keep the previous CLI until their next restart.
-  if (!pinned.complete) {
-    const unreadable = pinned.items.filter((item) => item.status === null).map((item) => item.service.relayUrl);
-    reportProgress(unreadable.length > 0
-        ? `Could not read the background services for ${unreadable.join(', ')}; they keep running the previous version until they restart.`
-        : 'Could not list this computer\'s other background services; any of them keeps running the previous version until it restarts.');
-  }
-  // Which daemons come back is the shared rule `happier self update` uses too.
-  return planServiceDaemonsRestartAfterCliUpdate({
-    defaultFollowing: observeService('default', status, service),
-    // A pinned service whose status could not be read is not known to run a daemon; the
-    // desktop update stops no daemon, so it keeps running (and self-restarts on version drift).
-    pinned: pinned.items.flatMap((item) => item.status
-      ? [observeService(item.service.instanceId, item.status, item.invocation, item.service.managedBy, formatPinnedDaemonServiceRestartCommand({
-        // The update runs only on a managed CLI, whose command is its ring's.
-        toolName: resolveManagedCliToolNameForRing(resolveLocalHappierCliReleaseRing({ appRing: releaseRing, processEnv })),
-        serverId: item.service.activeServerId,
-        instanceId: item.service.instanceId,
-      }))]
-      : []),
-    // The update owner checks cancellation before activation. Once activated, its restart
-    // and possible restore must settle before reporting cancellation, not race a rollback.
-    restartAndProve: async (invocation, expectedVersion) => {
-      await controlDaemonService(releaseRing, { action: 'restart', takeover: false }, invocation);
-      const restartedStatus = await readDaemonStatus(releaseRing, invocation);
-      const runningVersion = restartedStatus.daemon.startedWithCliVersion;
-      if (!restartedStatus.daemon.running || runningVersion !== expectedVersion) {
-        throw new Error(`the background service runs ${runningVersion ?? 'no daemon'} instead of ${expectedVersion}`);
-      }
-    },
-    // A service the user installed is restarted too, but it never rolls the desktop's update back.
-    reportUnownedRestartFailure: reportProgress,
-  }).restart;
 }

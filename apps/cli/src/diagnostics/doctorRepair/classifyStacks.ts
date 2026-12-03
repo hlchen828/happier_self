@@ -166,7 +166,7 @@ export function classifyStacks(params: Readonly<{
         kind: 'channel_switch_recommended',
         severity: 'info',
         // The 0.2.3 installer-migration hook broadens auto-apply so a
-        // `happier self update` across the boundary can converge stacks
+        // external local payload promotion across the boundary can converge stacks
         // non-interactively. In normal interactive use this stays false so
         // channel switches are always explicit.
         autoApplyWithoutPrompt: params.onMigration === true,

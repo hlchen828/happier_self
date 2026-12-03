@@ -409,7 +409,6 @@ vi.mock('@/utils/sessions/sessionUtils', async (importOriginal) => ({
     getSessionAvatarId: () => 'id',
 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
-vi.mock('@/utils/system/versionUtils', () => ({ isVersionSupported: () => true, MINIMUM_CLI_VERSION: '0.0.0' }));
 vi.mock('@/utils/sessions/terminalSessionDetails', () => ({ getAttachCommandForSession: () => null, getTmuxFallbackReason: () => null, getTmuxTargetForSession: () => null }));
 vi.mock('@/utils/errors/errors', () => ({ HappyError: class HappyError extends Error {} }));
 vi.mock('@/sync/domains/profiles/profileUtils', () => ({ resolveProfileById: () => null }));
@@ -570,6 +569,20 @@ describe('/session/[id]/info', () => {
     function plainDisplay(value: Record<string, unknown>) {
         return { t: 'plain', v: value };
     }
+
+    it('retains an old installed CLI version without offering a Happier update action', async () => {
+        mockSession = createSessionFixture({
+            id: 'session-1',
+            metadata: { version: '0.0.1', path: '/workspace', host: 'legacy-machine' },
+        });
+        const screen = await renderInfoScreen();
+        const items = screen.findAllByType('Item' as any);
+        const installedVersion = items.find((node) => node.props.title === 'sessionInfo.cliVersion');
+        expect(installedVersion?.props.subtitle).toBe('0.0.1');
+        expect(items.filter((node) => node.props.copy === 'happier self update')).toHaveLength(0);
+        expect(items.filter((node) => node.props.title === 'sessionInfo.cliVersionOutdated')).toHaveLength(0);
+        expect(installedVersion?.props.detail).toBeUndefined();
+    });
 
     it('shows loading while the route hydration is still in progress', async () => {
         sessionHydrated = false;
@@ -1731,6 +1744,7 @@ describe('/session/[id]/info', () => {
         expect(copyDebugItem).toBeTruthy();
         expect(copyDebugItem?.props.onPress).toBeUndefined();
         expect(copyDebugItem?.props.copy).toBe([
+            'Session name: name',
             'Happier session ID: session-1',
             'agentInput.agent.codex session ID: codex-session-1',
             'Happier logs: /tmp/.happier/logs/session.log',

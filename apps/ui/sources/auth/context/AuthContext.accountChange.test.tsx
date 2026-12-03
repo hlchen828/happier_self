@@ -11,6 +11,15 @@ import { readReactNativeMmkvStubEntries, resetReactNativeMmkvStub } from '@/dev/
 
 const secureStore = vi.hoisted(() => new Map<string, string>());
 const asyncStorage = vi.hoisted(() => new Map<string, string>());
+const cryptoBoundary = vi.hoisted(() => ({ held: null as Promise<void> | null }));
+
+vi.mock('@/platform/hmacSha512', async () => {
+    const actual = await vi.importActual<typeof import('@/platform/hmacSha512.node')>('@/platform/hmacSha512.node');
+    return { hmacSha512: async (...args: Parameters<typeof actual.hmacSha512>) => {
+        await cryptoBoundary.held;
+        return actual.hmacSha512(...args);
+    } };
+});
 
 vi.mock('expo-secure-store', () => ({
     getItemAsync: async (key: string) => secureStore.get(key) ?? null,
@@ -36,7 +45,7 @@ vi.mock('@/sync/api/session/apiSocket', () => ({
     apiSocket: {
         onMessage: vi.fn(), onError: vi.fn(), onReconnected: vi.fn(),
         onStatusChange: vi.fn(() => () => {}), onConnectionStateChange: vi.fn(() => () => {}),
-        connect: vi.fn(), disconnect: vi.fn(), initialize: vi.fn(),
+        connect: vi.fn(), disconnect: vi.fn(), initialize: vi.fn(), machineRPC: vi.fn(),
         request: vi.fn(async () => new Response('ok', { status: 200 })),
     },
 }));
@@ -61,7 +70,7 @@ function organization(version: number, name: string): SessionOrganizationSnapsho
     } as unknown as SessionOrganizationSnapshot;
 }
 
-type ServerRequest = Readonly<{ pathname: string; method: string; sub: string }>;
+type ServerRequest = Readonly<{ pathname: string; searchParams: URLSearchParams; method: string; sub: string }>;
 
 function createHeldReply() {
     let release = () => {};
@@ -79,15 +88,17 @@ function installServer(
 ) {
     const requests: ServerRequest[] = [];
     vi.stubGlobal('fetch', vi.fn(createServerFetchWithReachabilityProbe(async (input, init) => {
-        const { pathname } = getServerFetchUrl(input);
+        const { pathname, searchParams } = getServerFetchUrl(input);
         const payload = (new Headers(init?.headers).get('Authorization') ?? '').split('.')[1] ?? '';
         const sub = payload ? (JSON.parse(Buffer.from(payload, 'base64').toString()) as { sub: string }).sub : '';
-        const request = { pathname, method: init?.method ?? 'GET', sub };
+        const request = { pathname, searchParams, method: init?.method ?? 'GET', sub };
         requests.push(request);
         await hold?.(request);
         if (pathname === '/v2/sessions') return Response.json({ sessions: [], nextCursor: null, hasNext: false, includedActive: true });
         if (pathname === '/v2/sessions/active') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
         if (pathname === '/v1/machines') return Response.json([]);
+        if (pathname === '/v1/account/memory') return Response.json({ enabled: true });
+        if (pathname === '/v1/account/access') return Response.json({ managed: true, role: 'admin', adminAccountId: sub, machineId: null });
         if (pathname === ENCRYPTION_MODE_PATH) return Response.json({ mode: 'plain', updatedAt: 0 });
         if (pathname === '/v2/session-organization') return Response.json({ snapshot: organizationBySub[sub] });
         if (pathname === '/v2/session-organization/import') {
@@ -106,7 +117,7 @@ function installServer(
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
 
-async function bootApp() {
+async function bootApp(children: React.ReactNode = React.createElement(React.Fragment, null)) {
     const { prepareWarmCacheStorage } = await import('@/sync/domains/state/warmCachePersistence');
     await prepareWarmCacheStorage();
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
@@ -122,7 +133,7 @@ async function bootApp() {
 
     const screen = await renderScreen(React.createElement(AuthProvider, {
         initialCredentials: null,
-        children: React.createElement(React.Fragment, null),
+        children,
     }));
     const auth = () => {
         const current = getCurrentAuth();
@@ -168,6 +179,7 @@ const persistedOrganizationEntries = () => readReactNativeMmkvStubEntries()
 
 describe('AuthContext Account change on one Home', () => {
     beforeEach(() => {
+        cryptoBoundary.held = null;
         secureStore.clear();
         asyncStorage.clear();
         resetReactNativeMmkvStub();
@@ -201,6 +213,65 @@ describe('AuthContext Account change on one Home', () => {
             expect(persistedOrganizationEntries().filter(([key]) => key.endsWith(':account-b')).map(([, value]) => value).join())
                 .not.toContain('a-private-folder');
         } finally {
+            await app.signOut();
+            await app.unmount();
+        }
+    });
+
+    it('does not issue personal memory on A when B credentials are published before crypto retires A transport', async () => {
+        const requests = installServer({ 'account-a': organization(1, 'a'), 'account-b': organization(1, 'b') });
+        const { useMemoryAccountConsent } = await import('@/hooks/server/useMemoryAccountConsent');
+        const { useAuth, getCurrentAuth } = await import('./AuthContext');
+        const { searchDaemonMemory } = await import('@/sync/domains/memory/searchDaemonMemory');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const emissions: string[] = [];
+        const outcomes: unknown[] = [];
+        vi.mocked(apiSocket.machineRPC).mockImplementation(async (machineId, _method, _payload, options) => {
+            options?.onIssued?.();
+            const initialized = vi.mocked(apiSocket.initialize).mock.calls.at(-1)?.[0];
+            emissions.push(initialized?.token ?? 'missing');
+            return { v: 1, ok: true, sourceMachineId: machineId, hits: [] } as never;
+        });
+        function PersonalConsumer() {
+            const auth = useAuth();
+            const consent = useMemoryAccountConsent(true);
+            React.useEffect(() => {
+                if (consent.enabled && auth.credentials?.token === tokenFor('account-b')) {
+                    void searchDaemonMemory({ serverId: getActiveServerSnapshot().serverId, machineId: 'a-machine',
+                        query: 'synthetic memory', scope: { type: 'global' }, mode: 'auto',
+                        isCurrent: () => getCurrentAuth()?.credentials?.token === tokenFor('account-b'),
+                    }).then((value) => outcomes.push(value), (error) => outcomes.push(error));
+                }
+            }, [auth.credentials?.token, consent.enabled]);
+            return null;
+        }
+        const app = await bootApp(React.createElement(PersonalConsumer));
+        const held = createHeldReply();
+        let pendingLogin: Promise<void> | undefined;
+        try {
+            await app.signIn('account-a');
+            await act(async () => { app.storage.getState().applyProfile({ ...app.storage.getState().profile, id: 'account-a', memorySearchEnabled: true }); });
+            expect(requests.some((request) => request.pathname === '/v1/account/memory' && request.sub === 'account-a')).toBe(true);
+            cryptoBoundary.held = held.released;
+            await act(async () => {
+                pendingLogin = getCurrentAuth()!.loginWithCredentials({ token: tokenFor('account-b'), secret: Buffer.alloc(32, 7).toString('base64url') });
+                await settle();
+            });
+            expect(getCurrentAuth()?.credentials?.token).toBe(tokenFor('account-b'));
+            expect(app.storage.getState().profile.id).toBe('account-a');
+            await act(async () => { await settle(); });
+            expect(emissions).toEqual([]);
+            expect(outcomes).toEqual([]);
+            held.release();
+            cryptoBoundary.held = null;
+            await act(async () => { await pendingLogin; });
+            await act(async () => { app.storage.getState().applyProfile({ ...app.storage.getState().profile, id: 'account-b', memorySearchEnabled: true }); });
+            await vi.waitFor(() => expect(emissions).toEqual([tokenFor('account-b')]), SETTLED);
+        } finally {
+            held.release();
+            cryptoBoundary.held = null;
+            await act(async () => { await pendingLogin; });
             await app.signOut();
             await app.unmount();
         }
@@ -406,18 +477,22 @@ describe('AuthContext Account change on one Home', () => {
 
     it.each(['importLegacySessionOrganization', 'setSessionTagLabels'] as const)('does not let %s apply A\'s snapshot after B signed in', async (operation) => {
         const held = createHeldReply();
-        let holding = false;
+        const isMutationSnapshot = ({ pathname, searchParams, sub }: ServerRequest) => {
+            if (sub !== 'account-a' || pathname !== '/v2/session-organization') return false;
+            // The background list refresh requests all folder assignments. Hold only the
+            // operation's own snapshot, so the test can observe B while that reply is pending.
+            if (searchParams.has('includeAllFolderAssignments')) return false;
+            return searchParams.get('includeFolders') === (operation === 'setSessionTagLabels' ? 'false' : 'true');
+        };
         const requests = installServer(
             { 'account-a': organization(50, 'a-private-folder'), 'account-b': organization(3, 'b-own-folder') },
-            ({ pathname, sub }) => (holding && sub === 'account-a' && pathname === '/v2/session-organization' ? held.released : null),
+            (request) => isMutationSnapshot(request) ? held.released : null,
         );
         const app = await bootApp();
         const ops = await import('@/sync/ops/sessionOrganization');
         try {
             await app.signIn('account-a');
             await vi.waitFor(() => expect(app.folderNames(app.homeId)).toEqual(['a-private-folder']), SETTLED);
-            await settle();
-            holding = true;
             const asA = { credentials: { token: tokenFor('account-a') }, serverId: app.homeId, serverUrl: HOME_ONE_URL };
             const requestsBefore = requests.length;
             const running = (operation === 'importLegacySessionOrganization'
@@ -427,9 +502,7 @@ describe('AuthContext Account change on one Home', () => {
                 })
                 : ops.setSessionTagLabels({ ...asA, sessionId: 'a-session', tags: ['a-new-tag'] })
             ).catch(() => undefined);
-            await vi.waitFor(() => expect(requests.slice(requestsBefore).some((request) => (
-                request.pathname === '/v2/session-organization' && request.sub === 'account-a'
-            ))).toBe(true), SETTLED);
+            await vi.waitFor(() => expect(requests.slice(requestsBefore).some(isMutationSnapshot)).toBe(true), SETTLED);
 
             await app.signOut();
             await app.signIn('account-b');
@@ -444,6 +517,7 @@ describe('AuthContext Account change on one Home', () => {
             // The operation stops with its Account rather than writing on from what B's store holds.
             expect(requests.slice(requestsAtRelease).filter((request) => request.method !== 'GET' && request.sub === 'account-a')).toEqual([]);
         } finally {
+            held.release();
             await app.signOut();
             await app.unmount();
         }

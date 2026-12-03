@@ -391,7 +391,6 @@ describe('registerCommonHandlers capabilities', () => {
             available: true,
             kinds: [
                 'remote.ssh.bootstrapMachine.v1',
-                'relay.runtime.installOrUpdate.v1',
                 'relay.runtime.start.v1',
                 'relay.runtime.status.v1',
                 'relay.runtime.stop.v1',

@@ -295,13 +295,14 @@ Full guide: [Attachments & image previews](/apps/attachments).
 
 ## Updates
 
-- **Hosted web app**: updates land via deploys; refresh to pick up changes.
-- **Mobile app**: native updates come from the App Store / Play Store; OTA updates (when enabled) are fetched in-app and applied via an “Update available” banner (reload).
-- **Self-hosted UI**: if you’re serving the web UI from your own server (Docker/self-host runtime/runner), UI updates track your server/runtime update path.
+The unreleased custom development branch has no built-in Happier update checks, downloads, installation, reminders or manual update entry points.
 
-Public release names stay `stable`, `preview`, and `dev`, but actual availability is artifact-dependent. Check [Updates](/releases/updates) for the current desktop/mobile/web matrix instead of assuming every app shape ships every lane.
+- **Web** loads the currently deployed UI normally; refreshing is still available. There is no deployment-freshness checker or reminder.
+- **Mobile** disables Expo OTA, including application of a previously downloaded OTA through normal reload. Store-managed native replacement is external to this code.
+- **Desktop** removes the native updater and cannot fetch a missing CLI during setup.
+- **Self-hosted UI** uses externally deployed custom artifacts; the runner does not fetch rolling releases on restart.
 
-Full matrix (all apps/assets): [Updates](/releases/updates).
+Installed lane names remain `stable`, `preview` and `dev`; they do not authorize an update channel. Existing machines are unchanged until a separately authorized custom deployment. See [Custom update policy](/releases/updates) for the boundary and external store/OS limits.
 
 ## Authentication (keyed vs keyless)
 

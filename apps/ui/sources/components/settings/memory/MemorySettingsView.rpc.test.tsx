@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installMemoryAccountBoundaryMocks } from '@/dev/testkit/harness/memoryAccountHarness';
+let account: ReturnType<typeof installMemoryAccountBoundaryMocks>;
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 import type { MemoryStatusV1 } from '@happier-dev/protocol';
@@ -11,6 +13,7 @@ import type { MemoryStatusV1 } from '@happier-dev/protocol';
 
 const machineRpcSpy = vi.fn();
 const modalPrompt = vi.fn();
+const modalConfirm = vi.fn();
 const machinesState = [
     { id: 'm1', metadata: { displayName: 'Machine 1' } },
     { id: 'm2', metadata: { displayName: 'Machine 2' } },
@@ -119,13 +122,16 @@ installSettingsViewCommonModuleMocks({
         return createModalModuleMock({
             spies: {
                 prompt: modalPrompt,
+                confirm: modalConfirm,
             },
         }).module;
     },
     storage: async () => {
         const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleStub({
-            useAllMachines: () => machinesState,
+            storage: account.store,
+            getStorage: () => account.store,
+            useAllMachines: () => account.store((state) => state.machineListByServerId.srv_1 ?? machinesState),
         });
     },
 });
@@ -166,13 +172,104 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => true,
 }));
 
+beforeEach(() => { account = installMemoryAccountBoundaryMocks(); });
+
 afterEach(() => {
     machineRpcSpy.mockReset();
     modalPrompt.mockReset();
+    modalConfirm.mockReset();
     vi.resetModules();
 });
 
 describe('MemorySettingsView', () => {
+    it('loads current roots after first account consent before enabling any machine edits', async () => {
+        account.state.enabled = false;
+        account.store.setState({ profile: { ...account.store.getState().profile, memorySearchEnabled: false } });
+        const root = { id: 'existing', enabled: true, agentId: 'codex', kind: 'instruction', rootPath: '/synthetic/codex', configRootId: 'Work', project: null };
+        installMemoryRpc({ settingsGet: () => ({ v: 1, enabled: false, nativeSources: [root] }), settingsSet: (params) => params.payload, status: () => createReadyMemoryStatus() });
+        const screen = await renderSettledMemorySettingsView();
+        expect(machineRpcSpy).not.toHaveBeenCalled();
+        expect(screen.findByProps({ title: 'memorySearchSettings.enabled.title' }).props.rightElement).toBeNull();
+        const consent = screen.findByProps({ title: 'memorySearchSettings.account.enabledTitle' }).props.rightElement;
+        await act(async () => { await consent.props.onValueChange(true); });
+        await flushHookEffects();
+        const capture = screen.findByProps({ title: 'memorySearchSettings.enabled.title' }).props.rightElement;
+        expect(capture).toBeTruthy();
+        await act(async () => { await capture.props.onValueChange(true); });
+        expect(machineRpcSpy.mock.calls.find(([params]) => params.method === 'daemon.memory.settings.set')?.[0].payload.nativeSources).toEqual([root]);
+    });
+
+    it('blocks edits until the selected machine loads and ignores another target late response', async () => {
+        let resolveA: ((value: unknown) => void) | undefined;
+        let resolveB: ((value: unknown) => void) | undefined;
+        const root = (id: string) => ({ id, enabled: true, agentId: 'codex', kind: 'instruction', rootPath: '/synthetic/' + id, configRootId: id, project: null });
+        installMemoryRpc({ settingsGet: (params) => new Promise((resolve) => { if (params.machineId === 'm1') resolveA = resolve; else resolveB = resolve; }), settingsSet: (params) => params.payload, status: () => createReadyMemoryStatus() });
+        const screen = await renderSettledMemorySettingsView();
+        const menu = findDropdownMenu(screen, (props) => props.selectedId === 'm1');
+        await act(async () => { menu!.props.onSelect('m2'); });
+        expect(screen.findByProps({ title: 'memorySearchSettings.enabled.title' }).props.rightElement).toBeNull();
+        await act(async () => { resolveB?.({ v: 1, enabled: false, nativeSources: [root('B')] }); });
+        await act(async () => { resolveA?.({ v: 1, enabled: true, nativeSources: [root('A')] }); });
+        const capture = screen.findByProps({ title: 'memorySearchSettings.enabled.title' }).props.rightElement;
+        await act(async () => { await capture.props.onValueChange(true); });
+        expect(machineRpcSpy.mock.calls.find(([params]) => params.method === 'daemon.memory.settings.set')?.[0]).toMatchObject({ machineId: 'm2', payload: { nativeSources: [root('B')] } });
+    });
+    it('changes account use independently of machine capture and hides member collection controls', async () => {
+        account.state.enabled = false;
+        account.state.role = 'member';
+        // The member's transport serves only the public status, not raw settings.
+        installMemoryRpc({ status: () => createReadyMemoryStatus({ tier1DbPath: null }) });
+        const screen = await renderSettledMemorySettingsView();
+        const consent = screen.findByProps({ title: 'memorySearchSettings.account.enabledTitle' }).props.rightElement;
+        expect(consent).toBeTruthy();
+        await act(async () => { await consent.props.onValueChange(true); });
+        expect(account.state.enabled).toBe(true);
+        expect(screen.findByProps({ title: 'memorySearchSettings.status.title' }).props.subtitle).toBe('memorySearchSettings.status.readyLight');
+        expect(screen.findByTestId('memory-settings-retry')).toBeNull();
+        const capture = screen.findByProps({ title: 'memorySearchSettings.enabled.title' });
+        expect(capture.props.rightElement).toBeNull();
+        expect(screen.findByTestId('memory-settings-summarizer-model')).toBeNull();
+    });
+
+    it('does not commit previous machine settings or status when its grant is removed', async () => {
+        installMemoryRpc({
+            settingsGet: ({ machineId }) => machineId === 'm1' ? { v: 1, enabled: true } : new Promise(() => {}),
+            status: ({ machineId }) => machineId === 'm1' ? createReadyMemoryStatus() : new Promise(() => {}),
+        });
+        const { MemorySettingsView } = await import('./MemorySettingsView');
+        let inspectCommit: (() => void) | undefined;
+        const screen = await renderScreen(<React.Profiler id="memory-settings" onRender={() => inspectCommit?.()}><MemorySettingsView /></React.Profiler>);
+        await flushHookEffects({ cycles: 1 });
+        const statusTitle = 'memorySearchSettings.status.title';
+        const readyStatus = 'memorySearchSettings.status.readyLight';
+        expect(screen.findByTestId('memory-settings-summarizer-model')).toBeTruthy();
+        expect(screen.findByProps({ title: statusTitle }).props.subtitle).toBe(readyStatus);
+
+        const committed: Array<{ management: boolean; oldStatus: boolean }> = [];
+        inspectCommit = () => { committed.push({
+            management: Boolean(screen.findByTestId('memory-settings-summarizer-model')),
+            oldStatus: screen.findByProps({ title: statusTitle }).props.subtitle === readyStatus,
+        }); };
+        const remainingMachine = createMachineFixture({ id: machinesState[1].id });
+        await act(async () => { account.store.setState({ machineListByServerId: { srv_1: [remainingMachine] } }); });
+        expect(committed.length).toBeGreaterThan(0);
+        expect(committed).not.toContainEqual(expect.objectContaining({ management: true }));
+        expect(committed).not.toContainEqual(expect.objectContaining({ oldStatus: true }));
+    });
+
+    it('adds an explicitly named native source root without enabling collection automatically', async () => {
+        installMemoryRpc({ settingsGet: () => ({ v: 1, enabled: false }), settingsSet: (params) => params.payload, status: () => createReadyMemoryStatus() });
+        modalPrompt.mockResolvedValueOnce('/synthetic/agent-memory').mockResolvedValueOnce('Work configuration').mockResolvedValueOnce('project-a');
+        const screen = await renderSettledMemorySettingsView();
+        const add = screen.findByTestId('memory-native-source-add');
+        expect(add).toBeTruthy();
+        await act(async () => { await add!.props.onPress(); });
+        const settings = machineRpcSpy.mock.calls.find(([params]) => params.method === 'daemon.memory.settings.set')?.[0].payload;
+        expect(settings?.nativeSources).toEqual([expect.objectContaining({ enabled: false, agentId: 'claude', kind: 'native_memory', rootPath: '/synthetic/agent-memory', configRootId: 'Work configuration', project: 'project-a' })]);
+        expect(settings?.deleteOnDisable).toBe(false);
+        expect(settings?.enabled).toBe(false);
+    });
+
     it('shows daemon memory status in read-only mode when daemon.memory.settings.get is unavailable', async () => {
         installMemoryRpc({
             settingsGet: () => {
@@ -325,29 +422,25 @@ describe('MemorySettingsView', () => {
         expect(call?.[0]?.payload?.hints?.summarizerPermissionMode).toBe('read_only');
     });
 
-    it('writes deleteOnDisable changes via daemon.memory.settings.set', async () => {
+    it('clears only through the separately confirmed index action', async () => {
         installMemoryRpc({
-            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints', deleteOnDisable: false }),
+            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints', deleteOnDisable: true }),
             settingsSet: (params: any) => params.payload,
+            status: () => createReadyMemoryStatus(),
         });
-
+        const original = machineRpcSpy.getMockImplementation()!;
+        machineRpcSpy.mockImplementation((params) => params.method === 'daemon.memory.clearIndex' ? { ok: true } : original(params));
         const screen = await renderSettledMemorySettingsView();
-        const privacyItem = screen.findByTestId('memory-settings-delete-on-disable-item');
-        if (!privacyItem) {
-            return;
-        }
-        const toggle = privacyItem.props?.rightElement;
-        expect(toggle?.props?.testID).toBe('memory-settings-delete-on-disable');
-        if (!toggle) {
-            return;
-        }
-
-        await act(async () => {
-            toggle.props.onValueChange?.(true);
-        });
-
-        const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
-        expect(call?.[0]?.payload?.deleteOnDisable).toBe(true);
+        expect(screen.findByTestId('memory-settings-delete-on-disable-item')).toBeNull();
+        const clear = screen.findByTestId('memory-settings-clear-index');
+        expect(clear).toBeTruthy();
+        modalConfirm.mockResolvedValueOnce(false);
+        await act(async () => { await clear!.props.onPress(); });
+        expect(machineRpcSpy.mock.calls.some(([params]) => params.method === 'daemon.memory.clearIndex')).toBe(false);
+        modalConfirm.mockResolvedValueOnce(true);
+        await act(async () => { await clear!.props.onPress(); });
+        expect(machineRpcSpy.mock.calls.filter(([params]) => params.method === 'daemon.memory.clearIndex').map(([params]) => params.payload)).toEqual([{}]);
+        expect(machineRpcSpy.mock.calls.some(([params]) => params.method === 'daemon.memory.settings.set')).toBe(false);
     });
 
     it('writes embeddings preset changes via daemon.memory.settings.set', async () => {
@@ -455,6 +548,20 @@ describe('MemorySettingsView', () => {
 
         const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
         expect(call?.[0]?.payload?.embeddings?.custom?.modelId).toBe('Xenova/jina-embeddings-v2-small-en');
+    });
+
+    it('shows the custom model from authorized settings when public status redacts it', async () => {
+        const modelId = '/synthetic/models/private';
+        installMemoryRpc({
+            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'deep', embeddings: { mode: 'custom', custom: { kind: 'local_transformers', modelId } } }),
+            status: () => createReadyMemoryStatus({
+                indexMode: 'deep', deepIndexReady: true, embeddingsEnabled: true, embeddingsMode: 'custom',
+                embeddingsProviderKind: 'local_transformers', embeddingsModelId: null, embeddingsRuntimeState: 'ready',
+            }),
+        });
+        const screen = await renderSettledMemorySettingsView();
+        expect(screen.findByProps({ title: 'memorySearchSettings.status.embeddingsModelTitle' }).props.subtitle).toBe(modelId);
+        expect(screen.findByTestId('memory-settings-embeddings-local-model')).toBeTruthy();
     });
 
     it('shows embeddings runtime status and active model details from daemon status', async () => {

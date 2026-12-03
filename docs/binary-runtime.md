@@ -162,17 +162,16 @@ This does not copy or migrate credentials from a previous data home.
 ## Desktop executable identity
 
 In current development source, desktop builds retain the full dev/preview semantic
-version in Tauri's app configuration, matching the updater feed on every platform.
+version in Tauri's app configuration for installed-runtime identity; the custom build has no updater feed.
 The Windows build pipeline sets the separate `bundle.windows.wix.version` numeric
-MSI version; converting the app version itself would make the updater offer the
-installed build repeatedly. Build preparation and bundle finalization use the same
+MSI version without replacing the app's full semantic version. Build preparation and bundle finalization use the same
 version projection in `scripts/pipeline/tauri/build-updater-artifacts.mjs`.
 
 Current development source configures `mainBinaryName` per desktop channel:
 `happier-desktop`, `happier-desktop-preview`, and `happier-desktop-dev`. These names
 keep Linux executables and icons distinct between channels and from the `happier`
 CLI. The Tauri configs own the names; candidate transfer, AppImage diagnostics, and
-macOS updater architecture inspection read them through the shared channel-config
+macOS artifact architecture inspection read them through the shared channel-config
 resolver instead of assuming the Cargo template name `app`.
 
 After an upgrade, open the app once so it can observe the computer's login-start
@@ -208,174 +207,55 @@ rendering performance. No second storage writer or profile migration is added.
 
 ## Desktop-initiated CLI acquisition
 
-The desktop app acquires the Happier CLI itself; the user never runs an installer to connect the
-computer the app is on. Acquisition is not a separate step: `runLocalHappierJsonCommand`
-(`apps/bootstrap/src/systemTasks/happierCli.ts`) calls
-`ensureLocalFirstPartyComponentCommand(...)` before every CLI invocation that does not already
-carry a resolved CLI, so reading daemon status already downloads, verifies and installs the managed
-CLI when it is missing. There is no second acquisition trigger and no persisted prefetch state —
-one in-memory promise per app open. The install itself runs under the install root's mutation
-lock and — because launchers and the default-channel record are shared across channels — the
-home-wide activation lock (`withFirstPartyPayloadMutationLock.ts`); a concurrent installer, update
-or acquisition fails on either at once. An acquisition downloads before taking them; the update
-transaction takes them first, so one update per home downloads at a time. Updating an installed CLI is not acquisition: it is the one
-update transaction (`runManagedCliUpdate`, see `docs/cli-architecture.md` → "One CLI update
-transaction").
+The unreleased custom development branch retires automatic acquisition. Bootstrap's
+`ensureLocalFirstPartyComponentCommand` resolves an already installed command; a missing
+CLI or relay fails with `happier_updates_disabled` before release requests, ownership writes,
+installation callbacks, or service restarts. Status inspection must not install a runtime.
+Legacy direct acquisition and update entry points refuse too, regardless of environment,
+release channel, exact version, or injected acquisition callback.
 
-A task that runs several commands (or re-reads status while waiting for the daemon) resolves the
-CLI once through `resolveVersionedLocalHappierCli(...)` and passes it to each command. That
-resolver is also where a CLI and the version it reports for itself are established together, so
-`daemon.service.status.v1` states which command answered, its provenance, and its version instead
-of leaving acquisition an unstated side effect. `ensureSetupCapableLocalHappierCli(...)` is the
-same resolver plus the setup version floor, and it stays on the setup path that mutates this
-computer; the read-only inspection reports the version rather than refusing to answer.
-
-Current development source reports acquisition phases through the existing system-task events,
-including the acquisition performed by the initial status inspection. The release/download and
-installation owners report their actual work; download counters describe archive bytes received,
-with a total only when the response supplies one. They never represent overall setup completion.
-The desktop coordinator exposes the inspection's task identity so a surface appearing after the
-pre-auth warmup can read its current progress without starting another acquisition. Task snapshots
-retain phase boundaries and the latest byte sample, rather than retaining every network chunk.
-The setup ring still advances only at its existing milestones, and readiness still requires the
-runtime-convergence and machine-RPC proof.
-
-Acquisition failures carry their phase and cause; diagnostics strip URL credentials and queries.
-In current development source, QA can set `HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL` to an
-HTTP(S) origin on `127.0.0.1` or `[::1]` when `NODE_ENV=development`. The existing first-party
-release resolver uses that origin for GitHub-shaped tag metadata; metadata supplies the asset URLs.
-Paths, URL credentials, queries, fragments, malformed values and non-loopback hosts are rejected
-visibly. GitHub tokens are never sent to the mirror. Build the QA hsetup with
-`NODE_ENV=development node apps/bootstrap/scripts/buildBinary.mjs` after building its dependencies;
-normal builds freeze `NODE_ENV` to `production` and reject the override even if the launched
-process sets `NODE_ENV=development`. This is a development/QA seam, not a released setting.
-The mirror must serve the publisher's unmodified archives, checksums and minisign signatures:
-the existing checksum and official-public-key verification is unchanged, with no environment key override.
-Retry uses the existing installed-command resolution and acquisition path. The executor's existing
-abort signal reaches release requests and extraction cleanup. Installation checks cancellation
-before promotion, then finishes pointer, shim, and marker finalization once started; this does not
-add a cancel control or promise immediate interruption during installation.
-
-Resolution order and provenance (`systemTasks/localFirstPartyCommand.ts`):
-
-| Source | Provenance | Notes |
-| --- | --- | --- |
-| `HAPPIER_BOOTSTRAP_CLI_PATH` / `HAPPIER_BOOTSTRAP_HAPPIER_PATH` | `override` | Development only. |
-| This computer chose **Keep my own** (`<happier home>/cli-choice.json` `{ mode: 'own', command }`) and that CLI exists | `override` | Wins over a managed copy still on disk (plan R12). |
-| **Keep my own** is recorded but that CLI is gone | — | Fails `cli_choice_required`: no leftover managed copy and no acquisition stands in for it; setup asks first (R13 b). |
-| Installed managed payload for the caller's release ring | `managed` | The desktop-managed install layout recorded it. |
-| Repo-local `apps/cli/bin/happier.mjs` | `override` | Accepted on path existence alone. |
-| No recorded **Let Happier manage it**, and a `happier` this layout did not place resolves on PATH | `override` | Until the one question is answered, no read acquires a second CLI beside the user's (R12). |
-| Nothing resolvable | — | Acquire through the managed path, then `managed`. |
+`resolveVersionedLocalHappierCli` establishes the selected executable and the version it actually
+reports. The shared SemVer normalizer accepts custom build metadata. Setup retains
+`SETUP_CLI_VERSION_FLOOR` (0.2.13), but an incompatible installed CLI is not upgraded: setup
+reports the requirement for an externally deployed compatible custom CLI. Read-only status
+and installed-runtime identity remain separate from setup readiness.
 
 ### One CLI per computer (plan R12)
 
-When the `happier` a new terminal runs first (`resolveTerminalHappierCli`, the same search path PATH
-exposure uses, including the macOS `buildServicePath` list and Windows `PATHEXT` spellings) is one
-the managed layout did not place (npm, Homebrew, a manual copy), and this computer has not answered
-yet, the setup executor asks once, before it writes anything: **Let Happier manage it**
-or **Keep my own** (prompt `setup.cliChoice`, naming the version from that CLI's `--version`, its
-path, and where it came from). The answer is recorded in `<happier home>/cli-choice.json`
-(`happierCliChoice.ts`, beside `current.version` and `default-cli-release-channel.json`), so every
-Happier app sharing that home and every bootstrap task resolves the same CLI. A computer with no
-other `happier` is never asked and keeps the managed default; a developer override is never asked
-about.
+Existing selection authority is preserved. An explicit development override or recorded
+**Keep my own** command is not silently replaced by a managed copy. A missing recorded own
+CLI remains an explicit choice/missing-runtime failure. Managed provenance requires the
+existing installation record, not merely an executable planted at a managed path.
+Repo-local commands remain development overrides; normal installed resolution and service
+runtime convergence continue to use their existing owners.
 
-Every other copy is found by `resolveForeignHappierCli`, which walks that path **past** the managed
-shim and the installer's link to it; it feeds Settings only (the old copy's row, removal command and
-change action, which therefore survive **Manage** putting the managed CLI first) and never raises the
-question: a terminal that already runs the managed CLI has nothing to decide (RV3-1). When Settings'
-change asks about such a copy and the managed CLI answers first through something Desktop did not
-create — the official installer's `~/.local/bin` link, or on Windows a `Path` entry Desktop's records
-(`HAPPIER_DESKTOP_PATH_ENTRIES`/`_MOVES`) do not name — keeping it could not make the terminal run it,
-so the prompt carries `keepBlockedBy` (that path), **Keep my own** is not offered, and the dialog says
-that path would have to be removed first.
+Desktop choice inspection can name usable binaries already present on the computer. It must
+not offer acquisition of a missing managed CLI, record such a choice before refusing, or
+turn a version-floor error into an update action. The installed default-channel record remains
+an identity/selection fact, not a release lookup. Origin inspection preserves npm/Homebrew
+ownership and removal diagnostics, but `updateCommand` is always null.
 
-A working foreign CLI is not interrupted (plan R13 b): while nobody has answered, the app-open read
-uses it as it is, and the question appears only when setup needs to act — a setup run, or a read that
-CLI cannot serve (below). Settings › This computer › Command line offers the change whenever another
-`happier` exists, including the old copy after **Manage**.
+`cli.update.v1` and `relay.runtime.installOrUpdate.v1` are no longer bootstrap task registrations.
+Their retained direct entry points refuse before acquisition or restart. SSH machine setup
+uses the installed remote CLI for authentication and pairing, without an `ssh.installCli` phase;
+a missing command fails rather than installing one. A legacy enabled remote-relay installation
+option refuses before trust or pairing side effects.
 
-- **Manage**: the managed CLI is acquired through the existing owner, its PATH line is written even
-  though another `happier` resolves (INV5 as amended by R12), and a service that runs the old CLI is
-  switched through the install dry-run's `runtimeReplacement`: the recorded answer is that consent,
-  so a pure runtime switch is not asked about twice. Any other ownership change (competing
-  services, a manual daemon) still asks. The switch is symmetric (R13 b): after **Keep my own** a
-  service that runs the managed CLI is the same `runtimeReplacement` toward the kept CLI
-  (`describeDaemonServiceRuntimeReplacement` classifies a change between a user-installed and the
-  managed launcher in either direction), so either answer converges the service through the strict
-  `service install --replace-existing` — its failure fails setup — and `service start`/`restart`
-  never rewrite a definition onto another CLI as best-effort drift. The command that removes the old copy
-  (`npm uninstall -g <package>` from that package's own `package.json`, `brew uninstall <formula>`
-  from its `Cellar/<formula>/` path, else just the path) is shown in Settings › This computer and
-  never run (`happierCliOrigin.ts`).
-- **Keep my own**: nothing is acquired, Desktop-created PATH lines are removed and none is written,
-  and every command (including `service install`) runs that CLI; the CLI's service runtime owner
-  (`resolveManagedDaemonServiceShimPath`) then proposes no managed shim, so the service runs it and
-  `runtimeConvergence.cliVersionMatches` compares against it. Its pairing is an `override`, so the
-  existing attended approval applies. Below the setup floor it fails
-  `cli_own_below_setup_floor`, naming that CLI's own update command, and is never replaced.
-- The question is asked again only from Settings › This computer › Command line (`reconsiderCli`),
-  when the kept CLI disappeared, or when it is below the floor (a CLI that cannot report its version
-  counts as below it).
-  In current development source, the Settings action remains available when the active relay has
-  a user-owned pinned service: the existing setup executor accepts `cliOnly` together with
-  `reconsiderCli`, changes the home-wide CLI choice and PATH through these same owners, and performs
-  no relay, credential or service convergence. PATH keeps its ancillary timing; managed CLI
-  acquisition and required upgrades retain the existing update contract.
-- A kept CLI that disappeared is still the recorded answer (R13 b). The resolver fails
-  `cli_choice_required` instead of using a managed copy left on disk or acquiring one, so the app-open
-  read routes into setup, whose first step asks again: about a `happier` installed since elsewhere,
-  or else about the missing one by the path it was at (`setup.cliChoice` with `missing: true`).
-  **Manage** proceeds as above; **Keep my own** ends `cli_own_missing` with nothing written — the
-  person reinstalls it, or chooses **Manage**.
-- A CLI the question is about that fails the app-open `daemon.service.status.v1` read (a pre-0.2
-  build, one that errors) fails that read as `cli_choice_required`
-  (`describeUnservedCliChoiceFailure`), and the app's entry policy (`deriveDesktopLocalSetupSnapshot`)
-  routes it into setup rather than a Retry that only re-reads: setup's first step asks the question,
-  naming the version when known and otherwise just the path. **Manage** proceeds as above; **Keep my
-  own** with a CLI that cannot serve setup ends in `cli_own_below_setup_floor` and its update command.
-- On Windows, **manage** also moves the managed bin dir to the front of the user `Path` when it is
-  already present behind another `happier` (an npm global dir) — moved, never duplicated, and its
-  added-entry provenance unchanged. The move is recorded in the user environment variable
-  `HAPPIER_DESKTOP_PATH_MOVES` (`<entry>|<entries it was moved ahead of>`), so **Keep my own**
-  (`removeHappierCliPathExposure`) puts it back behind exactly those entries — only while the move
-  still holds (the entry is still ahead of every one of them that remains); an entry the person added
-  since stays where it is, and a move they already undid is left alone. Either way the record is
-  cleared. Windows builds a process PATH as the machine `Path` followed by the user `Path`, so no user
-  `Path` change can put the managed CLI ahead of a `happier` on the machine `Path` (for example a
-  machine-wide Node.js install's global bin); that copy keeps answering first in new terminals until
-  it is removed with the command Settings shows.
-- A CLI found this way must also start from the desktop: on macOS every hsetup CLI command runs
-  with the same search PATH that found it (`resolveHappierCliSearchPath`), so an npm `happier`'s
-  `#!/usr/bin/env node` finds the `node` beside it from a Dock-launched app; on Windows
-  `runCommandCapture` runs an npm `happier.cmd` shim through the process owner's cmd.exe invocation
-  (`resolveWindowsCommandInvocation`). A version manager's shim (nvm, fnm, volta) is not found, as
-  for PATH exposure below.
-- `daemon.service.status.v1` reports the answer and the non-managed CLI as `cli.choice`
-  (`{ mode, otherCli: { command, origin, removalCommand, updateCommand } | null }`).
+This does not disable ordinary service installation for an already supplied runtime, explicit
+service lifecycle controls, reconnect, or recovery. `installVersionedPayload` and the explicit
+local-binary remote payload installer remain local-payload promotion owners for separately
+authorized external custom deployment; the latter refuses a missing local binary before any SSH
+probe or copy. The app does not provide an alternative online custom updater.
 
-The release ring is never a hardcoded default: it is the **default channel's** while that
-channel's managed CLI is installed — an app of another channel adopts it (plan R10 D2,
-[One default channel per Happier home](cli-architecture.md#one-default-channel-per-happier-home)) —
-or while this computer has any R12 answer recorded (plan R13 b: its CLI is or was a `happier` the
-user installed, which follows the default channel, so the service it runs is the default channel's
-and **Let Happier manage it** adopts that channel's managed CLI — the pure runtime switch the answer
-consents to — rather than making the app's channel the default and leaving the user's service as
-another ring's to remove, which the service consent would still ask about) — and otherwise the
-caller's own (the app's variant), so a preview app on an empty home acquires a preview CLI. When the adopted default channel's newest CLI is below the floor, setup fails
-`cli_default_channel_below_setup_floor`, naming that channel, its newest version, the floor and the
-app's channel (wait for that channel's release, or make the app's channel the default with the
-installer's `--channel`); `daemon.service.status.v1` reports the answering CLI's channel as
-`acquisition.channel` (`null` for an override). `SETUP_CLI_VERSION_FLOOR` in `happierCli.ts` is the one
-version floor desktop setup enforces. In current development source, replacing an installed managed
-CLI below it uses `runManagedCliUpdate`, with the target floor checked before activation and the
-existing staged smoke, restoration and service-restart proof. First acquisition keeps the acquisition
-owner and checks the resolved release against the floor before installation; an `override` CLI fails
-immediately. Only `managed` is approved for pairing silently; an
-`override` CLI is put to the user once, naming the resolved path. `managed` records install
-ownership, not verified publisher provenance — see
-[Managed-CLI install ownership](cli-architecture.md#managed-cli-install-ownership-silent-vs-attended-approval).
+Only the existing optional memory-runtime/difftastic dependency owners retain exact-version
+release acquisition, pinned by the invoking CLI. Their checksum/signature verification and
+extraction remain real; rolling helper lookup is refused. Product replacements (`happier-cli`,
+`happier-daemon`, `happier-server`, `hstack`) cannot use the release-source override or another
+repository to bypass the ban.
+
+These are current-source contracts, not evidence of deployment or native-device acceptance.
+See [custom update policy](../apps/docs/content/docs/releases/updates.mdx) for external store,
+package-manager and already-installed updater-job limits.
 
 ## Homebrew-owned CLIs
 
@@ -388,12 +268,12 @@ stable release's real assets and its signed `checksums-*.txt`.
   one a resumed run's origin already promoted) and commits it to the tap. The job does nothing
   until the repository variable `HOMEBREW_TAP_REPO_NAME` is set.
 - The generator refuses CLI releases before `HOMEBREW_FORMULA_MIN_CLI_VERSION` (0.2.13), the first
-  whose `self update` and service launcher are correct under Homebrew. The 0.2.12 rendering is kept
+  whose upstream `self update` and service launcher were correct under Homebrew. That updater is retired in the custom branch. The 0.2.12 rendering is kept
   only as a test fixture.
 - Happier requires macOS 13 (Ventura), from one owner: `HAPPIER_MIN_MACOS` in the generator
   renders `depends_on macos: :ventura` for the formula (inside `on_macos`) and the cask alike.
-  The darwin CLI binaries (Bun) declare LC_BUILD_VERSION minos 13.0, and the desktop app installs
-  that CLI, so `apps/ui/src-tauri/tauri.conf.json` declares
+  The darwin CLI binaries (Bun) declare LC_BUILD_VERSION minos 13.0, and desktop setup requires
+  an already installed compatible CLI, so `apps/ui/src-tauri/tauri.conf.json` declares
   `bundle.macOS.minimumSystemVersion: "13.0"` too (decided 2026-09-26). A generator test binds the
   Tauri value to `HAPPIER_MIN_MACOS`. The preview and publicdev configs merge over it without
   overriding `bundle.macOS`.
@@ -412,11 +292,10 @@ stable release's real assets and its signed `checksums-*.txt`.
   the resolved path. A compiled `happier` reports `argv[1]` as its embedded bundle
   (`/$bunfs/root/happier`), so the running CLI's package-manager origin
   (`resolveRunningCliPackageManagerOrigin`, `apps/cli/src/cli/runtime/update/cliUpdateFacts.ts`)
-  reads both the invoked path and `execPath`. `self update` and the K5 update facts consume that
-  one owner: `self update` prints `brew upgrade <formula>` instead of installing a managed copy,
-  and remote `cli.update.v1` refuses with `cli_not_managed`.
-- **Desktop.** A Homebrew `happier` is a CLI the managed layout did not place, so desktop setup asks
-  **Let Happier manage it** / **Keep my own** once ([One CLI per computer](#one-cli-per-computer-plan-r12)).
+  reads both the invoked path and `execPath`. In the custom branch this remains an origin fact;
+  it emits no upgrade command, and remote `cli.update.v1` is not registered.
+- **Desktop.** A Homebrew `happier` remains an externally installed CLI; existing installed-only
+  selection follows [One CLI per computer](#one-cli-per-computer-plan-r12), without acquisition.
 - **No `brew services`.** The CLI owns its background service (`happier service install`).
   The running executable resolves into the versioned keg (`Cellar/<formula>/<version>/…`), which
   `brew upgrade` cleans up by default, so the service runtime owner
@@ -546,7 +425,7 @@ Limits, stated so they are not assumed away:
   definitions and separately installed CLI files; app deletion does not run their cleanup owner.
   Explicit `--uninstall-desktop-components` also requires quitting the app first.
 - `desktopInstallations.ts` records the native bundle identity and the actual state/install homes
-  in the app's platform data directory before acquisition, then records the selected CLI executor.
+  in the app's platform data directory for setup, then records the already installed selected CLI executor. Missing-runtime refusal precedes ownership writes.
   `desktopResourceOwnership.ts` records creation and participating Desktop consumers beside CLI
   roots and service definitions. Attribution and `managedBy` alone never authorize deletion.
   Existing unclaimed resources remain user/legacy controlled; a standalone install relinquishes
@@ -686,7 +565,8 @@ passes on both Bun 1.4.2 and the bundled 1.4.4, so it cannot show the issue is f
 not been re-checked on 1.4.4. Module-load success
 therefore cannot establish backend usability. Re-enable native POSIX selection
 only after the bundled runtime passes interactive input/output and cleanup checks.
-The relay requires Python 3, applies the initial window size, and reports
+The relay requires Python 3. It sets the child's `TERM` from the requested PTY
+name when provided, applies the initial window size, and reports
 `terminal_resize_unavailable` for subsequent resizes. Node-hosted and Windows
 backend selection are unchanged.
 

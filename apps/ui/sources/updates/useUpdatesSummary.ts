@@ -7,8 +7,7 @@ import { buildUpdatesSummary, isSameUpdatesSummary, type UpdatesSummary } from '
 import { useMachinesCapabilitySnapshots } from './machineCapabilitySnapshots';
 import { useMachineUpdateRuns, useUnseenUpdateCompletions } from './machineUpdateRuns';
 import { buildMachineUpdateGroups, readUpdatableInstallables } from './buildMachineUpdateGroups';
-import { useAppUpdateStatus } from './useAppUpdateStatus';
-import { useThisComputerCliUpdate } from './useThisComputerCliUpdate';
+import { useThisComputerMachineId } from './useThisComputerMachineId';
 
 /**
  * The stable summary every always-mounted entry reads (sidebar pill, collapsed rail, phone header,
@@ -18,8 +17,7 @@ import { useThisComputerCliUpdate } from './useThisComputerCliUpdate';
  * installables background owner keeps in the capability cache (K6).
  */
 export function useUpdatesSummary(): UpdatesSummary {
-    const app = useAppUpdateStatus();
-    const thisComputer = useThisComputerCliUpdate();
+    const thisMachineId = useThisComputerMachineId();
     const machines = useAllMachines();
     // The server these machines belong to: its runs and its cached detects, never another server's.
     const serverId = useActiveServerSnapshot().serverId;
@@ -35,14 +33,13 @@ export function useUpdatesSummary(): UpdatesSummary {
     const summary = React.useMemo(() => {
         const { groups, uncheckedMachineCount } = buildMachineUpdateGroups({
             machines,
-            thisMachineId: thisComputer.machineId,
-            thisComputerItem: thisComputer.item,
+            thisMachineId: thisMachineId,
             runs,
             snapshots,
             installables,
         });
-        return buildUpdatesSummary([app.model.item, ...groups.flatMap((group) => group.items)], completions, { uncheckedMachineCount });
-    }, [app.model.item, completions, installables, machines, runs, snapshots, thisComputer.item, thisComputer.machineId]);
+        return buildUpdatesSummary(groups.flatMap((group) => group.items), completions, { uncheckedMachineCount });
+    }, [completions, installables, machines, runs, snapshots, thisMachineId]);
     // Same values → same object, for every field (`isSameUpdatesSummary`), so entries re-render
     // only when something they show changed.
     const stableRef = React.useRef(summary);

@@ -7,16 +7,13 @@ import { ensureMachineUpdateFactsBackground } from '@/capabilities/ensureAgentIn
 import { useActiveServerAccountScope, useAllMachines } from '@/sync/domains/state/storage';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { storage } from '@/sync/domains/state/storageStore';
-import { resolveSessionMachineId } from '@/sync/domains/session/directSessions/resolveSessionMachineId';
 
 import { buildMachineUpdateGroups, readUpdatableInstallables, type UpdatesGroup } from './buildMachineUpdateGroups';
 import { buildUpdatesSummary, type UpdatesSummary } from './items/buildUpdatesSummary';
 import type { UpdateItem } from './items/updateItem';
 import { useMachinesCapabilitySnapshots } from './machineCapabilitySnapshots';
 import { markUpdateCompletionsSeen, refreshMachineUpdateFacts, runMachineItemUpdate, useMachineUpdateRuns, useUnseenUpdateCompletions, useUpdateBatch, useUpdateCheck, type UpdateAllProgress } from './machineUpdateRuns';
-import { useAppUpdateStatus } from './useAppUpdateStatus';
-import { useThisComputerCliUpdate } from './useThisComputerCliUpdate';
+import { useThisComputerMachineId } from './useThisComputerMachineId';
 
 export type { UpdatesGroup };
 
@@ -25,45 +22,30 @@ export type { UpdateAllProgress } from './machineUpdateRuns';
 export type UpdatesContentModel = Readonly<{
     summary: UpdatesSummary;
     groups: readonly UpdatesGroup[];
-    /** The newest check behind these rows: the app's own, or any machine's update facts. */
+    /** The newest machine third-party tool check behind these rows. */
     checkedAt: number | null;
     /** Online machines whose tools have not all answered yet (the header's "not checked" line). */
     uncheckedMachineCount: number;
-    /** Machines with sessions running now: their service-restarting rows say so, quietly. */
-    sessionsRunningOn: ReadonlySet<string>;
     runItem: (item: UpdateItem) => Promise<void>;
     updateAll: () => Promise<void>;
     stopAfterCurrent: () => void;
     batch: UpdateAllProgress | null;
     checking: boolean;
     checkNow: () => void;
-    skipAppVersion: (() => void) | null;
-    /** Release notes stay reachable from the This app group (R13 (e)). */
+    /** Release notes remain normal navigation, not a Happier updater. */
     openWhatsNew: () => void;
     whatsNewUnread: boolean;
 }>;
-
-/** The machines with an active session, as one stable key (the canonical session state). */
-function selectSessionsRunningKey(state: ReturnType<typeof storage.getState>): string {
-    const ids = new Set<string>();
-    for (const session of Object.values(state.sessions)) {
-        const machineId = session.active ? resolveSessionMachineId(session.metadata ?? null) : null;
-        if (machineId) ids.add(machineId);
-    }
-    return [...ids].sort().join('\u0000');
-}
 
 /**
  * The Updates surface's detail model, mounted only while the popover or the screen is open
  * (`apps/ui/AGENTS.md`): it asks each online machine for its agent CLI and helper versions through
  * the machine capability cache's own freshness policy, lists every row in the fixed order
- * This app → This computer → other machines, and runs actions through their canonical executors.
+ * This computer → other machines, and runs actions through their canonical executors.
  */
 export function useUpdatesContentModel(): UpdatesContentModel {
     const router = useRouter();
-    const app = useAppUpdateStatus();
-    const appItem = app.model.item;
-    const thisComputer = useThisComputerCliUpdate();
+    const thisMachineId = useThisComputerMachineId();
     const machines = useAllMachines();
     // One server scope for the rows, their facts, their runs and their refreshes.
     const serverId = useActiveServerSnapshot().serverId;
@@ -76,10 +58,10 @@ export function useUpdatesContentModel(): UpdatesContentModel {
     const installables = React.useMemo(readUpdatableInstallables, []);
 
     const onlineMachineIds = React.useMemo(() => {
-        const ids = machines.filter((machine) => machine.id !== thisComputer.machineId && isMachineOnline(machine)).map((machine) => machine.id);
-        if (thisComputer.machineId) ids.unshift(thisComputer.machineId);
+        const ids = machines.filter((machine) => machine.id !== thisMachineId && isMachineOnline(machine)).map((machine) => machine.id);
+        if (thisMachineId) ids.unshift(thisMachineId);
         return ids;
-    }, [machines, thisComputer.machineId]);
+    }, [machines, thisMachineId]);
     const onlineKey = onlineMachineIds.join('\u0000');
     // Every machine's cached detect (offline ones keep their last-known rows); only online ones are asked.
     const machineIds = React.useMemo(() => machines.map((machine) => machine.id), [machines]);
@@ -89,18 +71,16 @@ export function useUpdatesContentModel(): UpdatesContentModel {
         void ensureMachineUpdateFactsBackground({ serverId, machineIds: onlineKey ? onlineKey.split('\u0000') : [] });
     }, [onlineKey, serverId]);
 
-    const { groups, remotes, uncheckedMachineCount, factsCheckedAt } = React.useMemo(() => {
+    const { groups, uncheckedMachineCount, factsCheckedAt } = React.useMemo(() => {
         const built = buildMachineUpdateGroups({
             machines,
-            thisMachineId: thisComputer.machineId,
-            thisComputerItem: thisComputer.item,
+            thisMachineId: thisMachineId,
             runs,
             snapshots,
             installables,
         });
-        const app: UpdatesGroup = { id: 'app', kind: 'app', machineName: null, machineId: null, online: true, items: [appItem] };
-        return { groups: [app, ...built.groups], remotes: built.remotes, uncheckedMachineCount: built.uncheckedMachineCount, factsCheckedAt: built.checkedAt };
-    }, [appItem, installables, machines, runs, snapshots, thisComputer.item, thisComputer.machineId]);
+        return { groups: built.groups, uncheckedMachineCount: built.uncheckedMachineCount, factsCheckedAt: built.checkedAt };
+    }, [installables, machines, runs, snapshots, thisMachineId]);
 
     const allItems = React.useMemo(() => groups.flatMap((group) => group.items), [groups]);
     // Open Updates shows every result, so the pill's "Updated" is seen; a completion that lands
@@ -116,17 +96,11 @@ export function useUpdatesContentModel(): UpdatesContentModel {
         [allItems, uncheckedMachineCount],
     );
 
-    const lastUpdateSignatureByMachine = React.useMemo(
-        () => new Map(remotes.map((remote) => [remote.machine.id, remote.lastUpdateSignature])),
-        [remotes],
-    );
     const executeItem = React.useCallback(async (item: UpdateItem) => {
-        if (item.subject.kind === 'app') return app.run();
-        if (item.subject.kind === 'happier-cli' && item.machineId === thisComputer.machineId) return thisComputer.run();
         const machineId = item.machineId;
         if (!machineId || !updateScope) return;
-        await runMachineItemUpdate(item, { scope: updateScope, lastUpdateSignature: lastUpdateSignatureByMachine.get(machineId) });
-    }, [app, lastUpdateSignatureByMachine, thisComputer, updateScope]);
+        await runMachineItemUpdate(item, { scope: updateScope });
+    }, [updateScope]);
 
     // Pressing Update (or Update all) is the consent: the row runs inline, with its progress in place.
     const runItem = React.useCallback(async (item: UpdateItem) => {
@@ -138,11 +112,10 @@ export function useUpdatesContentModel(): UpdatesContentModel {
 
     const check = React.useCallback(async () => {
         const results = await Promise.allSettled([
-            app.checkNow(),
             ...(onlineKey ? onlineKey.split('\u0000') : []).map((machineId) => refreshMachineUpdateFacts(serverId, machineId)),
         ]);
         for (const result of results) if (result.status === 'rejected') throw result.reason;
-    }, [app.checkNow, onlineKey, serverId]);
+    }, [onlineKey, serverId]);
     const { checking, checkNow: runCheck } = useUpdateCheck(serverId, check);
     const checkNow = React.useCallback(() => {
         fireAndForget(runCheck(), { tag: 'Updates.checkNow' });
@@ -153,27 +126,20 @@ export function useUpdatesContentModel(): UpdatesContentModel {
         router.push('/(app)/changelog');
     }, [releaseNotesLauncher, router]);
 
-    const sessionsRunningKey = storage(selectSessionsRunningKey);
-    const sessionsRunningOn = React.useMemo(
-        () => new Set(sessionsRunningKey ? sessionsRunningKey.split('\u0000') : []),
-        [sessionsRunningKey],
-    );
-    const checkedAt = app.checkedAt == null && factsCheckedAt == null ? null : Math.max(app.checkedAt ?? 0, factsCheckedAt ?? 0);
+    const checkedAt = factsCheckedAt;
 
     return React.useMemo(() => ({
         summary,
         groups,
         checkedAt,
         uncheckedMachineCount,
-        sessionsRunningOn,
         runItem,
         updateAll,
         stopAfterCurrent,
         batch,
         checkNow,
         checking,
-        skipAppVersion: app.skipVersion,
         openWhatsNew,
         whatsNewUnread: releaseNotes.hasUnread,
-    }), [app.skipVersion, batch, checkNow, checkedAt, checking, groups, openWhatsNew, releaseNotes.hasUnread, runItem, sessionsRunningOn, stopAfterCurrent, summary, uncheckedMachineCount, updateAll]);
+    }), [batch, checkNow, checkedAt, checking, groups, openWhatsNew, releaseNotes.hasUnread, runItem, stopAfterCurrent, summary, uncheckedMachineCount, updateAll]);
 }

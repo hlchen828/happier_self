@@ -1,4 +1,7 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+
+import { writeHappierCliChoice } from '@happier-dev/cli-common/firstPartyRuntime';
+import { installManagedCliFixture } from '../localHappierCliFixture.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,6 +16,18 @@ async function createHome(): Promise<string> {
   const homeDir = await mkdtemp(join(tmpdir(), 'hsetup-cli-path-'));
   tempDirs.push(homeDir);
   return homeDir;
+}
+
+async function createInstalledComputer(homeDir: string, shell: string) {
+  const foreignBin = join(homeDir, 'external-bin');
+  const foreignCommand = join(foreignBin, 'happier');
+  await mkdir(foreignBin);
+  await writeFile(foreignCommand, '#!/bin/sh\nexit 0\n');
+  await chmod(foreignCommand, 0o755);
+  const processEnv = { HOME: homeDir, SHELL: shell, PATH: foreignBin, HAPPIER_HOME_DIR: join(homeDir, '.happier') };
+  await installManagedCliFixture({ processEnv });
+  await writeHappierCliChoice({ choice: { mode: 'managed' }, processEnv });
+  return { processEnv, foreignCommand };
 }
 
 afterEach(async () => {
@@ -51,7 +66,7 @@ describe('cli.pathExposure system task handlers', () => {
 posixOnly('cli.pathExposure system task handlers (POSIX)', () => {
   it('exposes the managed CLI bin dir in the shell profile and removes only that entry again', async () => {
     const homeDir = await createHome();
-    const processEnv = { HOME: homeDir, SHELL: '/bin/zsh', HAPPIER_HOME_DIR: join(homeDir, '.happier') };
+    const { processEnv, foreignCommand } = await createInstalledComputer(homeDir, '/bin/zsh');
     const zshrcPath = join(homeDir, '.zshrc');
     await writeFile(zshrcPath, '# mine\n', 'utf8');
 
@@ -60,7 +75,7 @@ posixOnly('cli.pathExposure system task handlers (POSIX)', () => {
       changed: true,
       shellReloadHint: expect.stringContaining(zshrcPath),
       failure: null,
-      existingCommand: null,
+      existingCommand: foreignCommand,
     });
     expect(await readFile(zshrcPath, 'utf8')).toContain(`export PATH="${join(homeDir, '.happier', 'bin')}:$PATH"`);
 
@@ -74,7 +89,7 @@ posixOnly('cli.pathExposure system task handlers (POSIX)', () => {
       return;
     }
     const homeDir = await createHome();
-    const processEnv = { HOME: homeDir, SHELL: '/usr/bin/fish', HAPPIER_HOME_DIR: join(homeDir, '.happier') };
+    const { processEnv } = await createInstalledComputer(homeDir, '/usr/bin/fish');
     const profilePath = join(homeDir, '.profile');
     await writeFile(profilePath, '# locked\n', 'utf8');
     await chmod(profilePath, 0o444);

@@ -1,7 +1,7 @@
 {
   "name": "@happier-dev/relay-server",
-  "version": "0.2.20",
-  "description": "Happier server runner (downloads and verifies the correct server binary for your platform).",
+  "version": "0.2.23",
+  "description": "Happier server runner for a manually deployed fixed custom runtime.",
   "repository": "https://github.com/happier-dev/happier.git",
   "author": "Leeroy Brun <leeroy.brun@gmail.com>",
   "license": "MIT",

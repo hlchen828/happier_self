@@ -1,7 +1,7 @@
-import { mkdir, readFile, rm, symlink, writeFile, cp, stat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import net from 'node:net';
 
 import { commandExistsOnPath, spawnBackgroundSync } from '@happier-dev/cli-common/process';
@@ -17,7 +17,6 @@ import {
 } from '@happier-dev/cli-common/service';
 import {
   checkRelayRuntimeHealth,
-  extractReleasePayloadRootFromArchive,
   resolveConfiguredRelayRuntimeBinaryOverride,
   resolveConfiguredRelayRuntimePaths,
   resolveRelayRuntimeDefaults,
@@ -26,12 +25,6 @@ import {
   type RelayRuntimeHealthResult,
   type RelayRuntimeNormalizedStatus,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
-import { fetchGitHubReleaseByTag } from '@happier-dev/release-runtime/github';
-import { DEFAULT_MINISIGN_PUBLIC_KEY } from '@happier-dev/release-runtime/minisign';
-import { downloadVerifiedReleaseAssetBundle } from '@happier-dev/release-runtime/verifiedDownload';
-
-import { resolveHappierGithubRepo, resolveRelayReleaseTag } from './_releaseTagsAndRepo';
 
 type RelayRuntimeTaskParams = Readonly<{
   platform?: NodeJS.Platform;
@@ -60,7 +53,6 @@ type RelayRuntimeConfig = Readonly<{
   serviceName: string;
   serverHost: string;
   serverPort: number;
-  githubRepo: string;
 }>;
 
 type RelayRuntimeState = Readonly<{
@@ -104,25 +96,6 @@ function normalizeMode(mode?: 'user' | 'system'): ServiceMode {
   return mode === 'system' ? 'system' : 'user';
 }
 
-function normalizeOs(platform: NodeJS.Platform): 'linux' | 'darwin' | 'windows' {
-  if (platform === 'linux') return 'linux';
-  if (platform === 'darwin') return 'darwin';
-  if (platform === 'win32') return 'windows';
-  throw new Error(`Unsupported relay runtime platform: ${platform}`);
-}
-
-function normalizeArch(): 'x64' | 'arm64' {
-  if (process.arch === 'x64') return 'x64';
-  if (process.arch === 'arm64') return 'arm64';
-  throw new Error(`Unsupported relay runtime architecture: ${process.arch}`);
-}
-
-// Tag resolution lives in the shared `_releaseTagsAndRepo` module to avoid
-// duplication with `diagnostics/doctorRepair/relayUpdateCheck.ts`.
-function resolveReleaseTag(channel: string): string {
-  return resolveRelayReleaseTag(channel);
-}
-
 function parsePort(raw: unknown, fallback: number): number {
   const parsed = Number(String(raw ?? '').trim());
   if (!Number.isFinite(parsed)) return fallback;
@@ -162,7 +135,6 @@ function resolveRelayRuntimeConfig(params: RelayRuntimeTaskParams): RelayRuntime
   const serviceName = String(process.env.HAPPIER_SELF_HOST_SERVICE_NAME ?? defaults.serviceName).trim() || defaults.serviceName;
   const serverHost = String(process.env.HAPPIER_SERVER_HOST ?? defaults.serverHost).trim() || defaults.serverHost;
   const serverPort = parsePort(process.env.HAPPIER_SERVER_PORT, defaults.serverPort);
-  const githubRepo = resolveHappierGithubRepo();
   const serverBinaryName = platform === 'win32' ? 'happier-server.exe' : 'happier-server';
 
   return {
@@ -185,7 +157,6 @@ function resolveRelayRuntimeConfig(params: RelayRuntimeTaskParams): RelayRuntime
     serviceName,
     serverHost,
     serverPort,
-    githubRepo,
   };
 }
 
@@ -239,62 +210,6 @@ async function readRelayRuntimeState(statePath: string): Promise<RelayRuntimeSta
   } catch {
     return {};
   }
-}
-
-async function writeRelayRuntimeState(config: RelayRuntimeConfig, patch: RelayRuntimeState): Promise<void> {
-  const current = await readRelayRuntimeState(config.statePath);
-  await mkdir(dirname(config.statePath), { recursive: true });
-  await writeFile(
-    config.statePath,
-    `${JSON.stringify({ ...current, ...patch, updatedAt: new Date().toISOString() }, null, 2)}\n`,
-    'utf8',
-  );
-}
-
-async function syncPointerDirectory(params: Readonly<{
-  installRoot: string;
-  pointerPath: string;
-  targetPath: string | null;
-}>): Promise<void> {
-  await rm(params.pointerPath, { recursive: true, force: true });
-  if (!params.targetPath) return;
-
-  if (process.platform === 'win32') {
-    await cp(params.targetPath, params.pointerPath, { recursive: true });
-    return;
-  }
-
-  await symlink(relative(params.installRoot, params.targetPath), params.pointerPath, 'dir');
-}
-
-async function waitForHealthyRelay(config: RelayRuntimeConfig): Promise<RelayRuntimeHealthResult> {
-  const timeoutMsRaw = Number(process.env.HAPPIER_SELF_HOST_HEALTH_TIMEOUT_MS ?? '');
-  const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw >= 10_000 ? Math.floor(timeoutMsRaw) : 90_000;
-  const startedAt = Date.now();
-  let latest: RelayRuntimeHealthResult = {
-    reachable: false,
-    portOpen: false,
-    pingOk: false,
-    url: `http://${config.serverHost}:${config.serverPort}/v1/version`,
-    statusCode: null,
-    version: null,
-  };
-
-  while (Date.now() - startedAt < timeoutMs) {
-    latest = await checkRelayRuntimeHealth({
-      host: config.serverHost,
-      port: config.serverPort,
-      timeoutMs: 5_000,
-      probePortOpen: async ({ host, port, timeoutMs: connectTimeoutMs }) => await probePortOpen(host, port, connectTimeoutMs),
-      fetchJson: async ({ url, timeoutMs: requestTimeoutMs }) => await fetchJson(url, requestTimeoutMs),
-    });
-    if (latest.reachable) {
-      return latest;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
-  }
-
-  return latest;
 }
 
 async function probePortOpen(host: string, port: number, timeoutMs: number): Promise<boolean> {
@@ -436,30 +351,6 @@ function paramsHomeDir(config: RelayRuntimeConfig): string {
   return process.env.HOME ?? homedir();
 }
 
-async function promoteExtractedPayload(config: RelayRuntimeConfig, versionId: string, payloadRoot: string, currentVersionId: string | null): Promise<void> {
-  const versionPath = join(config.versionsDir, versionId);
-  await mkdir(config.versionsDir, { recursive: true });
-  await rm(versionPath, { recursive: true, force: true });
-  await cp(payloadRoot, versionPath, { recursive: true });
-
-  const previousTarget = currentVersionId ? join(config.versionsDir, currentVersionId) : null;
-  if (previousTarget && existsSync(previousTarget) && currentVersionId !== versionId) {
-    await syncPointerDirectory({
-      installRoot: config.installRoot,
-      pointerPath: config.previousPath,
-      targetPath: previousTarget,
-    });
-  } else if (!previousTarget || !existsSync(previousTarget)) {
-    await rm(config.previousPath, { recursive: true, force: true });
-  }
-
-  await syncPointerDirectory({
-    installRoot: config.installRoot,
-    pointerPath: config.currentPath,
-    targetPath: versionPath,
-  });
-}
-
 function assertSystemModeAllowed(config: RelayRuntimeConfig): void {
   if (config.mode !== 'system' || config.platform === 'win32') {
     return;
@@ -575,100 +466,6 @@ export async function stopRelayRuntime(params: RelayRuntimeTaskParams): Promise<
   await performServiceAction(config, 'stop');
 }
 
-export async function installOrUpdateRelayRuntime(params: RelayRuntimeTaskParams): Promise<Readonly<{
-  version: string | null;
-  source: string | null;
-  binaryPath: string;
-  serviceInstalled: boolean;
-}>> {
-  const config = resolveRelayRuntimeConfig(params);
-  assertSystemModeAllowed(config);
-
-  const tempDir = join(tmpdir(), `happier-relay-runtime-${process.pid}-${Date.now()}`);
-  await mkdir(tempDir, { recursive: true });
-
-  try {
-    const state = await readRelayRuntimeState(config.statePath);
-    const explicitBinaryPath = resolveConfiguredRelayRuntimeBinaryOverride(process.env);
-    const previousVersionId =
-      typeof state.version === 'string' && state.version.trim().length > 0
-        ? state.version
-        : null;
-
-    let version = '';
-    let source: string | null = null;
-    let extractedRoot = '';
-
-    if (explicitBinaryPath) {
-      const info = await stat(explicitBinaryPath).catch(() => null);
-      if (!info?.isFile()) {
-        throw new Error(`Relay runtime override binary not found: ${explicitBinaryPath}`);
-      }
-      version = `local-${Date.now()}`;
-      extractedRoot = dirname(explicitBinaryPath);
-      source = 'local';
-    } else {
-      const release = await fetchGitHubReleaseByTag({
-        githubRepo: config.githubRepo,
-        tag: resolveReleaseTag(config.channel),
-        userAgent: 'happier-system-tasks',
-        githubToken: String(process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''),
-      });
-      const bundle = resolveReleaseAssetBundle({
-        assets: (release as { assets?: unknown }).assets,
-        product: 'happier-server',
-        os: normalizeOs(config.platform),
-        arch: normalizeArch(),
-        preferZipOnWindows: true,
-      });
-      version = bundle.version;
-      const downloaded = await downloadVerifiedReleaseAssetBundle({
-        bundle,
-        destDir: tempDir,
-        pubkeyFile: DEFAULT_MINISIGN_PUBLIC_KEY,
-        userAgent: 'happier-system-tasks',
-      });
-      extractedRoot = await extractReleasePayloadRootFromArchive({
-        archivePath: downloaded.archivePath,
-        archiveName: downloaded.archiveName,
-        extractDir: join(tempDir, 'extract'),
-      });
-      source = bundle.archive.url;
-    }
-
-    await promoteExtractedPayload(config, version, extractedRoot, previousVersionId);
-    await performServiceAction(config, 'install');
-    const health = await waitForHealthyRelay(config);
-    if (!health.reachable) {
-      if (previousVersionId && existsSync(join(config.versionsDir, previousVersionId))) {
-        await syncPointerDirectory({
-          installRoot: config.installRoot,
-          pointerPath: config.currentPath,
-          targetPath: join(config.versionsDir, previousVersionId),
-        });
-        await performServiceAction(config, 'install');
-      }
-      throw new Error('Relay runtime failed health checks after install/update');
-    }
-
-    await writeRelayRuntimeState(config, {
-      version,
-      previousVersionId,
-      source,
-    });
-
-    return {
-      version,
-      source,
-      binaryPath: config.serverBinaryPath,
-      serviceInstalled: true,
-    };
-  } finally {
-    await rm(tempDir, { recursive: true, force: true });
-  }
-}
-
 export const readLiveRelayRuntimeStatus = readRelayRuntimeStatus;
 export const startLiveRelayRuntime = startRelayRuntime;
 export const stopLiveRelayRuntime = stopRelayRuntime;
-export const installOrUpdateLiveRelayRuntime = installOrUpdateRelayRuntime;

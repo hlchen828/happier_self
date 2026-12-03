@@ -337,10 +337,13 @@ Tip: `hstack stack eas <name> env:sync --environment production` syncs the stack
 
 Global/non-stack commands:
 
-- `hstack setup-from-source` (recommended; installs shims/runtime and bootstraps the monorepo)
+- `hstack setup-from-source` (configures existing source in the unreleased custom branch; no product download or clone fallback)
   - Deprecated alias: `hstack setup`
-- (advanced) `hstack init` (plumbing: shims/runtime/pointer env)
-- (advanced) `hstack bootstrap` (clone/install monorepo + deps)
+  - To pin an existing checkout without dependency installation or Git changes: `hstack setup-from-source --profile=local-repo --repo-dir=/absolute/path/to/custom-happier`
+- (advanced) `hstack init` (directory/shim/pointer plumbing; never installs a runtime, even with `--force-runtime`)
+- (advanced) `hstack bootstrap` (builds from existing source and prepares dependencies; no clone, fetch, or automatic branch replacement)
+
+Missing custom artifacts require external preparation or deployment. See [Setup](/hstack/setup) and the [custom update policy](/releases/updates).
 
 ## Services (autostart)
 

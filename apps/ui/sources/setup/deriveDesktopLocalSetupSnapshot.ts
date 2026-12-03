@@ -102,15 +102,6 @@ export type DesktopCliChoiceFacts = Readonly<{
     }> | null;
 }>;
 
-/**
- * R12 — the exact command that updates the command line the person kept ("Keep my own"). The app
- * never replaces that CLI, so every surface that offers its update shows this command instead —
- * the setup panel, the Updates row and Settings › This computer — and none reads it another way.
- */
-export function readKeptCliUpdateCommand(facts: DesktopLocalReadinessFacts): string | null {
-    return facts.cliChoice.mode === 'own' ? facts.cliChoice.otherCli?.updateCommand ?? null : null;
-}
-
 /** The public release channels a managed CLI can belong to (`@happier-dev/release-runtime`). */
 export type DesktopCliChannel = 'stable' | 'preview' | 'publicdev';
 

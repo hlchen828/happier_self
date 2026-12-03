@@ -1,15 +1,19 @@
 import { SessionControlErrorCodeSchema } from '@happier-dev/protocol';
+import { HappierUpdatesDisabledError } from '@happier-dev/cli-common/firstPartyRuntime';
 
 export type ControlCliMappedError = Readonly<{ code: string; unexpected: boolean; message?: string }>;
 
 export function mapUnknownErrorToControlError(error: unknown): ControlCliMappedError {
-  const anyErr = error as any;
-  const rawCode = typeof anyErr?.code === 'string' ? anyErr.code : null;
+  if (error instanceof HappierUpdatesDisabledError) {
+    return { code: 'unsupported', unexpected: false, message: error.message };
+  }
+  const rawCode = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? error.code : null;
 
-  const known = new Set(SessionControlErrorCodeSchema.options);
+  const known = SessionControlErrorCodeSchema.safeParse(rawCode);
 
-  if (rawCode && known.has(rawCode)) {
-    return { code: rawCode, unexpected: false, ...(error instanceof Error && error.message ? { message: error.message } : {}) };
+  if (known.success) {
+    return { code: known.data, unexpected: false, ...(error instanceof Error && error.message ? { message: error.message } : {}) };
   }
 
   // Common network failures from axios/node.

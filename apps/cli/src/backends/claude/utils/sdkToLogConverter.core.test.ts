@@ -13,6 +13,29 @@ describe('SDKToLogConverter core conversion', () => {
   });
 
   describe('User messages', () => {
+    it.each([
+      { provenance: { isSynthetic: true }, content: 'Internal skill context' },
+      { provenance: { isMeta: true }, content: 'Internal skill context' },
+      { provenance: { isSynthetic: true }, content: [{ type: 'text', text: 'Internal skill context' }] },
+      { provenance: { isMeta: true }, content: [{ type: 'text', text: 'Internal skill context' }] },
+    ])('withholds generated text while retaining tool results (%j)', ({ provenance, content }) => {
+      const text: SDKUserMessage = {
+        type: 'user',
+        uuid: 'skill-context',
+        parent_tool_use_id: null,
+        ...provenance,
+        message: { role: 'user', content },
+      };
+      const result: SDKUserMessage = {
+        ...text,
+        uuid: 'skill-result',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'skill', content: 'Launching skill' }] },
+      };
+
+      expect(converter.convert(text)).toBeNull();
+      expect(converter.convert(result)).toMatchObject({ parentUuid: null, message: result.message });
+    });
+
     it('converts SDK user message to log format', () => {
       const sdkMessage: SDKUserMessage = {
         type: 'user',
@@ -42,27 +65,6 @@ describe('SDKToLogConverter core conversion', () => {
       });
       expect(logMessage?.uuid).toBeTruthy();
       expect(logMessage?.timestamp).toBeTruthy();
-    });
-
-    describe.each([
-      { isMeta: true },
-      { isSynthetic: true },
-    ])('internal user prompts (%j)', (flags) => {
-      it.each(['string', 'text-blocks'] as const)('keeps %s Skill instructions out of human prompts', (format) => {
-        const text = 'Base directory for this skill: /test/skills/example\n\nInternal skill instructions';
-        const content = format === 'string' ? text : [{ type: 'text', text }];
-        const sdkMessage: SDKUserMessage = {
-          type: 'user',
-          ...flags,
-          message: { role: 'user', content },
-        };
-
-        const logMessage = converter.convert(sdkMessage);
-        if (!logMessage || logMessage.type !== 'user') throw new Error('Expected user log message');
-
-        expect(readClaudeUserMessageText(logMessage)).toBeNull();
-        expect(logMessage).toMatchObject({ isMeta: true, message: { content } });
-      });
     });
 
     it.each([undefined, false])('keeps unmarked Skill-like user text visible (isSynthetic=%s)', (isSynthetic) => {

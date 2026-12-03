@@ -25,7 +25,8 @@ const sendSessionMessageWithServerScope = vi.fn(async (): Promise<{
     error?: string;
 }> => ({ ok: true }));
 
-vi.mock('@/sync/ops/sessionExecutionRuns', () => ({
+vi.mock('@/sync/ops/sessionExecutionRuns', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/sessionExecutionRuns')>(),
     sessionExecutionRunStart,
     sessionExecutionRunList: vi.fn(async () => ({})),
     sessionExecutionRunGet: vi.fn(async () => ({})),

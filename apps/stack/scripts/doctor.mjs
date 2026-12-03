@@ -345,7 +345,7 @@ async function main() {
     if (!runtimeVersion) {
       console.log('');
       console.log(sectionTitle('Tips'));
-      console.log(`- ${cmd('hstack self update')} ${dim('(install a stable runtime; recommended for SwiftBar/services)')}`);
+      console.log('- Runtime missing. Manually deploy an authorized custom hstack runtime; built-in downloads and updates are disabled.');
     }
     if (!report.checks.happysOnPath?.ok) {
       console.log(`- Add shims to PATH: ${cmd(`export PATH="${join(getHappyStacksHomeDir(), 'bin')}:$PATH"`)} ${dim(`(or: ${cmd('hstack init --install-path')})`)}`);

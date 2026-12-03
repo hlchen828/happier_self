@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { normalizeMemorySettings } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import type { Credentials } from '@/persistence';
@@ -43,7 +44,7 @@ describe('rpcHandlers.memory (window retrieval)', () => {
       encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
     });
     fetchSessionByIdMock.mockResolvedValue(
-      createSessionRecordFixture({ id: 'sess-memory-window', active: true, activeAt: 1, metadata: '{}' }),
+      createSessionRecordFixture({ machineId: 'machine_1', id: 'sess-memory-window', active: true, activeAt: 1, metadata: '{}' }),
     );
     fetchEncryptedTranscriptMessagesPageMock.mockResolvedValue({
       hasMore: false,
@@ -65,6 +66,7 @@ describe('rpcHandlers.memory (window retrieval)', () => {
       ],
     });
 
+    const stableSettings = normalizeMemorySettings({ v: 1, enabled: true, contentPolicy: { includeReasoning: true }, hints: { paddingMessagesOnVerify: 0 } });
     const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
     registerMachineMemoryRpcHandlers({
       rpcHandlerManager: {
@@ -75,7 +77,10 @@ describe('rpcHandlers.memory (window retrieval)', () => {
       memoryWorker: {
         stop: () => {},
         reloadSettings: async () => {},
+        clearIndex: async () => {},
         ensureUpToDate: async () => {},
+        getSourceMachineId: () => 'machine_1',
+        retainLocalSessionIds: async (ids: readonly string[]) => ids,
         getEmbeddingsDiagnostics: () => ({
           mode: 'disabled' as const,
           presetId: null,
@@ -84,73 +89,7 @@ describe('rpcHandlers.memory (window retrieval)', () => {
           runtimeState: 'unavailable' as const,
           usingFallback: false,
         }),
-        getSettings: () => ({
-          v: 1,
-          enabled: true,
-          enabledAtMs: 1,
-          indexMode: 'hints' as const,
-          defaultScope: { type: 'global' as const },
-          backfillPolicy: 'new_only' as const,
-          deleteOnDisable: false,
-          coveragePolicy: { type: 'full' as const },
-          contentPolicy: {
-            includeUserMessages: true,
-            includeAssistantMessages: true,
-            includeReasoning: true,
-            includeToolSummaries: false,
-            includeToolOutputs: false,
-          },
-          hints: {
-            summarizerBackendId: 'claude',
-            summarizerModelId: 'default',
-            summarizerPermissionMode: 'no_tools',
-            windowSizeMessages: 40,
-            targetShardMessages: 16,
-            minShardMessages: 1,
-            targetShardChars: 8_000,
-            maxShardChars: 12_000,
-            maxSummaryChars: 500,
-            paddingMessagesOnVerify: 0,
-            updateMode: 'onIdle' as const,
-            idleDelayMs: 15_000,
-            maxRunsPerHour: 12,
-            failureBackoffBaseMs: 60_000,
-            failureBackoffMaxMs: 3_600_000,
-            maxShardsPerSession: 250,
-            maxKeywords: 12,
-            maxEntities: 12,
-            maxDecisions: 12,
-          },
-          deep: {
-            recentDays: 30,
-            maxChunkChars: 12_000,
-            maxChunkMessages: 50,
-            targetChunkMessages: 50,
-            minChunkMessages: 5,
-            includeAssistantAcpMessage: true,
-            includeToolOutput: false,
-            candidateLimit: 200,
-            previewChars: 800,
-            failureBackoffBaseMs: 60_000,
-            failureBackoffMaxMs: 3_600_000,
-          },
-          embeddings: {
-            mode: 'disabled' as const,
-            presetId: 'balanced' as const,
-            custom: null,
-            blend: {
-              ftsWeight: 0.7,
-              embeddingWeight: 0.3,
-            },
-          },
-          budgets: { maxDiskMbLight: 250, maxDiskMbDeep: 1_500 },
-          worker: {
-            tickIntervalMs: 10_000,
-            inventoryRefreshIntervalMs: 60_000,
-            maxSessionsPerTick: 2,
-            sessionListPageLimit: 50,
-          },
-        }),
+        getSettings: () => stableSettings,
         getTier1DbPath: () => null,
         getDeepDbPath: () => null,
       },

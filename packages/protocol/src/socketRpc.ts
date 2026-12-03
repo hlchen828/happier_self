@@ -29,11 +29,37 @@ export const SocketRpcCancellationPayloadSchema = lazySchema(() => z.object({
 
 export type SocketRpcCancellationPayload = z.infer<typeof SocketRpcCancellationPayloadSchema>;
 
+/**
+ * The relay replaces this admission context after checking the authenticated
+ * human, account consent and current machine grant. It is not a credential and
+ * must never be accepted from encrypted/model-controlled request params.
+ */
+export const SocketRpcMemoryAuthorizationSchema = lazySchema(() => z.object({
+  v: z.literal(1),
+  accountId: z.string().trim().min(1),
+  machineId: z.string().trim().min(1),
+}).strict());
+export type SocketRpcMemoryAuthorization = z.infer<typeof SocketRpcMemoryAuthorizationSchema>;
+
+/** A locator into the original relay RPC lifecycle, not authority or a reusable grant. */
+export const SocketRpcMemoryRootSchema = lazySchema(() => z.object({
+  callerSocketId: z.string().trim().min(1),
+  requestId: SocketRpcRequestIdSchema,
+}).strict());
+export type SocketRpcMemoryRoot = z.infer<typeof SocketRpcMemoryRootSchema>;
+
+export const SocketRpcMemoryRootAuthorizationSchema = lazySchema(() => z.object({
+  ok: z.literal(true),
+  machineId: z.string().trim().min(1),
+}).strict());
+
 export type SocketRpcRequestPayload = Readonly<{
   method: string;
   params: unknown;
   requestId?: string;
   authorization?: SocketRpcAuthorizationContext;
+  memoryAuthorization?: SocketRpcMemoryAuthorization;
+  memoryRoot?: SocketRpcMemoryRoot;
   transportResponseEnvelopeVersion?: 1;
 }>;
 

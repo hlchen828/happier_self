@@ -57,6 +57,18 @@ Revocation controls subsequent Happier reads, key retrieval, Socket delivery and
 
 See the [operator onboarding instructions](../apps/docs/content/docs/self-hosting/auth.mdx#administrator-managed-machines-development-source). This contract has not been verified in a published release.
 
+## Distributed memory authorization (custom development)
+
+Experimental memory queries use the authenticated human account's relay-readable `memorySearchEnabled` consent and the existing managed-machine access owner. The relay checks that the account is not disabled and still has consent and machine access before forwarding and again before delivering a response. It also captures the account's `memorySearchRevision` at admission and requires the same revision on subsequent checks. A consent change increments that revision, so turning consent back on cannot restore an earlier request; repeating the current consent value leaves the revision unchanged. Query and response bodies use the existing machine RPC encryption mode; the relay routes results rather than decrypting and combining them. Clients combine responses only for their current account and authorized machines.
+
+The daemon accepts memory RPCs only with the relay-supplied versioned admission context for the exact target machine. That context is transport metadata, not a transferable credential or a model-supplied identity. New memory registrations advertise their authorization version; absent support refuses only the memory operation. Local session invocation cannot bypass this admission boundary. Session MCP memory calls remain unavailable until a trusted human caller and the complete result audience can be established; host process credentials do not establish either fact.
+
+Raw machine collection settings (including configured source roots and embedding credentials) require the same administrator authority to read as to write. Consented members with a ready machine grant can still search, fetch authorized detail and see index status. The daemon does not put its index database paths or custom embedding model locations in that status.
+
+Conversation indexes use the server's persisted `Session.machineId`, never encrypted metadata as an authorization witness. Unknown-origin legacy rows are quarantined. Native memory and instruction roots are explicitly selected, read-only sources. Index host access does not authorize unrelated source machines. Consent-off and grant revocation prevent subsequent delivery; they cannot recall plaintext, model context, exports or keys already delivered. Local index cleanup does not delete original Agent files, stored transcripts or previously published hints.
+
+This describes unreleased custom source behavior, not a published release or an attestation of any deployed machine.
+
 ## Encryption variants
 
 ```mermaid

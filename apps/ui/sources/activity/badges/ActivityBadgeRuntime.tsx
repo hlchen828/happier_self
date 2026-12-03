@@ -4,7 +4,6 @@ import { Platform } from 'react-native';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useChangelog } from '@/hooks/inbox/useChangelog';
-import { useUpdates } from '@/hooks/inbox/useUpdates';
 import {
     useFriendRequestCount,
     useLocalSetting,
@@ -55,7 +54,6 @@ export function ActivityBadgeRuntime(): React.ReactElement | null {
     const activityBadgeShowFriendRequestsInboxCount = useLocalSetting('activityBadgeShowFriendRequestsInboxCount');
     const activityBadgeShowDesktopNonNumericDot = useLocalSetting('activityBadgeShowDesktopNonNumericDot');
     const activeServer = useActiveServerSnapshot();
-    const { updateAvailable } = useUpdates();
     const { hasUnread: changelogHasUnread } = useChangelog();
     const isTauriDesktopHost = isTauriDesktop();
     const shouldApplyBadgeRuntime = isTauriDesktopHost || Platform.OS !== 'web';
@@ -85,7 +83,7 @@ export function ActivityBadgeRuntime(): React.ReactElement | null {
                 : friendRequestCount,
         hasNonNumericInboxAttention:
             activityBadgeShowDesktopNonNumericDot !== false &&
-            (updateAvailable || changelogHasUnread),
+            changelogHasUnread,
         sessionOptions,
     });
 

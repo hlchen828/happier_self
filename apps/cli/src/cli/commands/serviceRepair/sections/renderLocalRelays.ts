@@ -1,6 +1,5 @@
 import { formatReleaseChannel } from '@/ui/format/releaseChannel';
-import { cleanRelayRuntimeVersion, code, glyph, sectionHeader, severity } from '@/ui/format/styles';
-import { localRelayUpdateArgs } from '../localRelayUpdateArgs';
+import { cleanRelayRuntimeVersion, glyph, sectionHeader, severity } from '@/ui/format/styles';
 import type {
   LocalRelayEntry,
   RepairFinding,
@@ -12,26 +11,11 @@ import {
   UNHEALTHY_WORD,
 } from '../prompts/_copy';
 
-function findingTargetsRelay(finding: RepairFinding, entry: LocalRelayEntry): boolean {
-  if (finding.kind === 'local_relay_version_stale') {
-    return finding.entry.releaseChannel === entry.releaseChannel
-      && finding.entry.mode === entry.mode;
-  }
-  if (finding.kind === 'local_relay_lane_missing') {
-    return finding.installed.some((e) => e.releaseChannel === entry.releaseChannel && e.mode === entry.mode);
-  }
-  return false;
-}
-
-function cardFor(entry: LocalRelayEntry, findings: readonly RepairFinding[], invoker: string): string[] {
-  const hit = findings.filter((f) => findingTargetsRelay(f, entry));
+function cardFor(entry: LocalRelayEntry): string[] {
   const running = entry.serviceActive === true;
   const unhealthy = entry.healthy === false;
-  const hasFinding = hit.length > 0;
 
-  const g = hasFinding
-    ? glyph.action()
-    : running && !unhealthy
+  const g = running && !unhealthy
       ? glyph.success()
       : glyph.info();
 
@@ -51,22 +35,13 @@ function cardFor(entry: LocalRelayEntry, findings: readonly RepairFinding[], inv
   const head = `  ${g} ${channel}   ${version} on ${url}   ${severity.info(scope)}   ${statusRendered}`;
   const card: string[] = [head];
 
-  const stale = hit.find((f) => f.kind === 'local_relay_version_stale');
-  if (stale && stale.kind === 'local_relay_version_stale') {
-    const latest = cleanRelayRuntimeVersion(stale.latestVersion);
-    card.push(`    ${glyph.arrow()} ${severity.info(`version ${version} behind latest ${latest}`)} · ${code(`${invoker} ${localRelayUpdateArgs(entry).join(' ')}`)}`);
-  }
-  const missing = hit.find((f) => f.kind === 'local_relay_lane_missing');
-  if (missing && missing.kind === 'local_relay_lane_missing') {
-    card.push(`    ${glyph.arrow()} ${severity.info(`different release channel from current CLI (${missing.targetReleaseChannel})`)}`);
-  }
   return card;
 }
 
 export function renderLocalRelays(
   entries: readonly LocalRelayEntry[],
-  findings: readonly RepairFinding[],
-  invoker: string = 'happier',
+  _findings: readonly RepairFinding[],
+  _invoker: string = 'happier',
 ): string[] {
   if (entries.length === 0) return [];
   const lines: string[] = [sectionHeader(SECTION_LOCAL_RELAYS)];
@@ -74,7 +49,7 @@ export function renderLocalRelays(
   // neighbours is a multi-line card. For one-line rows (the common case),
   // stack them directly — the user called out that blanks between single
   // lines make the list feel disconnected.
-  const blocks = entries.map((e) => cardFor(e, findings, invoker));
+  const blocks = entries.map((e) => cardFor(e));
   for (let i = 0; i < blocks.length; i += 1) {
     const prev = blocks[i - 1];
     const curr = blocks[i];

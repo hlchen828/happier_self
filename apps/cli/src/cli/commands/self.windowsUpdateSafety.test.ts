@@ -34,7 +34,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
 }));
 vi.mock('cross-spawn', () => ({ default: { sync: spawnSyncMock } }));
 
-describe('Windows self-update admission', () => {
+describe('Windows local payload deployment admission', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
   const originalArgv = process.argv;
@@ -73,7 +73,6 @@ describe('Windows self-update admission', () => {
   }
 
   it.each([
-    ['update'],
     ['__install-payload', '--component', 'happier-cli', '--payload-root', 'C:\\staged', '--version', '0.2.17'],
   ])('refuses %j from a shell below a daemon-started session before changing the install', async (...args) => {
     processQueryMock.mockReturnValue(JSON.stringify([
@@ -89,13 +88,22 @@ describe('Windows self-update admission', () => {
     expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('independent terminal');
   });
 
-  it.each(['--help', '-h'])('prints update %s without entering the updater', async (flag) => {
-    await run(['update', flag]);
+  it.each(['--help', '-h'])('prints local migration help without entering deployment (%s)', async (flag) => {
+    await run([flag]);
     expect(vi.mocked(console.log).mock.calls.flat().join(' ')).toContain('Usage:');
     expect(processQueryMock).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
     expect(spawnSyncMock).not.toHaveBeenCalled();
     expect(readdirSync(homeDir)).toEqual(initialHomeEntries);
+  });
+
+  it.each(['check', 'update'])('rejects removed self %s before network or process effects', async (sub) => {
+    await expect(run([sub])).rejects.toThrow('exit 1');
+    expect(processQueryMock).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+    expect(readdirSync(homeDir)).toEqual(initialHomeEntries);
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Unknown self subcommand');
   });
 
   it('allows an independent terminal even while another Happier daemon is running', async () => {
@@ -107,20 +115,49 @@ describe('Windows self-update admission', () => {
     await expect(assertWindowsCliUpdateIsOutsideManagedProcessTree()).resolves.toBeUndefined();
   });
 
+  it('allows local-deployment ancestry through system processes without command lines', async () => {
+    processQueryMock.mockReturnValue(JSON.stringify([
+      { ProcessId: process.ppid, ParentProcessId: 93101, Name: 'pwsh.exe', CommandLine: 'pwsh.exe -File install-dev.ps1' },
+      { ProcessId: 93101, ParentProcessId: 93102, Name: 'Runner.Listener.exe', CommandLine: null },
+      { ProcessId: 93102, ParentProcessId: 0, Name: 'services.exe', CommandLine: null },
+    ]));
+    const { assertWindowsCliUpdateIsOutsideManagedProcessTree } = await import('../runtime/update/quiesceInstalledCliWindowsPayloadOwners');
+    await expect(assertWindowsCliUpdateIsOutsideManagedProcessTree()).resolves.toBeUndefined();
+  });
+
+  it('continues past a non-Happier ancestor without a command line to refuse a managed session', async () => {
+    processQueryMock.mockReturnValue(JSON.stringify([
+      { ProcessId: process.ppid, ParentProcessId: 93102, Name: 'cmd.exe', CommandLine: null },
+      { ProcessId: 93102, ParentProcessId: 0, Name: 'hdev.exe', CommandLine: 'hdev.exe claude --started-by daemon' },
+    ]));
+    await expect(run(['__install-payload', '--component', 'happier-cli', '--payload-root', 'C:\\staged', '--version', '0.2.17'])).rejects.toThrow('exit 1');
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Cannot update Happier from inside');
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unreadable potential Happier host and identifies the missing evidence without command text', async () => {
+    processQueryMock.mockReturnValue(JSON.stringify([
+      { ProcessId: process.ppid, ParentProcessId: 0, Name: 'node.exe', CommandLine: null },
+    ]));
+    await expect(run(['__install-payload', '--component', 'happier-cli', '--payload-root', 'C:\\staged', '--version', '0.2.17'])).rejects.toThrow('exit 1');
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain(`Cannot inspect Windows ancestor PID ${process.ppid}`);
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
   it.each(['unavailable', 'incomplete'])('refuses when process ancestry is %s', async (kind) => {
     if (kind === 'unavailable') {
       processQueryMock.mockImplementation(() => { throw new Error('CIM unavailable'); });
     } else {
       processQueryMock.mockReturnValue(JSON.stringify({ ProcessId: process.ppid, Name: 'powershell.exe' }));
     }
-    await expect(run(['update'])).rejects.toThrow('exit 1');
+    await expect(run(['__install-payload', '--component', 'happier-cli', '--payload-root', 'C:\\staged', '--version', '0.2.17'])).rejects.toThrow('exit 1');
     expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Cannot verify Windows update process ancestry');
     expect(fetch).not.toHaveBeenCalled();
     expect(spawnSyncMock).not.toHaveBeenCalled();
     expect(readdirSync(homeDir)).toEqual(initialHomeEntries);
   });
 
-  it('leaves non-Windows update admission unchanged', async () => {
+  it('leaves non-Windows local deployment admission unchanged', async () => {
     Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
     const { assertWindowsCliUpdateIsOutsideManagedProcessTree } = await import('../runtime/update/quiesceInstalledCliWindowsPayloadOwners');
     await expect(assertWindowsCliUpdateIsOutsideManagedProcessTree()).resolves.toBeUndefined();

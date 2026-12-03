@@ -29,7 +29,9 @@ test('buildStackTauriDevConfig disables beforeDevCommand and points Tauri at the
       },
       bundle: {
         externalBin: ['binaries/hsetup'],
+        createUpdaterArtifacts: true,
       },
+      plugins: { updater: { endpoints: ['https://example.invalid/latest.json'] }, shell: {} },
       app: {
         windows: [{ title: 'Happier', dragDropEnabled: false }],
       },
@@ -51,6 +53,9 @@ test('buildStackTauriDevConfig disables beforeDevCommand and points Tauri at the
   assert.equal(config.build.beforeDevCommand, '');
   assert.equal(config.build.beforeBuildCommand, '');
   assert.deepEqual(config.bundle.externalBin, ['binaries/hsetup']);
+  assert.equal(config.bundle.createUpdaterArtifacts, false);
+  assert.equal(config.plugins.updater, undefined);
+  assert.deepEqual(config.plugins.shell, {});
   assert.equal(config.app.windows[0]?.title, 'Happier (dev)');
   assert.equal(config.app.windows[0]?.dragDropEnabled, false);
 });

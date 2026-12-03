@@ -23,21 +23,6 @@ let collectCandidatesCalls = 0;
 let promptAnswers: string[] = [];
 let promptedQuestions: string[] = [];
 
-vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
-    const actual = await importOriginal<any>();
-    return {
-        ...actual,
-        prepareFirstPartyComponentPayloadFromGitHubRelease: async () => ({
-            componentId: 'happier-server',
-            channel: 'preview',
-            versionId: 'preview-release-0.2.1',
-            payloadRoot: mockedPreparedPayloadRoot,
-            source: null,
-            cleanup: async () => undefined,
-        }),
-    };
-});
-
 vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
     const actual = await importOriginal<any>();
     return {
@@ -112,7 +97,7 @@ async function runInstall(extraArgs: readonly string[] = []): Promise<string[]> 
     process.exitCode = undefined;
     try {
         const { commandRegistry } = await import('../commandRegistry');
-        const args = ['relay', 'host', 'install', ...extraArgs];
+        const args = ['relay', 'host', 'install', '--server-binary', join(mockedPreparedPayloadRoot, 'happier-server'), ...extraArgs];
         await commandRegistry.relay({
             args,
             rawArgv: ['node', 'hprev', ...args],
@@ -221,7 +206,7 @@ describe('happier relay host install reachable relay URL selection', () => {
         let text = '';
         try {
             const { commandRegistry } = await import('../commandRegistry');
-            const args = ['relay', 'host', 'install', '--json'];
+            const args = ['relay', 'host', 'install', '--server-binary', join(mockedPreparedPayloadRoot, 'happier-server'), '--json'];
             await commandRegistry.relay({
                 args,
                 rawArgv: ['node', 'hprev', ...args],

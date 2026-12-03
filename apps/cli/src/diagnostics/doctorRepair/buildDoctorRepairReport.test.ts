@@ -68,7 +68,6 @@ function basic(plan: BackgroundServiceRepairPlan, entries: readonly AutomaticSta
     plan,
     currentServerId: 'default',
     preferredMode: 'user',
-    latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
@@ -99,7 +98,7 @@ describe('buildDoctorRepairReport — clean state', async () => {
     const report = await buildDoctorRepairReport({
       currentCli, automaticStartup: [service], currentlyRunning: [daemon],
       localRelays: [], plan: makePlan({ currentReleaseChannel: 'stable' }), currentServerId: 'cloud',
-      preferredMode: 'user', latestRelayVersionForCurrentChannel: null, activeServerUrl: null,
+      preferredMode: 'user', activeServerUrl: null,
       authSignals: [], hasAnyServerProfile: true, platform: 'linux', uid: 1000,
     });
     expect(report.findings.map((finding) => finding.kind)).toContain('automatic_startup_version_stale');
@@ -124,7 +123,6 @@ describe('buildDoctorRepairReport — --server <id> scoping', async () => {
       plan: makePlan(),
       currentServerId: 'unknown-id',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: null,
       activeServerUrl: null,
       authSignals: [],
       hasAnyServerProfile: true,
@@ -148,7 +146,6 @@ describe('buildDoctorRepairReport — --server <id> scoping', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: null,
       activeServerUrl: null,
       authSignals: [],
       hasAnyServerProfile: true,
@@ -179,7 +176,6 @@ describe('buildDoctorRepairReport — --server <id> scoping', async () => {
       plan,
       currentServerId: 'target-id',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: null,
       activeServerUrl: null,
       authSignals: [],
       hasAnyServerProfile: true,
@@ -285,7 +281,6 @@ describe('buildDoctorRepairReport — --server <id> scoping', async () => {
       plan: makePlan(),
       currentServerId: 'target-id',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: null,
       activeServerUrl: 'http://127.0.0.1:52753',
       authSignals: [targetAuth, otherAuth],
       hasAnyServerProfile: true,
@@ -361,7 +356,6 @@ describe('buildDoctorRepairReport — lane mismatch', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: null,
       activeServerUrl: null,
       authSignals: [],
       hasAnyServerProfile: true,
@@ -391,7 +385,6 @@ describe('buildDoctorRepairReport — lane mismatch', async () => {
       plan,
       currentServerId: 'default',
       preferredMode: 'user',
-    latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
@@ -429,7 +422,6 @@ describe('buildDoctorRepairReport — missing', async () => {
       plan,
       currentServerId: 'default',
       preferredMode: 'user',
-    latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
@@ -461,7 +453,6 @@ describe('buildDoctorRepairReport — running daemon mismatch', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
@@ -501,7 +492,6 @@ describe('buildDoctorRepairReport — running daemon mismatch', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
@@ -534,7 +524,6 @@ describe('buildDoctorRepairReport — running daemon mismatch', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-    latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
@@ -578,7 +567,6 @@ describe('buildDoctorRepairReport — duplicate profile', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-    latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
@@ -620,7 +608,6 @@ describe('buildDoctorRepairReport — duplicate profile', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-    latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
@@ -633,7 +620,7 @@ describe('buildDoctorRepairReport — duplicate profile', async () => {
 });
 
 describe('buildDoctorRepairReport — local relay', async () => {
-  it('case #8 — stable relay + dev CLI → lane_missing', async () => {
+  it('keeps off-channel relay inventory without offering acquisition', async () => {
     const relay: LocalRelayEntry = {
       releaseChannel: 'stable',
       ringId: 'stable',
@@ -654,19 +641,17 @@ describe('buildDoctorRepairReport — local relay', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-    latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
     platform: "darwin" as NodeJS.Platform,
     uid: null,
     });
-    const f = report.findings.find((x) => x.kind === 'local_relay_lane_missing');
-    expect(f).toBeDefined();
-    expect(f?.autoApplyWithoutPrompt).toBe(false);
+    expect(report.localRelays).toEqual([relay]);
+    expect(report.findings.map((f) => f.kind)).not.toContain('local_relay_lane_missing');
   });
 
-  it('case #9 — dev relay on older version, CLI at latest, latest-known relay newer → version_stale', async () => {
+  it('does not recommend relay replacement even when installed versions differ', async () => {
     const relay: LocalRelayEntry = {
       releaseChannel: 'dev',
       ringId: 'publicdev',
@@ -687,7 +672,6 @@ describe('buildDoctorRepairReport — local relay', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: '0.12.3',
       activeServerUrl: null,
       authSignals: [],
       hasAnyServerProfile: true,
@@ -695,8 +679,8 @@ describe('buildDoctorRepairReport — local relay', async () => {
     uid: null,
     });
     const kinds = report.findings.map((f) => f.kind);
-    expect(kinds).toContain('local_relay_version_stale');
-    expect(report.findings.filter((f) => f.kind === 'local_relay_version_stale')).toMatchObject([{ entry: { mode: 'system' } }]);
+    expect(kinds).not.toContain('local_relay_version_stale');
+    expect(report.localRelays).toHaveLength(2);
   });
 
   it('does NOT flag version_stale when latest-known relay equals installed', async () => {
@@ -720,7 +704,6 @@ describe('buildDoctorRepairReport — local relay', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-      latestRelayVersionForCurrentChannel: '0.12.3',
       activeServerUrl: null,
       authSignals: [],
       hasAnyServerProfile: true,
@@ -764,18 +747,15 @@ describe('buildDoctorRepairReport — ordering', async () => {
       plan: makePlan(),
       currentServerId: 'default',
       preferredMode: 'user',
-    latestRelayVersionForCurrentChannel: null,
     activeServerUrl: null,
     authSignals: [],
     hasAnyServerProfile: true,
     platform: "darwin" as NodeJS.Platform,
     uid: null,
     });
-    // running daemon mismatch should come before local_relay
+    // Installed daemon convergence remains, with no relay acquisition recommendation.
     const runIdx = report.findings.findIndex((f) => f.kind === 'running_daemon_cli_mismatch');
-    const relayIdx = report.findings.findIndex((f) => f.kind === 'local_relay_lane_missing');
     expect(runIdx).toBeGreaterThanOrEqual(0);
-    expect(relayIdx).toBeGreaterThanOrEqual(0);
-    expect(runIdx).toBeLessThan(relayIdx);
+    expect(report.findings.map((f) => f.kind)).not.toContain('local_relay_lane_missing');
   });
 });

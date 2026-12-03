@@ -7,11 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { ensureCanonicalHomeEnvUpdated, ensureHomeEnvUpdated } from './utils/env/config.mjs';
 import { loadEnvFile } from './utils/env/load_env_file.mjs';
 import { expandHome } from './utils/paths/canonical_home.mjs';
-import { readJsonIfExists } from './utils/fs/json.mjs';
 import { isSandboxed, sandboxAllowsGlobalSideEffects } from './utils/env/sandbox.mjs';
 import { banner, bullets, cmd, kv, sectionTitle } from './utils/ui/layout.mjs';
 import { cyan, dim, green, yellow } from './utils/ui/ansi.mjs';
-import { resolveCommandInvocation } from './utils/process/resolveCommandInvocation.mjs';
 
 function getCliRootDir() {
   return dirname(dirname(fileURLToPath(import.meta.url)));
@@ -134,7 +132,7 @@ async function main() {
         banner('init', { subtitle: 'Initialize ~/.happier-stack (runtime + shims).' }),
         '',
         sectionTitle('usage:'),
-        `  ${cyan('hstack init')} [--canonical-home-dir=/path] [--home-dir=/path] [--workspace-dir=/path] [--runtime-dir=/path] [--storage-dir=/path] [--cli-root-dir=/path] [--tailscale-bin=/path] [--tailscale-cmd-timeout-ms=MS] [--tailscale-enable-timeout-ms=MS] [--tailscale-enable-timeout-ms-auto=MS] [--tailscale-reset-timeout-ms=MS] [--install-path] [--no-runtime] [--force-runtime] [--no-bootstrap] [--] [bootstrap args...]`,
+        `  ${cyan('hstack init')} [--canonical-home-dir=/path] [--home-dir=/path] [--workspace-dir=/path] [--runtime-dir=/path] [--storage-dir=/path] [--cli-root-dir=/path] [--tailscale-bin=/path] [--tailscale-cmd-timeout-ms=MS] [--tailscale-enable-timeout-ms=MS] [--tailscale-enable-timeout-ms-auto=MS] [--tailscale-reset-timeout-ms=MS] [--install-path] [--no-runtime] [--no-bootstrap] [--] [bootstrap args...]`,
         '',
         sectionTitle('what it does:'),
         bullets([
@@ -147,10 +145,10 @@ async function main() {
         sectionTitle('notes:'),
         bullets([
           `Writes ${cyan('~/.happier-stack/.env')} as a stable pointer file (helps launchd/SwiftBar find the install).`,
-          `Runtime install is skipped if the same version is already installed (use ${cyan('--force-runtime')} to reinstall).`,
-          `Set ${cyan('HAPPIER_STACK_INIT_NO_RUNTIME=1')} to persist skipping runtime installs on this machine.`,
+          `Uses an already installed fixed custom runtime; built-in runtime downloads and reinstalls are disabled.`,
+          `Use ${cyan('--no-runtime')} for directory/shim-only initialization before external custom deployment.`,
           `Optional: ${cyan('--install-path')} adds shims to your shell PATH (idempotent).`,
-          `By default, runs ${cyan('hstack bootstrap --interactive')} at the end (TTY only) if components are missing.`,
+          `Bootstrap consumes only existing custom source; missing product source requires external manual preparation.`,
         ]),
         '',
       ].join('\n')
@@ -274,56 +272,16 @@ async function main() {
   await ensureHomeEnvUpdated({ updates: pointerUpdates });
   await ensureCanonicalHomeEnvUpdated({ updates: pointerUpdates });
 
-  const initNoRuntimeRaw = (process.env.HAPPIER_STACK_INIT_NO_RUNTIME ?? '').trim();
-  const initNoRuntime = initNoRuntimeRaw === '1' || initNoRuntimeRaw.toLowerCase() === 'true' || initNoRuntimeRaw.toLowerCase() === 'yes';
-  const forceRuntime = argv.includes('--force-runtime');
-  const skipRuntime = argv.includes('--no-runtime') || (initNoRuntime && !forceRuntime);
-  const installRuntime = !skipRuntime;
-  if (installRuntime) {
-    const cliPkg = await readJsonIfExists(join(cliRootDir, 'package.json'));
-    const cliVersion = String(cliPkg?.version ?? '').trim() || 'latest';
-    const spec = cliVersion === '0.0.0' ? '@happier-dev/stack@latest' : `@happier-dev/stack@${cliVersion}`;
-
-    const runtimePkgPath = join(runtimeDir, 'node_modules', '@happier-dev', 'stack', 'package.json');
-    const runtimePkg = await readJsonIfExists(runtimePkgPath);
-    const runtimeVersion = String(runtimePkg?.version ?? '').trim();
-    const sameVersionInstalled = Boolean(cliVersion && cliVersion !== '0.0.0' && runtimeVersion && runtimeVersion === cliVersion);
-
-    if (!forceRuntime && sameVersionInstalled) {
-      console.log(`${green('✓')} runtime already installed ${dim('(')}${cyan(runtimeDir)}${dim(')')} ${dim('@happier-dev/stack@')}${cyan(runtimeVersion)}`);
-    } else {
-      console.log(`${yellow('!')} installing runtime into ${cyan(runtimeDir)} ${dim('(')}${cyan(spec)}${dim(')')}...`);
-      const installInvocation = resolveCommandInvocation({
-        command: 'npm',
-        args: ['install', '--no-audit', '--no-fund', '--silent', '--prefix', runtimeDir, spec],
-        env: process.env,
-      });
-      let res = spawnSync(installInvocation.command, installInvocation.args, {
-        stdio: 'inherit',
-        ...(process.platform === 'win32'
-          ? { windowsHide: true, windowsVerbatimArguments: installInvocation.windowsVerbatimArguments }
-          : null),
-      });
-      if (res.status !== 0) {
-        // Pre-publish developer experience: if the package isn't on npm yet (E404),
-        // fall back to installing the local checkout into the runtime prefix.
-        console.log(`${yellow('!')} runtime install failed; attempting local install from ${cyan(cliRootDir)}...`);
-        const localInstallInvocation = resolveCommandInvocation({
-          command: 'npm',
-          args: ['install', '--no-audit', '--no-fund', '--silent', '--prefix', runtimeDir, cliRootDir],
-          env: process.env,
-        });
-        res = spawnSync(localInstallInvocation.command, localInstallInvocation.args, {
-          stdio: 'inherit',
-          ...(process.platform === 'win32'
-            ? { windowsHide: true, windowsVerbatimArguments: localInstallInvocation.windowsVerbatimArguments }
-            : null),
-        });
-        if (res.status !== 0) {
-          process.exit(res.status ?? 1);
-        }
-      }
-    }
+  const initNoRuntimeRaw = (process.env.HAPPIER_STACK_INIT_NO_RUNTIME ?? '').trim().toLowerCase();
+  const skipRuntime = argv.includes('--no-runtime') || ['1', 'true', 'yes'].includes(initNoRuntimeRaw);
+  const runtimeEntry = join(runtimeDir, 'node_modules', '@happier-dev', 'stack', 'bin', 'hstack.mjs');
+  const runtimeInstalled = existsSync(runtimeEntry);
+  const selectedCliRoot = cliRootDirOverride || String(process.env.HAPPIER_STACK_CLI_ROOT_DIR ?? '').trim();
+  const selectedCliInstalled = Boolean(selectedCliRoot && existsSync(join(selectedCliRoot, 'bin', 'hstack.mjs')));
+  // --force-runtime and historical defaults cannot acquire or reinstall first-party code.
+  const missingRequiredRuntime = !skipRuntime && !runtimeInstalled && !selectedCliInstalled;
+  if (runtimeInstalled) {
+    console.log(`${green('✓')} runtime already installed ${dim('(')}${cyan(runtimeDir)}${dim(')')}`);
   }
 
   const hstackShimPath = join(homeDir, 'bin', 'hstack');
@@ -395,6 +353,8 @@ async function main() {
     '    fi',
     '    exec "$NODE_BIN" "$CLI_ENTRY" "$@"',
     '  fi',
+    '  echo "[hstack] selected local runtime root is missing; manually deploy the authorized custom source/runtime or reset the explicit selector with hstack self use-cli default." >&2',
+    '  exit 127',
     'fi',
     'RUNTIME_DIR="${HAPPIER_STACK_RUNTIME_DIR:-$HOME_DIR/runtime}"',
     'ENTRY="$RUNTIME_DIR/node_modules/@happier-dev/stack/bin/hstack.mjs"',
@@ -405,7 +365,7 @@ async function main() {
     '  fi',
     '  exec "$NODE_BIN" "$ENTRY" "$@"',
     'fi',
-    'echo "[hstack] missing runtime install; run: hstack init --force-runtime" >&2',
+    'echo "[hstack] missing runtime install; manually deploy an authorized custom runtime outside the built-in updater" >&2',
     'exit 127',
     '',
   ].join('\n');
@@ -435,6 +395,10 @@ async function main() {
         console.log(`${green('✓')} PATH already configured in ${cyan(res.path)}`);
       }
     }
+  }
+
+  if (missingRequiredRuntime) {
+    throw new Error('Runtime missing. Manually deploy an authorized custom runtime or explicitly select existing custom source with --cli-root-dir. Built-in downloads and updates are disabled. Directory, environment, and shim initialization was preserved.');
   }
 
   const invokedBySetup = (process.env.HAPPIER_STACK_SETUP_CHILD ?? '').trim() === '1';

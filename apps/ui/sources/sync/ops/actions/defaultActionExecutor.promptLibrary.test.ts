@@ -41,7 +41,8 @@ vi.mock('@/sync/domains/state/storage', async () => {
 });
 });
 
-vi.mock('@/sync/ops/sessionExecutionRuns', () => ({
+vi.mock('@/sync/ops/sessionExecutionRuns', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/sessionExecutionRuns')>(),
     sessionExecutionRunAction: vi.fn(),
     sessionExecutionRunGet: vi.fn(),
     sessionExecutionRunList: vi.fn(),

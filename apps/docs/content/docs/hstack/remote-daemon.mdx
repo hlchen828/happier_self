@@ -3,7 +3,11 @@ title: Remote daemon setup (SSH)
 description: Install Happier on a remote host, pair credentials, and optionally install the daemon service.
 ---
 
-This page documents `hstack remote daemon setup`, a workflow to provision a **remote machine** (VPS, home server, dev box) over SSH:
+<Callout type="warn" title="Upstream provisioning reference — not custom installation">
+The unreleased custom branch does not acquire a missing Happier CLI. Deploy the fixed custom CLI externally under separate authorization before pairing or service setup. The original provisioning examples below are not an upstream fallback for a custom machine. Pairing and lifecycle control of an already installed CLI are separate from product replacement. See [Custom update policy](/releases/updates).
+</Callout>
+
+The upstream `hstack remote daemon setup` workflow originally provisioned a **remote machine** (VPS, home server, dev box) over SSH:
 
 - installs the Happier CLI on the remote host
 - pairs/authenticates the remote host against your account

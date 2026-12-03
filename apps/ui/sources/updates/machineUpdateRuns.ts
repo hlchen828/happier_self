@@ -5,7 +5,6 @@ import { buildMachineUpdateFactsRequest } from '@/capabilities/requests';
 import { prefetchMachineCapabilities } from '@/hooks/server/useMachineCapabilitiesCache';
 import { buildAgentCliCapabilityId } from '@/capabilities/agentCliCapabilityId';
 import { machineCapabilitiesInvoke } from '@/sync/ops';
-import { MACHINE_RPC_POLL_INTERVAL_MS } from '@/sync/ops/machineRpcPollInterval';
 import type { AgentId } from '@/agents/catalog/catalog';
 import { t } from '@/text';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -54,7 +53,7 @@ export async function runUpdateBatch(
         if (progress) publishUpdateBatch(key, { ...progress, done: progress.done + 1 });
     };
     try {
-        // Helpers → agents → Happier CLI per machine; machines and the app run side by side.
+        // Helpers → agents per machine; machines run side by side.
         const results = await Promise.allSettled([
             ...plan.machines.map(async (machine) => {
                 for (const itemId of machine.itemIds) {
@@ -64,12 +63,6 @@ export async function runUpdateBatch(
                     settle();
                 }
             }),
-            (async () => {
-                const appItem = plan.appItemId ? byId.get(plan.appItemId) : undefined;
-                if (!appItem || batchesByScope.get(key)?.stopping) return;
-                if (appItem.action.kind === 'run' && appItem.action.verb === 'update') await executeItem(appItem);
-                settle();
-            })(),
         ]);
         // Keep the batch observable until every already-started machine settles, even when an
         // executor throws. Its existing row owner presents the error; preserve the rejected call.
@@ -224,15 +217,6 @@ export function signatureOfLastUpdate(lastUpdate: unknown): string {
     return lastUpdate == null ? '' : JSON.stringify(lastUpdate);
 }
 
-function describeRemoteFailure(code: string | undefined): string {
-    // A retryable refusal: the lock may belong to an ordinary install or another channel's
-    // activation, which never writes this update's record, so it is not shown as installing.
-    if (code === 'cli_update_in_progress') return t('updates.row.anotherUpdateRunning');
-    if (code === 'cli_not_managed') return t('machine.thisComputer.cliNotManaged');
-    if (code === 'cli_remote_update_unsupported') return t('updates.row.remoteUnsupported');
-    return t('updates.row.failedGeneric');
-}
-
 /**
  * The runtime's reason when it is one short sentence; raw installer output (several lines, log
  * text) never becomes the row's words — its detail stays behind View log.
@@ -256,80 +240,6 @@ function describeInstallFailure({ code, message }: Readonly<{ code?: string; mes
 /** Five minutes: the existing installer invoke budget (`InstallableDepInstaller`). */
 const INSTALL_INVOKE_TIMEOUT_MS = 5 * 60_000;
 
-type RemoteTaskOutcome =
-    | Readonly<{ kind: 'started' }>
-    | Readonly<{ kind: 'failed'; code: string | undefined }>
-    /** The machine stopped answering before the task said whether it admitted the update. */
-    | Readonly<{ kind: 'unknown' }>;
-
-function readTaskResult(value: unknown): Readonly<{ ok: boolean; code?: string }> | null {
-    if (!value || typeof value !== 'object') return null;
-    const record = value as { ok?: unknown; error?: { code?: unknown } };
-    if (record.ok === true) return { ok: true };
-    if (record.ok === false) return { ok: false, code: typeof record.error?.code === 'string' ? record.error.code : undefined };
-    return null;
-}
-
-/**
- * `tool.systemTasks` `start` only returns a task id; the task's own outcome (it started the
- * detached updater, or a named refusal) arrives through `poll`. Ask until the task reports it, at
- * the app's machine-RPC cadence. No deadline is guessed: the task settles as soon as the updater
- * is spawned. A machine that stops answering first leaves the outcome unknown, never admitted.
- */
-async function awaitRemoteTaskOutcome(scope: ServerAccountScope, machineId: string, taskId: string): Promise<RemoteTaskOutcome> {
-    for (;;) {
-        const polled = await machineCapabilitiesInvoke(machineId, {
-            id: 'tool.systemTasks',
-            method: 'poll',
-            params: { taskId, cursor: 0 },
-        }, scope);
-        if (!polled.supported || !polled.response.ok) return { kind: 'unknown' };
-        const payload = polled.response.result as { result?: unknown } | null;
-        const result = readTaskResult(payload?.result);
-        if (result) return result.ok ? { kind: 'started' } : { kind: 'failed', code: result.code };
-        await new Promise((resolve) => setTimeout(resolve, MACHINE_RPC_POLL_INTERVAL_MS));
-    }
-}
-
-async function runRemoteCliUpdate(scope: ServerAccountScope, itemId: string, machineId: string, lastUpdateSignature: string): Promise<void> {
-    const serverId = scope.serverId;
-    const started = await machineCapabilitiesInvoke(machineId, {
-        id: 'tool.systemTasks',
-        method: 'start',
-        params: { spec: { protocolVersion: 1, kind: 'cli.update.v1', params: {} } },
-    }, scope);
-    if (!started.supported) {
-        // A transport loss may still have reached the machine: unknown (Retry), not a refusal.
-        setRecord(serverId, itemId, {
-            status: 'failed',
-            message: started.reason === 'error' ? t('updates.row.outcomeUnknown') : describeRemoteFailure(undefined),
-        });
-        return;
-    }
-    if (!started.response.ok) {
-        setRecord(serverId, itemId, { status: 'failed', message: describeRemoteFailure(started.response.error.code) });
-        return;
-    }
-    const taskId = (started.response.result as { taskId?: unknown } | null)?.taskId;
-    if (typeof taskId !== 'string' || !taskId) {
-        setRecord(serverId, itemId, { status: 'failed', message: describeRemoteFailure(undefined) });
-        return;
-    }
-    const outcome = await awaitRemoteTaskOutcome(scope, machineId, taskId);
-    if (outcome.kind === 'unknown') {
-        setRecord(serverId, itemId, { status: 'failed', message: t('updates.row.outcomeUnknown') });
-        return;
-    }
-    if (outcome.kind === 'failed') {
-        setRecord(serverId, itemId, { status: 'failed', message: describeRemoteFailure(outcome.code) });
-        return;
-    }
-    // Admitted: from here the machine's own `cliUpdate.lastUpdate` says how it ended, including a
-    // failure before activation.
-    setRecord(serverId, itemId, { status: 'accepted', baseline: lastUpdateSignature });
-    recordUpdateCompleted(scope, itemId, 'pendingRemote');
-}
-
 /**
  * Re-reads that machine's update facts fresh (the daemon's cache bypassed, each agent CLI with its
  * latest version) through the capability-cache owner, so a finished update resolves its row and
@@ -347,6 +257,9 @@ export async function runMachineItemUpdate(
     item: UpdateItem,
     context: Readonly<{ scope: ServerAccountScope; lastUpdateSignature?: string }>,
 ): Promise<void> {
+    if (item.subject.kind === 'app' || item.subject.kind === 'happier-cli') {
+        throw new Error('Happier updates are disabled');
+    }
     const machineId = item.machineId;
     if (!machineId || item.action.kind !== 'run') return;
     // Captured once: mutation and polls authenticate as the account that initiated this row.
@@ -358,11 +271,6 @@ export async function runMachineItemUpdate(
     const subject = item.subject;
     let completed: 'finished' | 'alreadyCurrent' | null = null;
     try {
-        if (subject.kind === 'happier-cli') {
-            await runRemoteCliUpdate(scope, item.id, machineId, context.lastUpdateSignature ?? '');
-            return;
-        }
-
         const request = subject.kind === 'agent-cli'
             // K6 — the catalog install owner, asked for an update of what it installed. Only an
             // explicit press reaches here, and pressing Update is the consent, a vendor's own

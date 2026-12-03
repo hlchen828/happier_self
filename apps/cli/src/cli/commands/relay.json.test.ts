@@ -418,7 +418,7 @@ describe('happier relay --json', () => {
         }
     });
 
-    it('prints a JSON envelope for relay host install over ssh', async () => {
+    it('refuses implicit prerequisite CLI acquisition over SSH even with legacy payload overrides', async () => {
         const payloadRoot = await createTempDir('happier-first-party-payload-');
         writeFileSync(join(payloadRoot, 'happier'), '#!/usr/bin/env bash\necho stub\n', 'utf8');
         chmodSync(join(payloadRoot, 'happier'), 0o755);
@@ -448,77 +448,22 @@ describe('happier relay --json', () => {
 
             await withPatchedPath(fakeSsh.binDir, async () => {
                 await commandRegistry.relay({
-                    args: ['relay', 'host', 'install', '--ssh', 'dev@example.test', '--json'],
-                    rawArgv: ['node', 'happier', 'relay', 'host', 'install', '--ssh', 'dev@example.test', '--json'],
+                    args: ['relay', 'host', 'install', '--ssh', 'dev@example.test', '--server-binary', join(payloadRoot, 'happier-server'), '--env', 'HAPPIER_DB_PROVIDER=sqlite', '--json'],
+                    rawArgv: ['node', 'happier', 'relay', 'host', 'install', '--ssh', 'dev@example.test', '--server-binary', join(payloadRoot, 'happier-server'), '--env', 'HAPPIER_DB_PROVIDER=sqlite', '--json'],
                     terminalRuntime: null,
                 });
             });
 
             const parsed = JSON.parse(output.logs.join('\n').trim());
-            expect(parsed.ok).toBe(true);
-            expect(parsed.kind).toBe('relay_host_install');
-            expect(parsed.data?.mode).toBe('user');
-            expect(parsed.data?.relayUrl).toBe('http://127.0.0.1:3005');
-            expect(process.exitCode).toBe(0);
+            expect(parsed.ok).toBe(false);
+            expect(parsed.error?.code).toBe('unsupported');
+            expect(fakeSsh.readInvocations()).toEqual([]);
+            expect(process.exitCode).toBe(1);
         } finally {
             output.restore();
             process.exitCode = prevExitCode;
             fakeSsh.cleanup();
             envScope.patch({
-                HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: undefined,
-                HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: undefined,
-            });
-            await removeTempDir(payloadRoot);
-        }
-    });
-
-    it('defaults relay host install to the current CLI release lane when --channel is omitted', async () => {
-        const payloadRoot = await createTempDir('happier-first-party-payload-preview-default-');
-        writeFileSync(join(payloadRoot, 'happier'), '#!/usr/bin/env bash\necho stub\n', 'utf8');
-        chmodSync(join(payloadRoot, 'happier'), 0o755);
-        writeFileSync(join(payloadRoot, 'happier-server'), '#!/usr/bin/env bash\necho stub\n', 'utf8');
-        chmodSync(join(payloadRoot, 'happier-server'), 0o755);
-        envScope.patch({
-            HAPPIER_PUBLIC_RELEASE_CHANNEL: 'preview',
-            HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: payloadRoot,
-            HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: 'test-preview-default-1',
-        });
-
-        const fakeSsh = createFakeSsh({
-            outputs: [
-                { status: 0, stdout: `${JSON.stringify({ platform: 'linux', arch: 'x86_64' })}\n` },
-                { status: 0, stdout: 'yes\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-            ],
-        });
-
-        const output = captureConsoleLogAndMuteStdout();
-        const prevExitCode = process.exitCode;
-        process.exitCode = undefined;
-        try {
-            await withPatchedPath(fakeSsh.binDir, async () => {
-                await commandRegistry.relay({
-                    args: ['relay', 'host', 'install', '--ssh', 'dev@example.test', '--json'],
-                    rawArgv: ['node', 'hprev', 'relay', 'host', 'install', '--ssh', 'dev@example.test', '--json'],
-                    terminalRuntime: null,
-                });
-            });
-
-            const parsed = JSON.parse(output.logs.join('\n').trim());
-            expect(parsed.ok).toBe(true);
-            expect(parsed.kind).toBe('relay_host_install');
-
-            const invocations = fakeSsh.readInvocations().map((invocation) => invocation.join(' '));
-            expect(invocations.some((invocation) => invocation.includes('relay host install') && invocation.includes('preview'))).toBe(true);
-        } finally {
-            output.restore();
-            process.exitCode = prevExitCode;
-            fakeSsh.cleanup();
-            envScope.patch({
-                HAPPIER_PUBLIC_RELEASE_CHANNEL: undefined,
                 HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: undefined,
                 HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: undefined,
             });
@@ -823,182 +768,6 @@ describe('happier relay --json', () => {
                 HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: undefined,
             });
             await removeTempDir(payloadRoot);
-        }
-    });
-
-    it('accepts --env overrides for relay host install over ssh', async () => {
-        const payloadRoot = await createTempDir('happier-first-party-payload-env-');
-        writeFileSync(join(payloadRoot, 'happier'), '#!/usr/bin/env bash\necho stub\n', 'utf8');
-        chmodSync(join(payloadRoot, 'happier'), 0o755);
-        writeFileSync(join(payloadRoot, 'happier-server'), '#!/usr/bin/env bash\necho stub\n', 'utf8');
-        chmodSync(join(payloadRoot, 'happier-server'), 0o755);
-        envScope.patch({
-            HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: payloadRoot,
-            HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: 'test-env-1',
-        });
-
-        const fakeSsh = createFakeSsh({
-            outputs: [
-                { status: 0, stdout: `${JSON.stringify({ platform: 'linux', arch: 'x86_64' })}\n` },
-                { status: 0, stdout: 'yes\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-            ],
-        });
-
-        const output = captureConsoleLogAndMuteStdout();
-        const prevExitCode = process.exitCode;
-        process.exitCode = undefined;
-        try {
-            expect(commandRegistry.relay).toBeDefined();
-
-            await withPatchedPath(fakeSsh.binDir, async () => {
-                await commandRegistry.relay({
-                    args: ['relay', 'host', 'install', '--ssh', 'dev@example.test', '--env', 'HAPPIER_DB_PROVIDER=sqlite', '--json'],
-                    rawArgv: ['node', 'happier', 'relay', 'host', 'install', '--ssh', 'dev@example.test', '--env', 'HAPPIER_DB_PROVIDER=sqlite', '--json'],
-                    terminalRuntime: null,
-                });
-            });
-
-            const parsed = JSON.parse(output.logs.join('\n').trim());
-            expect(parsed.ok).toBe(true);
-            expect(parsed.kind).toBe('relay_host_install');
-            expect(parsed.data?.relayUrl).toBe('http://127.0.0.1:3005');
-            expect(process.exitCode).toBe(0);
-        } finally {
-            output.restore();
-            process.exitCode = prevExitCode;
-            fakeSsh.cleanup();
-            envScope.patch({
-                HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: undefined,
-                HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: undefined,
-            });
-            await removeTempDir(payloadRoot);
-        }
-    });
-
-    it('uploads a server-binary payload through the installed current symlink when relay host install runs over ssh', async () => {
-        const cliPayloadRoot = await createTempDir('happier-first-party-payload-cli-');
-        const serverPayloadRoot = await createTempDir('happier-first-party-payload-server-');
-        const versionDir = join(serverPayloadRoot, 'versions', 'v1');
-        mkdirSync(versionDir, { recursive: true });
-        symlinkSync(versionDir, join(serverPayloadRoot, 'current'), 'dir');
-        const serverBinaryPath = join(serverPayloadRoot, 'current', 'happier-server');
-        writeFileSync(join(cliPayloadRoot, 'happier'), '#!/usr/bin/env bash\necho stub\n', 'utf8');
-        chmodSync(join(cliPayloadRoot, 'happier'), 0o755);
-        writeFileSync(serverBinaryPath, '#!/usr/bin/env bash\necho stub\n', 'utf8');
-        chmodSync(serverBinaryPath, 0o755);
-        envScope.patch({
-            HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: cliPayloadRoot,
-            HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: 'test-ssh-server-override-1',
-        });
-
-        const fakeSsh = createFakeSsh({
-            outputs: [
-                { status: 0, stdout: `${JSON.stringify({ platform: 'linux', arch: 'x86_64' })}\n` },
-                { status: 0, stdout: 'yes\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-            ],
-        });
-
-        const output = captureConsoleLogAndMuteStdout();
-        const prevExitCode = process.exitCode;
-        process.exitCode = undefined;
-        try {
-            expect(commandRegistry.relay).toBeDefined();
-
-            await withPatchedPath(fakeSsh.binDir, async () => {
-                await commandRegistry.relay({
-                    args: ['relay', 'host', 'install', '--ssh', 'dev@example.test', '--server-binary', serverBinaryPath, '--json'],
-                    rawArgv: ['node', 'happier', 'relay', 'host', 'install', '--ssh', 'dev@example.test', '--server-binary', serverBinaryPath, '--json'],
-                    terminalRuntime: null,
-                });
-            });
-
-            const parsed = JSON.parse(output.logs.join('\n').trim());
-            const scpInvocations = fakeSsh.readInvocations().filter((invocation) => invocation[0] === 'scp');
-            expect(parsed.ok).toBe(true);
-            expect(parsed.kind).toBe('relay_host_install');
-            expect(parsed.data?.relayUrl).toBe('http://127.0.0.1:3005');
-            expect(scpInvocations).toHaveLength(2);
-            expect(scpInvocations.some((invocation) => invocation.some((part) => part.includes('happier-server-local-')))).toBe(true);
-            expect(scpInvocations.some((invocation) => invocation.some((part) => part.includes('happier-server-test-ssh-server-override-1-')))).toBe(false);
-            expect(process.exitCode).toBe(0);
-        } finally {
-            output.restore();
-            process.exitCode = prevExitCode;
-            fakeSsh.cleanup();
-            envScope.patch({
-                HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: undefined,
-                HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: undefined,
-            });
-            await removeTempDir(cliPayloadRoot);
-            await removeTempDir(serverPayloadRoot);
-        }
-    });
-
-    it('treats a --server-binary path inside bin/ as part of the parent payload root when relay host install runs over ssh', async () => {
-        const cliPayloadRoot = await createTempDir('happier-first-party-payload-cli-');
-        const serverPayloadRoot = await createTempDir('happier-first-party-payload-server-');
-        const serverBinDir = join(serverPayloadRoot, 'bin');
-        const serverBinaryPath = join(serverBinDir, 'happier-server');
-        mkdirSync(serverBinDir, { recursive: true });
-        writeFileSync(join(cliPayloadRoot, 'happier'), '#!/usr/bin/env bash\necho stub\n', 'utf8');
-        chmodSync(join(cliPayloadRoot, 'happier'), 0o755);
-        writeFileSync(serverBinaryPath, '#!/usr/bin/env bash\necho stub\n', 'utf8');
-        chmodSync(serverBinaryPath, 0o755);
-        envScope.patch({
-            HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: cliPayloadRoot,
-            HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: 'test-ssh-server-override-1',
-        });
-
-        const fakeSsh = createFakeSsh({
-            outputs: [
-                { status: 0, stdout: `${JSON.stringify({ platform: 'linux', arch: 'x86_64' })}\n` },
-                { status: 0, stdout: 'yes\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-                { status: 0, stdout: '\n' },
-            ],
-        });
-
-        const output = captureConsoleLogAndMuteStdout();
-        const prevExitCode = process.exitCode;
-        process.exitCode = undefined;
-        try {
-            expect(commandRegistry.relay).toBeDefined();
-
-            await withPatchedPath(fakeSsh.binDir, async () => {
-                await commandRegistry.relay({
-                    args: ['relay', 'host', 'install', '--ssh', 'dev@example.test', '--server-binary', serverBinaryPath, '--json'],
-                    rawArgv: ['node', 'happier', 'relay', 'host', 'install', '--ssh', 'dev@example.test', '--server-binary', serverBinaryPath, '--json'],
-                    terminalRuntime: null,
-                });
-            });
-
-            const parsed = JSON.parse(output.logs.join('\n').trim());
-            const scpInvocations = fakeSsh.readInvocations().filter((invocation) => invocation[0] === 'scp');
-            expect(parsed.ok).toBe(true);
-            expect(parsed.kind).toBe('relay_host_install');
-            expect(scpInvocations).toHaveLength(2);
-            expect(scpInvocations.some((invocation) => invocation.some((part) => part.includes('happier-server-local-')))).toBe(true);
-            expect(process.exitCode).toBe(0);
-        } finally {
-            output.restore();
-            process.exitCode = prevExitCode;
-            fakeSsh.cleanup();
-            envScope.patch({
-                HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT: undefined,
-                HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID: undefined,
-            });
-            await removeTempDir(cliPayloadRoot);
-            await removeTempDir(serverPayloadRoot);
         }
     });
 

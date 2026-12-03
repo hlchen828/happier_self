@@ -196,25 +196,9 @@ echo "---"
 if [[ "$MENUBAR_MODE" == "selfhost" ]]; then
   echo "Maintenance | sfimage=wrench.and.screwdriver"
   if [[ -n "$hstack_BIN" ]]; then
-    UPDATE_JSON="${hstack_ROOT_DIR}/cache/update.json"
-    update_available=""
-    latest=""
-    current=""
-    if [[ -f "$UPDATE_JSON" ]]; then
-      update_available="$(grep -oE '\"updateAvailable\"[[:space:]]*:[[:space:]]*(true|false)' "$UPDATE_JSON" 2>/dev/null | head -1 | grep -oE '(true|false)' || true)"
-      latest="$(grep -oE '\"latest\"[[:space:]]*:[[:space:]]*\"[^\"]+\"' "$UPDATE_JSON" 2>/dev/null | head -1 | sed -E 's/.*\"latest\"[[:space:]]*:[[:space:]]*\"([^\"]+)\".*/\\1/' || true)"
-      current="$(grep -oE '\"current\"[[:space:]]*:[[:space:]]*\"[^\"]+\"' "$UPDATE_JSON" 2>/dev/null | head -1 | sed -E 's/.*\"current\"[[:space:]]*:[[:space:]]*\"([^\"]+)\".*/\\1/' || true)"
-    fi
-    if [[ "$update_available" == "true" && -n "$latest" ]]; then
-      echo "--Update available: ${current:-current} → ${latest} | color=$YELLOW"
-    else
-      echo "--Updates: up to date | color=$GRAY"
-    fi
-    echo "--Check for updates | bash=$hstack_BIN param1=self param2=check dir=$hstack_ROOT_DIR terminal=false refresh=true"
-    echo "--Update hstack runtime | bash=$hstack_BIN param1=self param2=update dir=$hstack_ROOT_DIR terminal=false refresh=true"
     echo "--Doctor | bash=$hstack_BIN param1=doctor dir=$hstack_ROOT_DIR terminal=false refresh=true"
   else
-    echo "--⚠️ hstack not found (run: npx @happier-dev/stack@latest init)" 
+    echo "--hstack runtime missing; manually deploy an authorized custom runtime"
   fi
 else
   echo "Stacks | sfimage=server.rack"
@@ -277,7 +261,7 @@ else
 
   echo "Worktrees | sfimage=arrow.triangle.branch"
   if [[ -z "$hstack_BIN" ]]; then
-    echo "--⚠️ hstack not found (run: npx @happier-dev/stack@latest init)"
+    echo "--⚠️ hstack runtime missing; manually deploy an authorized custom runtime or select an existing custom local entry"
   else
     echo "--Use (interactive) | bash=$hstack_TERM param1=wt param2=use param3=--interactive dir=$hstack_ROOT_DIR terminal=false refresh=true"
     echo "--New (interactive) | bash=$hstack_TERM param1=wt param2=new param3=--interactive dir=$hstack_ROOT_DIR terminal=false refresh=true"
@@ -290,10 +274,10 @@ else
   echo "---"
   echo "Setup / Tools"
   if [[ -z "$hstack_BIN" ]]; then
-    echo "--⚠️ hstack not found (run: npx @happier-dev/stack@latest init)"
+    echo "--⚠️ hstack runtime missing; manually deploy an authorized custom runtime or select an existing custom local entry"
   else
     echo "--Setup (guided) | bash=$hstack_TERM param1=setup dir=$hstack_ROOT_DIR terminal=false refresh=true"
-    echo "--Bootstrap (clone/install) | bash=$hstack_TERM param1=bootstrap dir=$hstack_ROOT_DIR terminal=false refresh=true"
+    echo "--Bootstrap (existing custom source) | bash=$hstack_TERM param1=bootstrap dir=$hstack_ROOT_DIR terminal=false refresh=true"
     echo "--CLI link (install happier wrapper) | bash=$hstack_TERM param1=cli:link dir=$hstack_ROOT_DIR terminal=false refresh=true"
     echo "--Mobile dev helper | bash=$hstack_TERM param1=mobile dir=$hstack_ROOT_DIR terminal=false"
   fi

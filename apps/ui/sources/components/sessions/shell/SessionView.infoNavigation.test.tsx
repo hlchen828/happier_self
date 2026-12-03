@@ -37,6 +37,7 @@ let sessionOrganizationProjection: any = null;
 let subagentSourceMessages: readonly any[] = [];
 
 installSessionShellCommonModuleMocks({
+    authenticated: true,
     reactNative: async () =>
         createReactNativeWebMock({
             View: 'View',
@@ -173,10 +174,6 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('@react-navigation/native', () => ({
     useFocusEffect: () => {},
     useIsFocused: () => true,
-}));
-vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ credentials: { token: 't', secret: 's' } }),
-    getCurrentAuth: () => ({ credentials: { token: 't', secret: 's' } }),
 }));
 vi.mock('@/components/sessions/transcript/ChatHeaderView', () => ({
     ChatHeaderView: (props: any) => {

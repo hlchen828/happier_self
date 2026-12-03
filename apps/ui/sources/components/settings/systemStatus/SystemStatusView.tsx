@@ -40,7 +40,6 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
 import { readCachedMachineDoctorSnapshot, writeCachedMachineDoctorSnapshot } from './cache/machineDoctorSnapshotCache';
-import { OtaUpdateStatusSection } from './OtaUpdateStatusSection';
 import { Icon } from '@/components/ui/icons/Icon';
 
 type MachineDoctorFetchStatus =
@@ -350,7 +349,6 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
           />
         </ItemGroup>
 
-        <OtaUpdateStatusSection />
 
         <ItemGroup title={t('systemStatus.sections.appHealth')}>
           <Item

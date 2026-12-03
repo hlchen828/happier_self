@@ -18,6 +18,7 @@ import {
   sessionExecutionRunSend,
     sessionExecutionRunStart,
     sessionExecutionRunStop,
+    sessionExecutionRunWait,
 } from '@/sync/ops/sessionExecutionRuns';
 import {
     forkSession as forkSessionOp,
@@ -29,6 +30,7 @@ import { delegateSessionHandoffToSourceDaemon } from '@/sync/ops/delegatedSessio
 import { sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { sendSessionMessageWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { machineLocalHistory } from '@/sync/ops/machineDirectSessions';
 import { voiceActivityController } from '@/voice/activity/voiceActivityController';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -64,6 +66,7 @@ import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featur
 import { resolveSessionForkStrategyAvailability } from '@/sync/domains/sessionFork/forkUiSupport';
 import { resolveSessionForkReplayOptions } from '@/sync/domains/sessionFork/resolveSessionForkReplayOptions';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { createPlanActionDeps } from './planActionDeps';
 import { randomUUID } from '@/platform/randomUUID';
 import {
   isRequestedSessionModeSupported,
@@ -95,9 +98,17 @@ export function createDefaultActionExecutor(opts?: Readonly<{
     return parsed.success ? parsed.data : { v: 1 as const, actions: {} as Record<ActionId, any> };
   };
 
+  // Session and voice tool results can enter shared model/transcript contexts.
+  // Personal memory search has its own authenticated page; these action callers
+  // need trusted human and audience binding before they may retrieve memory.
+  const refuseUnboundMemory = async (): Promise<never> => {
+    throw new Error('Memory actions require trusted human caller and audience authorization');
+  };
+
   const deps: ActionExecutorDeps = {
     isActionEnabled: (actionId: ActionId, ctx) =>
       {
+        if (actionId.startsWith('memory.')) return false;
         if (
           !isActionEnabledByActionsSettings(actionId, resolveActionsSettingsSnapshot(), {
             surface: ctx.surface ?? null,
@@ -124,17 +135,17 @@ export function createDefaultActionExecutor(opts?: Readonly<{
         const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
         return isSessionModeActionAvailable(session);
       },
-    isActionApprovalRequired: (actionId, ctx) =>
+    isActionApprovalRequired: (actionId, ctx, defaultRequired) =>
       isApprovalRequiredByActionsSettings(actionId, resolveActionsSettingsSnapshot(), {
         surface: ctx.surface ?? null,
-      }),
+      }, defaultRequired),
     executionRunStart: sessionExecutionRunStart,
     executionRunList: sessionExecutionRunList,
     executionRunGet: sessionExecutionRunGet,
     executionRunSend: sessionExecutionRunSend,
     executionRunStop: sessionExecutionRunStop,
     executionRunAction: sessionExecutionRunAction,
-    executionRunWait: async () => ({ ok: false, error: 'unsupported_action:execution.run.wait', errorCode: 'unsupported_action' }),
+    executionRunWait: sessionExecutionRunWait,
 
     sessionConfigOptionSet: async ({ sessionId, configId, valueId }) => {
       const updatedAt = nowServerMs();
@@ -480,29 +491,9 @@ export function createDefaultActionExecutor(opts?: Readonly<{
     },
     teleportVoiceAgentToSessionRoot: async ({ sessionId }) => await teleportVoiceAgentToSessionRoot({ sessionId }),
 
-    daemonMemorySearch: async ({ machineId, query, serverId }) =>
-      await machineRpcWithServerScope({
-        machineId,
-        serverId,
-        method: RPC_METHODS.DAEMON_MEMORY_SEARCH,
-        payload: query,
-      }),
-
-    daemonMemoryGetWindow: async ({ machineId, sessionId, seqFrom, seqTo, serverId }) =>
-      await machineRpcWithServerScope({
-        machineId,
-        serverId,
-        method: RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
-        payload: { v: 1, sessionId, seqFrom, seqTo },
-      }),
-
-    daemonMemoryEnsureUpToDate: async ({ machineId, sessionId, serverId }) =>
-      await machineRpcWithServerScope({
-        machineId,
-        serverId,
-        method: RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE,
-        payload: sessionId ? { sessionId } : {},
-      }),
+    daemonMemorySearch: refuseUnboundMemory,
+    daemonMemoryGetWindow: refuseUnboundMemory,
+    daemonMemoryEnsureUpToDate: refuseUnboundMemory,
 
     approvalsCreate: async ({ request }) => {
       const sessionId = typeof request.createdBy.sessionId === 'string' ? String(request.createdBy.sessionId).trim() : '';
@@ -616,6 +607,8 @@ export function createDefaultActionExecutor(opts?: Readonly<{
       return { ok: true, artifactId: result.artifactId, exported: result.exported };
     },
 
+    localHistory: ({ machineId, serverId, request }) => machineLocalHistory(machineId, request, { serverId }),
+    ...createPlanActionDeps(() => storage.getState().profile.id),
     ...(opts?.resolveServerIdForSessionId ? { resolveServerIdForSessionId: opts.resolveServerIdForSessionId } : {}),
   };
 

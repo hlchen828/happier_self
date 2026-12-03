@@ -5,7 +5,7 @@ mod autostart;
 mod background_command;
 
 #[cfg(desktop)]
-mod dock_icon;
+mod app_icon;
 
 #[cfg(desktop)]
 mod menu;
@@ -99,7 +99,9 @@ pub fn run() {
 
     #[cfg(debug_assertions)]
     {
-        builder = builder.plugin(tauri_plugin_mcp_bridge::init());
+        builder = builder.plugin(tauri_plugin_mcp_bridge::init_with_config(
+            tauri_plugin_mcp_bridge::Config::localhost_only(),
+        ));
     }
 
     #[cfg(desktop)]
@@ -116,16 +118,12 @@ pub fn run() {
         }
 
         builder = builder
-            .manage(app_updates::PendingUpdate::default())
             .manage(pet_overlay::DesktopPetOverlayState::default())
             .manage(system_tasks::SystemTasksState::default())
             .manage(shutdown::DesktopShutdownState::default())
             .manage(desktop_notification::PendingNotificationData::default())
             .manage(menu_bar::MenuBarState::default())
             .invoke_handler(tauri::generate_handler![
-                app_updates::desktop_fetch_update,
-                app_updates::desktop_download_update,
-                app_updates::desktop_install_update,
                 desktop_dialog::desktop_pick_ssh_identity_file,
                 tray::desktop_set_tray_state,
                 pet_overlay::sync_desktop_pet_overlay_state,
@@ -156,7 +154,9 @@ pub fn run() {
                 desktop_notification::desktop_take_pending_notification_data,
                 window_chrome::desktop_show_main_window,
                 window_chrome::desktop_start_window_dragging,
-                shutdown::desktop_finish_shutdown
+                shutdown::desktop_finish_shutdown,
+                app_icon::desktop_get_app_icon,
+                app_icon::desktop_set_app_icon
             ]);
     }
 
@@ -175,7 +175,6 @@ pub fn run() {
                 }
                 system_tasks::set_desktop_context(app.handle())?;
                 autostart::register(app)?;
-                menu_bar::prepare_launch(app.handle());
                 // Preserve a retained toast's data before the cold-launch renderer subscribes.
                 #[cfg(target_os = "windows")]
                 for argument in std::env::args().skip(1) {
@@ -183,16 +182,13 @@ pub fn run() {
                 }
                 // The main window first (unless this is a login start in menu-bar mode), so the
                 // tray can follow its theme events on Windows.
+                // The saved icon first: the main window takes it as it is built.
+                app_icon::register(app);
                 window_chrome::register(app)?;
                 tray::register(app)?;
                 pet_overlay::register(app)?;
-                dock_icon::apply();
                 menu_bar::register(app.handle());
             }
-
-            #[cfg(desktop)]
-            app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -255,215 +251,5 @@ mod desktop_dialog {
 
         rx.await
             .map_err(|_| "Failed to receive dialog selection".to_string())
-    }
-}
-
-#[cfg(desktop)]
-mod app_updates {
-    //! The desktop app's one updater adapter. Checking, downloading and installing are three
-    //! separate steps so the app can show a real download percentage and let the person choose
-    //! when to restart ("Restart to update"): a download never restarts anything.
-    pub mod relaunch;
-
-    use serde::Serialize;
-    use std::sync::Mutex;
-    use tauri::{AppHandle, Emitter, Manager, State};
-    use tauri_plugin_updater::{Update, UpdaterExt};
-
-    /// Emitted while `desktop_download_update` runs, once per whole percent (only when the server
-    /// sent a length — an unknown length stays indeterminate rather than guessed).
-    pub const DOWNLOAD_PROGRESS_EVENT: &str = "desktop_update_download_progress";
-
-    #[derive(Default)]
-    pub struct PendingUpdateState {
-        /// The update the last check offered.
-        offered: Option<Update>,
-        /// The verified package for `offered`, kept until it is installed.
-        downloaded: Option<(Update, Vec<u8>)>,
-    }
-
-    #[derive(Default)]
-    pub struct PendingUpdate(pub Mutex<PendingUpdateState>);
-
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct UpdateMetadata {
-        pub version: String,
-        pub current_version: String,
-        pub notes: Option<String>,
-        pub pub_date: Option<String>,
-        /// The offered version is already downloaded and verified: only a restart is left.
-        pub downloaded: bool,
-    }
-
-    #[derive(Clone, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct DownloadProgress {
-        pub version: String,
-        pub downloaded_bytes: u64,
-        pub total_bytes: u64,
-    }
-
-    fn poisoned() -> String {
-        "PendingUpdate poisoned".to_string()
-    }
-
-    /// Whole percent of `downloaded` out of `total`, `None` when the length is unknown.
-    pub(crate) fn whole_percent(downloaded: u64, total: Option<u64>) -> Option<u64> {
-        match total {
-            Some(total) if total > 0 => Some(downloaded.min(total).saturating_mul(100) / total),
-            _ => None,
-        }
-    }
-
-    #[tauri::command]
-    pub async fn desktop_fetch_update(
-        app: AppHandle,
-        pending_update: State<'_, PendingUpdate>,
-    ) -> Result<Option<UpdateMetadata>, String> {
-        let updater = app.updater_builder();
-        #[cfg(target_os = "windows")]
-        let updater = {
-            let app = app.clone();
-            updater.on_before_exit(move || {
-                // The Windows installer exits the process without RunEvent::Exit.
-                crate::window_chrome::flush_main_window_frame(&app);
-                app.cleanup_before_exit();
-            })
-        };
-        let update = updater
-            .build()
-            .map_err(|e| e.to_string())?
-            .check()
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let mut state = pending_update.0.lock().map_err(|_| poisoned())?;
-        // A package already downloaded for the version still on offer stays ready to install.
-        let keep_download = matches!(
-            (&state.downloaded, &update),
-            (Some((downloaded, _)), Some(offered)) if downloaded.version == offered.version
-        );
-        if !keep_download {
-            state.downloaded = None;
-        }
-        let metadata = update.as_ref().map(|u| UpdateMetadata {
-            version: u.version.clone(),
-            current_version: u.current_version.clone(),
-            notes: u.body.clone(),
-            pub_date: u.date.map(|d| d.to_string()),
-            downloaded: keep_download,
-        });
-        state.offered = update;
-        Ok(metadata)
-    }
-
-    /// Downloads and verifies the offered update without installing it. `false` when nothing is
-    /// on offer (the check has to run first).
-    #[tauri::command]
-    pub async fn desktop_download_update(
-        app: AppHandle,
-        pending_update: State<'_, PendingUpdate>,
-    ) -> Result<bool, String> {
-        let update = {
-            let state = pending_update.0.lock().map_err(|_| poisoned())?;
-            if let Some((downloaded, _)) = &state.downloaded {
-                if state
-                    .offered
-                    .as_ref()
-                    .is_some_and(|offered| offered.version == downloaded.version)
-                {
-                    return Ok(true);
-                }
-            }
-            match &state.offered {
-                Some(update) => update.clone(),
-                None => return Ok(false),
-            }
-        };
-
-        let version = update.version.clone();
-        let mut downloaded_bytes: u64 = 0;
-        let mut last_percent: Option<u64> = None;
-        let bytes = update
-            .download(
-                |chunk_len, content_len| {
-                    downloaded_bytes = downloaded_bytes.saturating_add(chunk_len as u64);
-                    let percent = whole_percent(downloaded_bytes, content_len);
-                    if percent.is_some() && percent != last_percent {
-                        last_percent = percent;
-                        let _ = app.emit(
-                            DOWNLOAD_PROGRESS_EVENT,
-                            DownloadProgress {
-                                version: version.clone(),
-                                downloaded_bytes,
-                                total_bytes: content_len.unwrap_or(0),
-                            },
-                        );
-                    }
-                },
-                || {},
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let mut state = pending_update.0.lock().map_err(|_| poisoned())?;
-        state.downloaded = Some((update, bytes));
-        Ok(true)
-    }
-
-    /// Installs the downloaded update and restarts the app. `false` when nothing was downloaded.
-    /// A failed install keeps the package, so Retry does not download it again.
-    #[tauri::command]
-    pub async fn desktop_install_update(
-        app: AppHandle,
-        pending_update: State<'_, PendingUpdate>,
-    ) -> Result<bool, String> {
-        let downloaded = pending_update
-            .0
-            .lock()
-            .map_err(|_| poisoned())?
-            .downloaded
-            .take();
-        let (update, bytes) = match downloaded {
-            Some(downloaded) => downloaded,
-            None => return Ok(false),
-        };
-
-        let install_result = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| error.to_string())
-            .and_then(|dir| {
-                relaunch::install_with_relaunch_marker(
-                    &dir,
-                    &app.package_info().version.to_string(),
-                    || update.install(&bytes).map_err(|error| error.to_string()),
-                )
-            });
-        if let Err(error) = install_result {
-            if let Ok(mut state) = pending_update.0.lock() {
-                state.downloaded = Some((update, bytes));
-            }
-            return Err(error);
-        }
-
-        // On Windows the plugin already exited; other platforms reuse the args on this restart.
-        app.restart()
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::whole_percent;
-
-        #[test]
-        fn download_progress_is_a_whole_percent_only_when_the_length_is_known() {
-            assert_eq!(whole_percent(0, Some(200)), Some(0));
-            assert_eq!(whole_percent(99, Some(200)), Some(49));
-            assert_eq!(whole_percent(200, Some(200)), Some(100));
-            assert_eq!(whole_percent(250, Some(200)), Some(100));
-            assert_eq!(whole_percent(10, None), None);
-            assert_eq!(whole_percent(10, Some(0)), None);
-        }
     }
 }

@@ -14,10 +14,6 @@ vi.mock("@/app/share/types", () => ({
     toShareUserProfile: vi.fn((a: any) => ({ id: a?.id ?? "owner" })),
 }));
 
-vi.mock("@/app/share/accessControl", () => ({
-    isSessionOwner: vi.fn(async () => true),
-}));
-
 vi.mock("@/utils/keys/randomKeyNaked", () => ({ randomKeyNaked: vi.fn(() => "u") }));
 vi.mock("@/app/events/eventRouter", () => ({
     eventRouter: { emitUpdate: vi.fn() },

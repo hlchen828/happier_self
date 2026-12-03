@@ -10,10 +10,10 @@ import type {
 } from '../../firstPartyRuntime/index.js';
 import {
   getFirstPartyComponentCatalogEntry,
-  prepareFirstPartyComponentPayloadFromGitHubRelease,
   resolveFirstPartyComponentPublicReleaseVariant,
 } from '../../firstPartyRuntime/index.js';
 
+import { HappierUpdatesDisabledError } from '../../firstPartyRuntime/acquisitionProgress.js';
 import { createScpReadyPayloadArchive } from './createScpReadyPayloadArchive.js';
 import type { SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
 import { normalizeScpRemotePath } from '../ssh/scpRemotePath.js';
@@ -176,32 +176,21 @@ export async function installRemoteFirstPartyComponent(params: Readonly<{
   localBinaryPath?: string;
   remoteHomeDir?: string;
 }>, deps: RemoteFirstPartyInstallDeps): Promise<Readonly<{ binaryPath: string; versionId: string; source: string | null }>> {
-  const resolvedDeps = {
-    preparePayload: async (payloadParams: Parameters<NonNullable<RemoteFirstPartyInstallDeps['preparePayload']>>[0]) => await prepareFirstPartyComponentPayloadFromGitHubRelease(payloadParams),
-    now: () => Date.now(),
-    ...deps,
-  } satisfies Required<RemoteFirstPartyInstallDeps>;
+  const localBinaryPath = String(params.localBinaryPath ?? '').trim();
+  if (!localBinaryPath) throw new HappierUpdatesDisabledError();
+  const resolvedDeps = { now: () => Date.now(), ...deps };
   const channel = normalizeBootstrapReleaseChannel(params.channel);
   const remoteHomeDir = normalizeRemoteHomeDir(params.remoteHomeDir);
-  const target = await resolvedDeps.resolveRemoteReleaseTarget({
+  await resolvedDeps.resolveRemoteReleaseTarget({
     ssh: params.ssh,
     knownHostsMode: params.knownHostsMode,
   });
-  const localBinaryPath = String(params.localBinaryPath ?? '').trim();
-  const prepared = localBinaryPath
-    ? await prepareLocalBinaryPayload({
-        channel,
-        componentId: params.componentId,
-        localBinaryPath,
-        versionId: `local-${resolvedDeps.now()}`,
-      })
-    : await resolvedDeps.preparePayload({
-        componentId: params.componentId,
-        channel,
-        os: target.os,
-        arch: target.arch,
-        userAgent: 'happier-bootstrap',
-      });
+  const prepared = await prepareLocalBinaryPayload({
+    channel,
+    componentId: params.componentId,
+    localBinaryPath,
+    versionId: `local-${resolvedDeps.now()}`,
+  });
 
   try {
     const scpReadyPayload = await createScpReadyPayloadArchive(prepared.payloadRoot);

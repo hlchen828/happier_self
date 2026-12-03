@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { MemoryCitationV1Schema } from './memorySearch.js';
 import { lazySchema } from '../lazySchema.js';
+import { MemoryNativeDocumentV1Schema } from './memorySources.js';
 
 export const MemorySnippetV1Schema = lazySchema(() => z.object({
   sessionId: z.string().min(1),
@@ -22,6 +23,8 @@ export type MemorySnippetV1 = z.infer<typeof MemorySnippetV1Schema>;
 
 export const MemoryWindowV1Schema = lazySchema(() => z.object({
   v: z.literal(1),
+  sourceMachineId: z.string().min(1).optional(),
+  nativeDocument: MemoryNativeDocumentV1Schema.optional(),
   snippets: z.array(MemorySnippetV1Schema),
   citations: z.array(MemoryCitationV1Schema),
 }).passthrough());

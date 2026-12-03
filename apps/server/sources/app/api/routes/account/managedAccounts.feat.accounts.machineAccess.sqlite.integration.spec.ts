@@ -373,7 +373,7 @@ describe('managed machine accounts (real SQLite and authenticated HTTP)', () => 
         expect((await db.managedAccountInvite.findUniqueOrThrow({ where: { id: expiresBeforeUse.id } })).consumedAt).toBeNull();
     });
 
-    it('does not submit a Redis-registry local fallback after its machine grant is revoked', async () => {
+    it('does not submit a Redis-selected local target after its machine grant is revoked', async () => {
         const memberIdentity = identity();
         const ownerIdentity = identity();
         const member = await db.account.create({ data: { publicKey: memberIdentity.publicKey, managedRole: 'member',
@@ -397,7 +397,7 @@ describe('managed machine accounts (real SQLite and authenticated HTTP)', () => 
         let enteredLookup!: () => void;
         const released = new Promise<void>((resolve) => { releaseLookup = resolve; });
         const entered = new Promise<void>((resolve) => { enteredLookup = resolve; });
-        redisBoundary.hmget.mockImplementation(async () => { enteredLookup(); await released; return [null]; });
+        redisBoundary.hmget.mockImplementation(async () => { enteredLookup(); await released; return [target.id]; });
         rpcHandler(member.id, caller as unknown as ServerSocket, new Map(), listeners, {
             io: {} as SocketServer, redisRegistry: { enabled: true, instanceId: 'managed-test' },
         });
@@ -410,6 +410,448 @@ describe('managed machine accounts (real SQLite and authenticated HTTP)', () => 
         await pending;
         expect(submitted).toEqual([]);
         expect(acknowledge).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: 'Forbidden' }));
+    });
+
+    it('enforces human account memory consent, administrator collection control, and delivery-time revocation', async () => {
+        const { auth } = await import('@/app/auth/auth');
+        const ownerIdentity = identity();
+        const memberIdentity = identity();
+        const owner = await db.account.create({ data: { publicKey: ownerIdentity.publicKey, managedRole: 'machine' } });
+        const member = await db.account.create({ data: { publicKey: memberIdentity.publicKey, managedRole: 'member' } });
+        const machineId = randomUUID();
+        const machineKey = new Uint8Array(randomBytes(32));
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, managedIdentityAccountId: owner.id,
+            metadata: 'encrypted', dataEncryptionKey: privacyKit.decodeBase64(envelope(machineKey, ownerIdentity.content.publicKey)) } });
+        await db.machineGrant.create({ data: { machineId, accountId: member.id,
+            dataEncryptionKey: privacyKit.decodeBase64(envelope(machineKey, memberIdentity.content.publicKey)) } });
+        const memberToken = await auth.createToken(member.id);
+        const ownerToken = await auth.createToken(owner.id);
+        const headers = { authorization: `Bearer ${memberToken}` };
+        const machineHeaders = { authorization: `Bearer ${ownerToken}` };
+        const getConsent = await app.inject({ method: 'GET', url: '/v1/account/memory', headers });
+        expect(getConsent.statusCode, getConsent.body).toBe(200);
+        expect(getConsent.json()).toEqual({ enabled: false });
+        const setConsent = async (enabled: boolean) => {
+            const response = await app.inject({ method: 'PUT', url: '/v1/account/memory', headers, payload: { enabled } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ enabled });
+        };
+        expect((await app.inject({ method: 'PUT', url: '/v1/account/memory', headers: machineHeaders, payload: { enabled: true } })).statusCode).toBe(403);
+        expect((await app.inject({ method: 'PUT', url: '/v1/account/memory', headers, payload: { enabled: 'true' } })).statusCode).toBe(400);
+        const caller = await connect(memberToken);
+        const machineCaller = await connect(ownerToken);
+        const daemon = await connect(ownerToken, 'machine-scoped', machineId);
+        const legacyRegistration = await new Promise<unknown>((resolve) => {
+            const finish = (result: unknown) => {
+                daemon.off(SOCKET_RPC_EVENTS.REGISTERED, finish);
+                daemon.off(SOCKET_RPC_EVENTS.ERROR, finish);
+                resolve(result);
+            };
+            daemon.once(SOCKET_RPC_EVENTS.REGISTERED, finish);
+            daemon.once(SOCKET_RPC_EVENTS.ERROR, finish);
+            daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method: `${machineId}:${RPC_METHODS.DAEMON_MEMORY_SEARCH}` });
+        });
+        expect(legacyRegistration).toMatchObject({ type: 'register', errorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+        expect(daemon.connected).toBe(true);
+        for (const suffix of [RPC_METHODS.DAEMON_MEMORY_SEARCH, RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
+            RPC_METHODS.DAEMON_MEMORY_STATUS, RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+            RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE, RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX]) {
+            const registered = new Promise<void>((resolve) => daemon.once(SOCKET_RPC_EVENTS.REGISTERED, resolve));
+            daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method: `${machineId}:${suffix}`, memoryAuthorizationVersion: 1 });
+            await registered;
+        }
+        const received: unknown[] = [];
+        let holdResponse: ((ack: (value: unknown) => void) => void) | null = null;
+        daemon.on(SOCKET_RPC_EVENTS.REQUEST, (request: unknown, ack: (value: unknown) => void) => {
+            received.push(request);
+            if (holdResponse) holdResponse(ack);
+            else ack('encrypted-memory-result');
+        });
+        const call = (suffix: string = RPC_METHODS.DAEMON_MEMORY_SEARCH, socket: ClientSocket = caller) => socket.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+            method: `${machineId}:${suffix}`, params: 'encrypted-query',
+            memoryAuthorization: { v: 1, accountId: 'forged-admin', machineId: 'forged-machine' },
+        });
+        expect(await call()).toMatchObject({ ok: false, error: 'Forbidden' });
+        expect(received).toEqual([]);
+        const consentUpdate = new Promise<unknown>((resolve) => caller.once('update', resolve));
+        await setConsent(true);
+        expect(await consentUpdate).toMatchObject({ body: { t: 'update-account', memorySearchEnabled: true } });
+        const consentCursor = (await db.account.findUniqueOrThrow({ where: { id: member.id } })).seq;
+        await setConsent(true);
+        expect((await db.account.findUniqueOrThrow({ where: { id: member.id } })).seq).toBe(consentCursor);
+        expect((await app.inject({ method: 'GET', url: '/v1/account/profile', headers })).json()).toMatchObject({ memorySearchEnabled: true });
+        expect(await call()).toMatchObject({ ok: true, result: 'encrypted-memory-result' });
+        expect(received).toEqual([expect.objectContaining({ memoryAuthorization: { v: 1, accountId: member.id, machineId } })]);
+        expect(await call(RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET)).toMatchObject({ ok: false, error: 'Forbidden' });
+        expect(await call(RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE)).toMatchObject({ ok: false, error: 'Forbidden' });
+        expect(await call(RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX)).toMatchObject({ ok: false, error: 'Forbidden' });
+        expect(await call(RPC_METHODS.DAEMON_MEMORY_SEARCH, machineCaller)).toMatchObject({ ok: false, error: 'Forbidden' });
+        expect(received).toHaveLength(1);
+        for (const suffix of [RPC_METHODS.DAEMON_MEMORY_STATUS, RPC_METHODS.DAEMON_MEMORY_GET_WINDOW]) {
+            expect(await call(suffix)).toEqual({ ok: true, result: 'encrypted-memory-result' });
+        }
+        const administratorLogin = await app.inject({ method: 'POST', url: '/v1/auth', payload: administrator.body });
+        expect(administratorLogin.statusCode).toBe(200);
+        const administratorToken = administratorLogin.json<{ token: string }>().token;
+        const administratorAccount = await db.account.findUniqueOrThrow({ where: { publicKey: administrator.publicKey } });
+        await db.machineGrant.create({ data: { machineId, accountId: administratorAccount.id,
+            dataEncryptionKey: privacyKit.decodeBase64(envelope(machineKey, administrator.content.publicKey)) } });
+        expect((await app.inject({ method: 'PUT', url: '/v1/account/memory', headers: { authorization: `Bearer ${administratorToken}` }, payload: { enabled: true } })).statusCode).toBe(200);
+        const administratorSocket = await connect(administratorToken);
+        expect(await call(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, administratorSocket)).toEqual({ ok: true, result: 'encrypted-memory-result' });
+        expect(await call(RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, administratorSocket)).toMatchObject({ ok: true, result: 'encrypted-memory-result' });
+        expect(await call(RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE, administratorSocket)).toMatchObject({ ok: true, result: 'encrypted-memory-result' });
+        expect(await call(RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX, administratorSocket)).toMatchObject({ ok: true, result: 'encrypted-memory-result' });
+        let complete!: (value: unknown) => void;
+        let entered!: () => void;
+        let dispatched = new Promise<void>((resolve) => { entered = resolve; });
+        holdResponse = (ack) => { complete = ack; entered(); };
+        // Rotate the configured administrator while a settings read is outstanding. The old
+        // administrator falls back to their still-valid member grant, not total loss of access.
+        let pendingSettings: ReturnType<typeof call>;
+        process.env.HAPPIER_ADMIN_PUBLIC_KEY = memberIdentity.publicKey;
+        try {
+            pendingSettings = call(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET);
+            await Promise.race([dispatched, pendingSettings.then(() => { throw new Error('Settings read was not dispatched'); })]);
+        } finally {
+            process.env.HAPPIER_ADMIN_PUBLIC_KEY = administrator.publicKey;
+        }
+        complete('synthetic-admin-settings');
+        expect.soft(await pendingSettings).toEqual({ ok: false, error: 'Forbidden' });
+        holdResponse = null;
+        expect(await call()).toEqual({ ok: true, result: 'encrypted-memory-result' });
+        const deliveriesBeforeDeniedRead = received.length;
+        expect.soft(await call(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET)).toEqual({ ok: false, error: 'Forbidden' });
+        expect.soft(received).toHaveLength(deliveriesBeforeDeniedRead);
+        holdResponse = (ack) => { complete = ack; entered(); };
+        dispatched = new Promise<void>((resolve) => { entered = resolve; });
+        const pendingConsent = call(RPC_METHODS.DAEMON_MEMORY_GET_WINDOW);
+        await dispatched;
+        await setConsent(false);
+        complete('must-not-deliver-after-disable');
+        expect(await pendingConsent).toMatchObject({ ok: false, error: 'Forbidden' });
+        await setConsent(true);
+        dispatched = new Promise<void>((resolve) => { entered = resolve; });
+        const pendingGrant = call();
+        await dispatched;
+        await db.machineGrant.delete({ where: { machineId_accountId: { machineId, accountId: member.id } } });
+        complete('must-not-deliver-after-revoke');
+        expect(await pendingGrant).toMatchObject({ ok: false, error: 'Forbidden' });
+        await db.machineGrant.create({ data: { machineId, accountId: member.id,
+            dataEncryptionKey: privacyKit.decodeBase64(envelope(machineKey, memberIdentity.content.publicKey)) } });
+        process.env.HAPPIER_BUILD_FEATURES_DENY = 'memory.search';
+        try {
+            expect((await app.inject({ method: 'GET', url: '/v1/account/memory', headers })).statusCode).toBe(404);
+            expect(await call()).toMatchObject({ ok: false, error: 'Forbidden' });
+        } finally {
+            delete process.env.HAPPIER_BUILD_FEATURES_DENY;
+        }
+    });
+
+    it.each(['while waiting for the daemon', 'during the final machine lookup'] as const)('denies unmanaged memory calls when an already connected account is disabled %s', async (disableAt) => {
+        const administratorKey = process.env.HAPPIER_ADMIN_PUBLIC_KEY;
+        delete process.env.HAPPIER_ADMIN_PUBLIC_KEY;
+        try {
+            const { auth } = await import('@/app/auth/auth');
+            const account = await db.account.create({ data: { publicKey: identity().publicKey } });
+            const machineId = randomUUID();
+            await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: 'synthetic-encrypted' } });
+            const token = await auth.createToken(account.id);
+            expect((await app.inject({ method: 'PUT', url: '/v1/account/memory', headers: { authorization: `Bearer ${token}` }, payload: { enabled: true } })).statusCode).toBe(200);
+            const caller = await connect(token);
+            const daemon = await connect(token, 'machine-scoped', machineId);
+            for (const suffix of [RPC_METHODS.DAEMON_MEMORY_GET_WINDOW, RPC_METHODS.DAEMON_MEMORY_STATUS]) {
+                const registered = new Promise<void>((resolve) => daemon.once(SOCKET_RPC_EVENTS.REGISTERED, resolve));
+                daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method: `${machineId}:${suffix}`, memoryAuthorizationVersion: 1 });
+                await registered;
+            }
+            let onDetail: (ack: (value: unknown) => void) => void = () => {};
+            const dispatched = new Promise<(value: unknown) => void>((resolve) => { onDetail = resolve; });
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, ({ method }, ack) => {
+                if (method === `${machineId}:${RPC_METHODS.DAEMON_MEMORY_GET_WINDOW}`) onDetail(ack);
+                else ack('synthetic-status');
+            });
+            const call = (suffix: string) => caller.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method: `${machineId}:${suffix}`, params: 'synthetic-query',
+            });
+            expect(await call(RPC_METHODS.DAEMON_MEMORY_STATUS)).toEqual({ ok: true, result: 'synthetic-status' });
+            const pending = call(RPC_METHODS.DAEMON_MEMORY_GET_WINDOW);
+            const acknowledge = await Promise.race([dispatched, pending.then(() => { throw new Error('Detail was not dispatched'); })]);
+            const disable = () => disableAccount({ accountId: account.id, reason: 'synthetic disable', env: process.env });
+            if (disableAt === 'during the final machine lookup') {
+                // Pause the real database boundary after the daemon reply, not the ACL decision.
+                const machine = db.machine;
+                const read = machine.findUnique.bind(machine);
+                let reachLookup!: () => void;
+                let releaseLookup!: () => void;
+                const reached = new Promise<void>((resolve) => { reachLookup = resolve; });
+                const released = new Promise<void>((resolve) => { releaseLookup = resolve; });
+                const delayedRead = async (args: Parameters<typeof read>[0]) => {
+                    reachLookup();
+                    await released;
+                    return await read(args);
+                };
+                const spy = vi.spyOn(machine, 'findUnique').mockImplementationOnce(delayedRead as unknown as typeof read);
+                try {
+                    acknowledge('synthetic-detail');
+                    await Promise.race([reached, pending.then(() => { throw new Error('Current machine lookup was not reached'); })]);
+                    await disable();
+                } finally {
+                    releaseLookup();
+                    spy.mockRestore();
+                    machine.findUnique = read;
+                }
+            } else {
+                await disable();
+                acknowledge('synthetic-detail');
+            }
+            expect(caller.connected).toBe(true);
+            expect.soft(await pending).toEqual({ ok: false, error: 'Forbidden' });
+            expect(await call(RPC_METHODS.DAEMON_MEMORY_STATUS)).toEqual({ ok: false, error: 'Forbidden' });
+        } finally {
+            process.env.HAPPIER_ADMIN_PUBLIC_KEY = administratorKey;
+        }
+    });
+
+    it.each([RPC_METHODS.DAEMON_MEMORY_SEARCH, RPC_METHODS.DAEMON_MEMORY_GET_WINDOW])('does not revive an in-flight %s after consent is disabled and reenabled', async (suffix) => {
+        const administratorKey = process.env.HAPPIER_ADMIN_PUBLIC_KEY;
+        delete process.env.HAPPIER_ADMIN_PUBLIC_KEY;
+        // Consent mutations reach a separate HTTP server; the original server owns the active RPC.
+        const consentApp = Fastify().withTypeProvider<ZodTypeProvider>();
+        consentApp.setValidatorCompiler(validatorCompiler);
+        consentApp.setSerializerCompiler(serializerCompiler);
+        const consentTyped = consentApp as unknown as Parameters<typeof enableAuthentication>[0];
+        enableAuthentication(consentTyped);
+        accountRoutes(consentTyped);
+        try {
+            const consentAddress = await consentApp.listen({ host: '127.0.0.1', port: 0 });
+            const { auth } = await import('@/app/auth/auth');
+            const account = await db.account.create({ data: { publicKey: identity().publicKey } });
+            const machineId = randomUUID();
+            await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: 'encrypted' } });
+            const token = await auth.createToken(account.id);
+            const headers = { authorization: `Bearer ${token}` };
+            const consent = async (enabled: boolean) => {
+                const response = await fetch(`${consentAddress}/v1/account/memory`, {
+                    method: 'PUT', headers: { ...headers, 'content-type': 'application/json' },
+                    body: JSON.stringify({ enabled }),
+                });
+                expect(response.status).toBe(200);
+                expect(await response.json()).toEqual({ enabled });
+            };
+            await consent(true);
+            const caller = await connect(token);
+            // A second live connection for the same account must not keep the first request alive.
+            await connect(token);
+            // Retain the released user-scoped RPC publisher path without unrelated machine-presence work.
+            const daemon = await connect(token);
+            const method = `${machineId}:${suffix}`;
+            const registered = new Promise<void>((resolve) => daemon.once(SOCKET_RPC_EVENTS.REGISTERED, resolve));
+            daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method, memoryAuthorizationVersion: 1 });
+            await registered;
+            let complete!: (value: unknown) => void;
+            let entered!: () => void;
+            let dispatched = new Promise<void>((resolve) => { entered = resolve; });
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (_request, ack) => { complete = ack; entered(); });
+            const call = () => caller.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method, params: 'encrypted-query',
+                // Released callers may omit correlation; delivery authorization still applies.
+                ...(suffix === RPC_METHODS.DAEMON_MEMORY_SEARCH ? { requestId: randomUUID() } : {}),
+            });
+            const unchanged = call();
+            await dispatched;
+            await Promise.all([consent(true), consent(true)]);
+            complete('current-consented-result');
+            expect(await unchanged).toMatchObject({ ok: true, result: 'current-consented-result' });
+
+            dispatched = new Promise<void>((resolve) => { entered = resolve; });
+            const stale = call();
+            await dispatched;
+            await consent(false);
+            await consent(true);
+            complete('stale-content-from-before-consent-off');
+            expect(await stale).toMatchObject({ ok: false, error: 'Forbidden' });
+
+            dispatched = new Promise<void>((resolve) => { entered = resolve; });
+            const concurrentToggle = call();
+            await dispatched;
+            await Promise.all([consent(false), consent(true)]);
+            await consent(true);
+            complete('stale-content-after-concurrent-toggle');
+            expect(await concurrentToggle).toMatchObject({ ok: false, error: 'Forbidden' });
+
+            dispatched = new Promise<void>((resolve) => { entered = resolve; });
+            const fresh = call();
+            await dispatched;
+            complete('new-request-after-reenable');
+            expect(await fresh).toMatchObject({ ok: true, result: 'new-request-after-reenable' });
+            expect(caller.connected).toBe(true);
+            expect(daemon.connected).toBe(true);
+        } finally {
+            await consentApp.close();
+            process.env.HAPPIER_ADMIN_PUBLIC_KEY = administratorKey;
+        }
+    });
+
+    it('authorizes memory only through the original active human START and never revives its admission', async () => {
+        const { auth } = await import('@/app/auth/auth');
+        const hostIdentity = identity();
+        const humanIdentity = identity();
+        const host = await db.account.create({ data: { publicKey: hostIdentity.publicKey, managedRole: 'machine' } });
+        const human = await db.account.create({ data: { publicKey: humanIdentity.publicKey, managedRole: 'member' } });
+        const machineId = randomUUID();
+        const machineKey = new Uint8Array(randomBytes(32));
+        await db.machine.create({ data: { id: machineId, accountId: host.id, managedIdentityAccountId: host.id,
+            metadata: 'synthetic-encrypted', dataEncryptionKey: privacyKit.decodeBase64(envelope(machineKey, hostIdentity.content.publicKey)) } });
+        await db.machineGrant.create({ data: { machineId, accountId: human.id,
+            dataEncryptionKey: privacyKit.decodeBase64(envelope(machineKey, humanIdentity.content.publicKey)) } });
+        const session = await db.session.create({ data: { tag: randomUUID(), accountId: host.id, machineId, metadata: 'synthetic-encrypted' } });
+        await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: host.id, sharedWithUserId: human.id,
+            accessLevel: 'edit', encryptedDataKey: privacyKit.decodeBase64(envelope(machineKey, humanIdentity.content.publicKey)) } });
+        const hostSocket = await connect(await auth.createToken(host.id));
+        const humanToken = await auth.createToken(human.id);
+        const humanSocket = await connect(humanToken);
+        const otherHumanSocket = await connect(humanToken);
+        const otherHostSocket = await connect(await auth.createToken(host.id));
+        const headers = { authorization: `Bearer ${humanToken}` };
+        const setConsent = async (enabled: boolean) => {
+            const response = await app.inject({ method: 'PUT', url: '/v1/account/memory', headers, payload: { enabled } });
+            expect(response.statusCode, response.body).toBe(200);
+        };
+        await setConsent(true);
+        for (const suffix of ['execution.run.start', 'execution.run.wait']) {
+            const registered = new Promise<void>((resolve, reject) => {
+                const fail = (error: unknown) => reject(new Error(`Root fixture registration failed: ${JSON.stringify(error)}`));
+                hostSocket.once(SOCKET_RPC_EVENTS.ERROR, fail);
+                hostSocket.once(SOCKET_RPC_EVENTS.REGISTERED, () => { hostSocket.off(SOCKET_RPC_EVENTS.ERROR, fail); resolve(); });
+            });
+            hostSocket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: `${session.id}:${suffix}` });
+            await registered;
+        }
+        const pending: Array<{ request: { requestId: string; memoryRoot?: { callerSocketId: string; requestId: string } }; acknowledge: (value: unknown) => void }> = [];
+        let entered: (() => void) | null = null;
+        hostSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => { pending.push({ request, acknowledge }); entered?.(); });
+        const start = async (caller: ClientSocket = humanSocket, suffix = 'execution.run.start') => {
+            const seen = new Promise<void>(resolve => { entered = resolve; });
+            const callerRequestId = randomUUID();
+            const result = caller.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method: `${session.id}:${suffix}`, params: 'synthetic-encrypted-start', requestId: callerRequestId,
+                memoryRoot: { callerSocketId: otherHumanSocket.id, requestId: 'forged-root' },
+            });
+            await Promise.race([seen, result.then(value => { throw new Error(`Root fixture did not reach target: ${JSON.stringify(value)}`); })]);
+            entered = null;
+            return { record: pending[pending.length - 1], result, callerRequestId };
+        };
+        const check = (root: unknown, sender = hostSocket, sessionId = session.id) => sender.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+            method: `${sessionId}:execution.run.memory.authorize`, params: null, memoryRoot: root,
+            accountId: human.id, sourceMachineId: machineId,
+        });
+        const first = await start();
+        try {
+            const root = { callerSocketId: humanSocket.id, requestId: first.record.request.requestId };
+            expect(await check(root)).toEqual({ ok: true, machineId });
+            expect(first.record.request.memoryRoot).toEqual(root);
+            expect(await check(undefined)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(await check({ ...root, requestId: 'forged-root' })).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(await check({ ...root, callerSocketId: otherHumanSocket.id })).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(await check(root, otherHostSocket)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(await check(root, hostSocket, randomUUID())).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            await setConsent(false);
+            await setConsent(true);
+            expect(await check(root)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+        } finally {
+            first.record.acknowledge('synthetic-encrypted-terminal');
+            await first.result;
+        }
+        expect(await check(first.record.request.memoryRoot)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+        const later = await start(otherHumanSocket);
+        try {
+            expect(await check(later.record.request.memoryRoot)).toEqual({ ok: true, machineId });
+            expect(await check(first.record.request.memoryRoot)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            await db.machineGrant.delete({ where: { machineId_accountId: { machineId, accountId: human.id } } });
+            expect(await check(later.record.request.memoryRoot)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+        } finally {
+            later.record.acknowledge('synthetic-encrypted-terminal');
+            await later.result;
+        }
+        await db.machineGrant.create({ data: { machineId, accountId: human.id,
+            dataEncryptionKey: privacyKit.decodeBase64(envelope(machineKey, humanIdentity.content.publicKey)) } });
+        const wait = await start(otherHumanSocket, 'execution.run.wait');
+        try {
+            expect(await check({ callerSocketId: otherHumanSocket.id, requestId: wait.record.request.requestId })).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+        } finally {
+            wait.record.acknowledge('synthetic-encrypted-terminal');
+            await wait.result;
+        }
+        const changedSource = await start();
+        try {
+            expect(await check(changedSource.record.request.memoryRoot)).toEqual({ ok: true, machineId });
+            await db.session.update({ where: { id: session.id }, data: { machineId: null } });
+            expect(await check(changedSource.record.request.memoryRoot)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            await db.session.update({ where: { id: session.id }, data: { machineId } });
+            expect(await check(changedSource.record.request.memoryRoot)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+        } finally {
+            await db.session.update({ where: { id: session.id }, data: { machineId } });
+            changedSource.record.acknowledge('synthetic-encrypted-terminal');
+            await changedSource.result;
+        }
+        const cancelled = await start();
+        const targetCancelled = new Promise<unknown>(resolve => hostSocket.once(SOCKET_RPC_EVENTS.CANCEL, resolve));
+        humanSocket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId: cancelled.callerRequestId });
+        expect(await targetCancelled).toEqual({ requestId: cancelled.record.request.requestId });
+        await cancelled.result;
+        expect(await check(cancelled.record.request.memoryRoot)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+        cancelled.record.acknowledge('synthetic-encrypted-terminal');
+        const disconnected = await start();
+        const settledDisconnected = disconnected.result.catch(() => null);
+        const disconnectedTargetCancelled = new Promise<unknown>(resolve => hostSocket.once(SOCKET_RPC_EVENTS.CANCEL, resolve));
+        humanSocket.disconnect();
+        expect(await disconnectedTargetCancelled).toEqual({ requestId: disconnected.record.request.requestId });
+        expect(otherHumanSocket.connected).toBe(true);
+        expect(await check(disconnected.record.request.memoryRoot)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+        disconnected.record.acknowledge('synthetic-encrypted-terminal');
+        await settledDisconnected;
+    });
+
+    it('allows consented unmanaged accounts only their own machine memory', async () => {
+        const administratorKey = process.env.HAPPIER_ADMIN_PUBLIC_KEY;
+        delete process.env.HAPPIER_ADMIN_PUBLIC_KEY;
+        try {
+            const { auth } = await import('@/app/auth/auth');
+            const account = await db.account.create({ data: { publicKey: identity().publicKey } });
+            const outsider = await db.account.create({ data: { publicKey: identity().publicKey } });
+            const machineId = randomUUID();
+            await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: 'encrypted' } });
+            const token = await auth.createToken(account.id);
+            const outsiderToken = await auth.createToken(outsider.id);
+            for (const userToken of [token, outsiderToken]) {
+                const enabled = await app.inject({ method: 'PUT', url: '/v1/account/memory',
+                    headers: { authorization: `Bearer ${userToken}` }, payload: { enabled: true } });
+                expect(enabled.statusCode, enabled.body).toBe(200);
+            }
+            const caller = await connect(token);
+            const forbiddenCaller = await connect(outsiderToken);
+            const daemon = await connect(token, 'machine-scoped', machineId);
+            const method = `${machineId}:${RPC_METHODS.DAEMON_MEMORY_STATUS}`;
+            const registered = new Promise<void>((resolve) => daemon.once(SOCKET_RPC_EVENTS.REGISTERED, resolve));
+            daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method, memoryAuthorizationVersion: 1 });
+            await registered;
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (_request, ack) => ack('own-machine-status'));
+            expect(await caller.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, { method, params: 'query' })).toMatchObject({ ok: true, result: 'own-machine-status' });
+            expect(await forbiddenCaller.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, { method, params: 'query' })).toMatchObject({ ok: false, error: 'Forbidden' });
+            const session = await db.session.create({ data: { accountId: account.id, machineId, tag: randomUUID(), metadata: 'encrypted' } });
+            const publisher = await connect(token, 'session-scoped', undefined, session.id);
+            const publisherMachine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: 'encrypted' } });
+            const machineCaller = await connect(token, 'machine-scoped', publisherMachine.id);
+            for (const scopedCaller of [publisher, machineCaller]) {
+                expect(await scopedCaller.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, { method, params: 'query' }))
+                    .toMatchObject({ ok: false, error: 'Forbidden' });
+                expect(scopedCaller.connected).toBe(true);
+            }
+        } finally {
+            if (administratorKey === undefined) delete process.env.HAPPIER_ADMIN_PUBLIC_KEY;
+            else process.env.HAPPIER_ADMIN_PUBLIC_KEY = administratorKey;
+        }
     });
 
     it('validates the whole invitation intent and rolls back ineligible redemption without role changes', async () => {

@@ -80,6 +80,7 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
         env,
         permissionHandler: opts.permissionHandler,
         permissionMode,
+        ...(opts.authorizeMemory ? { authorizeMemory: opts.authorizeMemory } : {}),
         start: opts.start ?? null,
       }),
       {

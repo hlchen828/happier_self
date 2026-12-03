@@ -164,7 +164,7 @@ describe('renderDoctorRepairReport — mismatched state', () => {
     expect(out).toContain('started manually');
   });
 
-  it('renders "is on the stable release channel" wording (no "is stable")', () => {
+  it('does not recommend acquisition when only an off-channel relay is installed', () => {
     const relay: LocalRelayEntry = {
       releaseChannel: 'stable',
       ringId: 'stable',
@@ -177,19 +177,13 @@ describe('renderDoctorRepairReport — mismatched state', () => {
       port: 41870,
       installRoot: '/home/me/.happier/relay-host-stable',
     };
-    const finding: RepairFinding = {
-      kind: 'local_relay_lane_missing',
-      severity: 'info',
-      autoApplyWithoutPrompt: false,
-      targetReleaseChannel: 'dev',
-      installed: [relay],
-    };
     const out = renderDoctorRepairReport(makeReport({
       localRelays: [relay],
-      findings: [finding],
+      findings: [],
     })).join('\n');
-    expect(out).toContain('Local relays');
-    expect(out).toContain('different release channel');
+    expect(out).toContain('installation looks good');
+    expect(out).not.toContain('Recommendations');
+    expect(out).not.toContain('relay host install');
   });
 });
 

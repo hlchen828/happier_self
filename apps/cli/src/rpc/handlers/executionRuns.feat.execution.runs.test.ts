@@ -364,6 +364,60 @@ describe('executionRuns session RPC handlers', () => {
     await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: started.runId });
   });
 
+  it.each(['terminal', 'cancel', 'timeout'] as const)('holds start-and-wait on its original RPC until %s without changing run lifetime', async (outcome) => {
+    let runId: string | undefined;
+    const client = createEncryptedRpcTestClient({
+      scopePrefix: 'sess_1',
+      registerHandlers: (rpc) => {
+        registerExecutionRunHandlers(rpc, {
+          sessionId: 'sess_1', cwd: process.cwd(), parentProvider: 'codex',
+          // The provider is the external boundary; the RPC and run manager remain real.
+          createBackend: (request) => {
+            runId = request.runId;
+            return createDelayedBackend('done', 60_000);
+          },
+          sendAcp: () => {},
+        });
+      },
+    });
+    const boundary = createRpcSocketBoundary();
+    client.manager.onSocketConnect(boundary.socket);
+    let returned = false;
+    const start = client.call<Record<string, unknown>, unknown>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Delegate.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true,
+      startRequestId: 'combined-recovery-1',
+      ...(outcome === 'timeout' ? { waitTimeoutSeconds: 1 } : {}),
+    }, { requestId: 'combined-start-1' }).then((result) => { returned = true; return result; });
+    try {
+      await vi.waitFor(() => expect(runId).toEqual(expect.any(String)));
+      const running = await client.call<{ run: { status: string } }, unknown>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId });
+      expect(running.run.status).toBe('running');
+      expect(returned).toBe(false);
+      if (outcome === 'terminal') {
+        await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId });
+        expect(await start).toMatchObject({ runId, wait: { ok: true, status: 'cancelled' } });
+      } else if (outcome === 'cancel') {
+        boundary.trigger(SOCKET_RPC_EVENTS.CANCEL, { requestId: 'combined-start-1' });
+        expect(await start).toEqual({ error: 'RPC request cancelled by caller' });
+      } else {
+        expect(await start).toMatchObject({ runId, wait: { ok: true, status: 'running', disposition: 'observation_timeout', timeoutMs: 1000 } });
+      }
+      if (outcome !== 'terminal') {
+        expect(await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { runId, status: 'running' } });
+        expect(await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+          intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          instructions: 'Delegate.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response', startRequestId: 'combined-recovery-1',
+        })).toMatchObject({ runId });
+      }
+    } finally {
+      if (runId) await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId });
+      await start;
+    }
+  });
+
   it('waits on the manager lifecycle without polling get', async () => {
     const client = createEncryptedRpcTestClient({
       scopePrefix: 'sess_1',

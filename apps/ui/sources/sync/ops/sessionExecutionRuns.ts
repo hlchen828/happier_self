@@ -1,3 +1,4 @@
+import { EXECUTION_RUN_START_WAIT_CAPABILITY_REQUEST, supportsExecutionRunStartWait } from '@happier-dev/protocol';
 import type {
     ExecutionRunActionRequest,
     ExecutionRunActionResponse,
@@ -12,10 +13,10 @@ import type {
     ExecutionRunStopRequest,
     ExecutionRunStopResponse,
 } from '@happier-dev/protocol';
-import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpc';
+import { readRpcErrorCode, isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 
-import { sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
+import { createServerScopedSessionRpcCaller, sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { canUseSessionRpc } from '@/sync/ops/sessionMachineTarget';
@@ -98,15 +99,42 @@ export async function sessionExecutionRunStart(
         const inactiveSessionResult = ensureExecutionRunMutationAllowed(sessionId);
         if (inactiveSessionResult) return inactiveSessionResult;
         const serverId = opts?.serverId ?? resolvePreferredServerIdForSessionId(sessionId);
-        const response = await sessionRpcWithServerScope<ExecutionRunStartResponse, ExecutionRunStartRequest>({
-            sessionId,
-            serverId,
+        const caller = request.waitForCompletion === true
+            ? await createServerScopedSessionRpcCaller({ sessionId, serverId })
+            : null;
+        let startRequest = request;
+        if (request.waitForCompletion !== undefined || request.waitTimeoutSeconds !== undefined) {
+            let capability: unknown;
+            if (caller) {
+                try {
+                    capability = await caller({
+                        method: RPC_METHODS.CAPABILITIES_DETECT,
+                        payload: EXECUTION_RUN_START_WAIT_CAPABILITY_REQUEST,
+                    });
+                } catch (error) {
+                    if (!isRpcMethodNotAvailableError(error) && !isRpcMethodNotFoundError(error)) throw error;
+                }
+                const errorResponse = readErrorResponseShape(capability);
+                if (errorResponse && !isRpcMethodNotFoundResult(capability)) return errorResponse;
+            }
+            if (!supportsExecutionRunStartWait(capability)) {
+                const { waitForCompletion: _wait, waitTimeoutSeconds: _timeout, ...start } = request;
+                startRequest = start;
+            }
+        }
+        const call = {
             method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+            // Combined observation owns its deadline; a generic read timer must not
+            // discard the original admitted start while its wait is still active.
+            ...(request.waitForCompletion === true ? { timeoutMs: null } : {}),
             payload: {
-                ...request,
-                launchOrigin: { kind: 'external', source: 'action' },
+                ...startRequest,
+                launchOrigin: { kind: 'external' as const, source: 'action' as const },
             },
-        });
+        };
+        const response = caller
+            ? await caller<ExecutionRunStartResponse>(call)
+            : await sessionRpcWithServerScope<ExecutionRunStartResponse, ExecutionRunStartRequest>({ sessionId, serverId, ...call });
         const errorResponse = readErrorResponseShape(response);
         if (errorResponse) return errorResponse;
         if (
@@ -120,6 +148,28 @@ export async function sessionExecutionRunStart(
         }
         notifyExecutionRunActivity(sessionId);
         return response;
+    } catch (error) {
+        return {
+            ok: false,
+            error: error instanceof Error ? error.message : 'Unknown error',
+            errorCode: readRpcErrorCode(error),
+        };
+    }
+}
+
+export async function sessionExecutionRunWait(
+    sessionId: string,
+    request: Readonly<{ runId: string; timeoutSeconds?: number }>,
+    opts?: Readonly<{ serverId?: string | null }>,
+): Promise<unknown> {
+    try {
+        return await sessionRpcWithServerScope({
+            sessionId,
+            serverId: opts?.serverId ?? resolvePreferredServerIdForSessionId(sessionId),
+            method: SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+            payload: request,
+            timeoutMs: null,
+        });
     } catch (error) {
         return {
             ok: false,

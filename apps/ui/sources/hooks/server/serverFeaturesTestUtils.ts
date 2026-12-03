@@ -60,8 +60,11 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
 
     return {
         features: {
+            memory: createRootLayoutFeaturesResponse().features.memory,
             accounts: { machineAccess: { enabled: false }, inviteMachineAssignment: { enabled: false } },
             bugReports: { enabled: true },
+            plans: { enabled: false },
+            supporter: { enabled: false },
             e2ee: {
                 keylessAccounts: { enabled: false },
             },

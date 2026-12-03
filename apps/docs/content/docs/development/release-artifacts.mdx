@@ -3,6 +3,8 @@ title: Release Artifacts
 description: Binary artifacts, channels, checksums/signatures, and manifests.
 ---
 
+This page retains the upstream artifact naming and release-lane reference. The unreleased custom development branch does not consume an online Happier updater: replacement is a separately authorized fixed custom deployment. It emits ordinary desktop installers, not Tauri updater manifests, signatures or updater archives. Generic checksum/minisign integrity and Apple signing/notarization remain separate from updater transport. See [Custom update policy](/releases/updates).
+
 ## Channels
 
 - `stable`
@@ -65,4 +67,4 @@ Each platform manifest includes:
 - CLI/hstack: rolling tags (`cli-stable` / `cli-preview` / `cli-dev`, `stack-stable` / `stack-preview` / `stack-dev`) + versioned tags.
 - Self-host runtime: rolling server release tags + versioned artifacts.
 - Self-host UI web bundle: rolling UI-web release tags + versioned artifacts.
-- `happier self update --to <version>` is a version-targeted rollback entry point.
+- The upstream `happier self update --to <version>` entry point is removed in the custom branch. Rollback requires a separately approved fixed custom payload and a verified data/schema rollback path; do not substitute a rolling release.

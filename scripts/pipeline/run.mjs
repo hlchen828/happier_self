@@ -1,6 +1,7 @@
 // @ts-check
 
 import { resolveReleasePromotionIntent } from './release/validate-release-dispatch.mjs';
+import { validateReleaseValidationRefinements } from './release-validation/resolve-validation-plan.mjs';
 import { assertApprovedReleaseIntent, readApprovedReleaseIntent } from './release/approved-release-intent.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -876,13 +877,6 @@ function runTauriCollectUpdaterArtifacts({ repoRoot, env, args, dryRun }) {
 /**
  * @param {{ repoRoot: string; env: Record<string, string>; args: string[]; dryRun: boolean }} opts
  */
-function runTauriSignUpdaterArtifacts({ repoRoot, env, args, dryRun }) {
-  const scriptPath = path.join(repoRoot, 'scripts', 'pipeline', 'tauri', 'sign-updater-artifacts.mjs');
-  const fullArgs = [scriptPath, ...args];
-  if (dryRun) console.log(`[pipeline] exec: node ${fullArgs.map((a) => JSON.stringify(a)).join(' ')}`);
-  execFileSync(process.execPath, fullArgs, { cwd: repoRoot, env, stdio: 'inherit' });
-}
-
 /**
  * @param {{ repoRoot: string; env: Record<string, string>; args: string[]; dryRun: boolean }} opts
  */
@@ -1126,7 +1120,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       subcommand !== 'tauri-bundle-candidate' &&
       subcommand !== 'tauri-notarize-macos-artifacts' &&
       subcommand !== 'tauri-collect-updater-artifacts' &&
-      subcommand !== 'tauri-sign-updater-artifacts' &&
       subcommand !== 'testing-create-auth-credentials' &&
       subcommand !== 'secrets-import' &&
         subcommand !== 'docker-publish' &&
@@ -3682,14 +3675,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       return;
     }
 
-    if (subcommand === 'tauri-sign-updater-artifacts') {
-      const { values } = parseArgs({ args: rest, options: { 'ui-dir': { type: 'string', default: 'apps/ui' }, 'tauri-target': { type: 'string', default: '' } }, allowPositionals: false });
-      const uiDir = String(values['ui-dir'] ?? '').trim() || 'apps/ui';
-      const tauriTarget = String(values['tauri-target'] ?? '').trim();
-      runTauriSignUpdaterArtifacts({ repoRoot, env: { ...process.env }, dryRun: false, args: ['--ui-dir', uiDir, ...(tauriTarget ? ['--tauri-target', tauriTarget] : [])] });
-      return;
-    }
-
     if (subcommand === 'tauri-collect-updater-artifacts') {
       const { values } = parseArgs({
         args: rest,
@@ -4482,8 +4467,10 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           const forceDeploy = parseBoolString(releaseValue('force-deploy', approvedInputs.force_deploy), '--force-deploy');
           const bumpPreset = 'none';
           const waiveCi = parseBoolString(releaseValue('waive-ci', approvedInputs.waive_ci), '--waive-ci');
-          const includeValidationSuites = parseCsvList(String(releaseValue('include-validation-suites', approvedInputs.include_validation_suites) ?? ''));
-          const waiveValidationSuites = parseCsvList(String(releaseValue('waive-validation-suites', approvedInputs.waive_validation_suites) ?? ''));
+          const { includeSuiteIds: includeValidationSuites, waiveSuiteIds: waiveValidationSuites } = validateReleaseValidationRefinements({
+            includeSuiteIds: parseCsvList(String(releaseValue('include-validation-suites', approvedInputs.include_validation_suites) ?? '')),
+            waiveSuiteIds: parseCsvList(String(releaseValue('waive-validation-suites', approvedInputs.waive_validation_suites) ?? '')),
+          });
           const overrideReason = String(releaseValue('override-reason', approvedInputs.override_reason) ?? '').trim();
           if ((waiveCi || waiveValidationSuites.length > 0) && !overrideReason) {
             fail('--override-reason is required when CI or validation evidence is waived.');

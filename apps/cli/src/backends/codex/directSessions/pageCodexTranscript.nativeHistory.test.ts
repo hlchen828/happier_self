@@ -1,9 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 import { beforeAll, afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import axios from 'axios';
+import { openSqliteDatabaseSync } from '@/utils/sqlite/sqliteSync';
 import { SessionStoredMessageContentSchema, V2SessionRecordSchema } from '@happier-dev/protocol';
 import { importDirectSessionTranscript } from '@/api/directSessions/import/importDirectSessionTranscript';
 import { decryptStoredSessionPayload, resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -52,6 +54,22 @@ async function fixture(items: readonly unknown[] | null) {
   } };
 }
 
+function paginatedLine(ordinal: number, type: string, payload: Record<string, unknown>): string {
+  return JSON.stringify({ timestamp: new Date(Date.UTC(2026, 9, 5, 0, 55, 20 + ordinal)).toISOString(), ordinal, type, payload });
+}
+
+function paginatedMessage(ordinal: number, role: 'user' | 'assistant', content: readonly Record<string, unknown>[]): string {
+  return paginatedLine(ordinal, 'response_item', { type: 'message', role, content });
+}
+
+async function writeRollout(codexHome: string, lines: readonly string[]): Promise<string> {
+  const sessions = join(codexHome, 'sessions');
+  await mkdir(sessions, { recursive: true });
+  const path = join(sessions, 'rollout-2026-10-05T01-54-18-thread-native.jsonl');
+  await writeFile(path, lines.join('\n') + '\n');
+  return path;
+}
+
 describe('Codex native paginated direct history (0.162.1 contract)', () => {
   it('preserves native user client ids across pages without conflating repeated prompt text', async () => {
     const first = message('u1', 'repeat this prompt', 'user');
@@ -76,6 +94,50 @@ describe('Codex native paginated direct history (0.162.1 contract)', () => {
     expect(items.map(item => item.raw)).toEqual(Array.from({ length: 4 }, () => ({
       role: 'user', content: { type: 'text', text: 'repeat this prompt' },
     })));
+  });
+
+  it('recovers original imported message dates from the configured native index when lifecycle times are null', async () => {
+    const entries = [message('u1', 'original question', 'user'), message('a1', 'original answer', 'agent')]
+      .map(entry => ({ ...entry, startedAtMs: null, completedAtMs: null }));
+    const f = await fixture(entries);
+    const sqliteHome = join(f.root, 'sqlite');
+    await mkdir(sqliteHome);
+    f.params.env.CODEX_SQLITE_HOME = f.codexHome;
+    await writeFile(join(f.codexHome, 'config.toml'), `sqlite_home = ${JSON.stringify(sqliteHome)}\n`);
+    const database = openSqliteDatabaseSync(join(sqliteHome, 'thread_history_1.sqlite'));
+    database.exec('CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT, created_at_ms INTEGER, PRIMARY KEY(thread_id, turn_id, item_id))');
+    const dates = [1782474730890, 1782474745123];
+    try {
+      entries.forEach((entry, index) => database.prepare('INSERT INTO thread_items VALUES (?, ?, ?, ?)')
+        .run('thread-native', entry.turnId, entry.item.id, dates[index]));
+    } finally { database.close(); }
+    const before = await readFile(join(sqliteHome, 'thread_history_1.sqlite'));
+    const items = await loadDirectSessionTranscriptItems({ readPage: cursor => pageCodexTranscript({
+      ...f.params, maxItems: 1, direction: 'older', cursor,
+    }) });
+    expect(items.map(item => item.createdAtMs)).toEqual(dates);
+    expect(await readFile(join(sqliteHome, 'thread_history_1.sqlite'))).toEqual(before);
+    const page = await pageCodexTranscript({ ...f.params, direction: 'older' });
+    expect((await readAfterCodexTranscript({ ...f.params, cursor: page.tailCursor! })).items).toEqual([]);
+    expect(items.map(item => item.id)).toEqual(page.items.map(item => item.id));
+  });
+
+  it('keeps readable content when the optional timestamp index is missing', async () => {
+    const f = await fixture([{ ...message('u1', 'question', 'user'), startedAtMs: null, completedAtMs: null },
+      message('a1', 'answer', 'agent')]);
+    const page = await pageCodexTranscript({ ...f.params, direction: 'older' });
+    expect(page.items).toMatchObject([
+      { createdAtMs: 0, raw: { role: 'user', content: { text: 'question' } } },
+      { createdAtMs: 1000, raw: { role: 'agent' } },
+    ]);
+    await expect(readFile(join(f.codexHome, 'thread_history_1.sqlite'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not require an index for filtered harness rows with no lifecycle times', async () => {
+    const f = await fixture([{ ...message('hidden', '# AGENTS.md instructions', 'user'), startedAtMs: null, completedAtMs: null },
+      message('a1', 'answer', 'agent')]);
+    const page = await pageCodexTranscript({ ...f.params, direction: 'older' });
+    expect(page.items.map(item => item.createdAtMs)).toEqual([1000]);
   });
 
   it('imports native reasoning as thinking between the user and answer, without exposing encrypted content', async () => {
@@ -291,6 +353,103 @@ describe('Codex native paginated direct history (0.162.1 contract)', () => {
     expect(page.items).toHaveLength(2);
     expect(JSON.stringify(page.items)).toContain('inherited question');
     await writeFile(f.nativeItemsPath, '[]');
+    await expect(pageCodexTranscript({ ...f.params, direction: 'older' })).rejects.toBeInstanceOf(DirectSessionsProviderUnavailableError);
+  });
+
+  it.each(['plain', 'compressed'] as const)('imports a copied, self-contained %s paginated rollout with mixed and image-only messages', async (format) => {
+    // Shape of a Codex Desktop 0.159.2 rollout copied from Windows: Codex's state row still names the
+    // Windows rollout path, so thread/items/list fails, but the local file holds the whole history.
+    const f = await fixture(null);
+    const imageUrl = 'data:image/png;base64,aGVsbG8=';
+    const path = await writeRollout(f.codexHome, [
+      paginatedLine(0, 'session_meta', { id: 'thread-native', cwd: 'C:\\Secure Documents\\Project', originator: 'Codex Desktop',
+        cli_version: '0.159.2', source: 'vscode', history_mode: 'paginated' }),
+      paginatedLine(1, 'world_state', { cwd: 'C:\\Secure Documents\\Project' }),
+      paginatedMessage(2, 'user', [{ type: 'input_text', text: 'imported question' },
+        { type: 'input_image', image_url: imageUrl, detail: 'original' }]),
+      paginatedLine(3, 'token_usage_record', { total_tokens: 10 }),
+      paginatedMessage(4, 'assistant', [{ type: 'output_text', text: 'imported answer' }]),
+      paginatedMessage(5, 'user', [{ type: 'input_image', file_id: 'native-image' }]),
+    ]);
+    if (format === 'compressed') {
+      await writeFile(`${path}.zst`, zstdCompressSync(await readFile(path)));
+      await rm(path);
+    }
+    const items = await loadDirectSessionTranscriptItems({ readPage: cursor => pageCodexTranscript({
+      ...f.params, maxItems: 1, direction: 'older', cursor,
+    }) });
+    expect(items.map(item => item.raw)).toMatchObject([
+      { role: 'user', content: { type: 'text', text: expect.stringContaining('imported question') },
+        meta: { codexNativeContent: [{ type: 'text', text: 'imported question' }, { type: 'image', url: imageUrl, detail: 'original' }] } },
+      { content: { data: { type: 'message', message: 'imported answer' } } },
+      { role: 'user', content: { type: 'text', text: expect.any(String) },
+        meta: { codexNativeContent: [{ type: 'image', fileId: 'native-image' }] } },
+    ]);
+    expect(items.map(item => item.createdAtMs)).toEqual([
+      Date.parse('2026-10-05T00:55:22Z'), Date.parse('2026-10-05T00:55:24Z'), Date.parse('2026-10-05T00:55:25Z'),
+    ]);
+    expect(JSON.stringify(items.map(item => item.raw.content))).not.toContain('aGVsbG8=');
+    const follow = await readAfterCodexTranscript({ ...f.params, cursor: 'tail' });
+    expect(follow.items).toEqual([]);
+  });
+
+  it('continues paging and following the rollout after native history recovers', async () => {
+    const f = await fixture([]);
+    const path = await writeRollout(f.codexHome, [
+      paginatedLine(0, 'session_meta', { id: 'thread-native', history_mode: 'paginated' }),
+      paginatedMessage(1, 'user', [{ type: 'input_text', text: 'old imported question' }]),
+      paginatedMessage(2, 'assistant', [{ type: 'output_text', text: 'recent imported answer' }]),
+    ]);
+    const params = { ...f.params, maxItems: 1, direction: 'older' as const };
+    const first = await pageCodexTranscript(params);
+    expect(first.items.map(item => item.raw)).toMatchObject([
+      { content: { data: { type: 'message', message: 'recent imported answer' } } },
+    ]);
+    expect(first.nextCursor).toBeTruthy();
+    expect(first.tailCursor).toBeTruthy();
+
+    await writeFile(f.nativeItemsPath, JSON.stringify([message('native', 'recovered native history', 'user')]));
+    expect((await pageCodexTranscript(params)).items.map(item => item.raw)).toMatchObject([
+      { content: { text: 'recovered native history' } },
+    ]);
+    const second = await pageCodexTranscript({ ...params, cursor: first.nextCursor! });
+    expect(second.items.map(item => item.raw)).toMatchObject([{ content: { text: 'old imported question' } }]);
+    expect(second.truncationReason).toBeUndefined();
+
+    await appendFile(path, paginatedMessage(3, 'user', [{ type: 'input_text', text: 'appended to imported rollout' }]) + '\n');
+    const followed = await readAfterCodexTranscript({ ...f.params, cursor: first.tailCursor! });
+    expect(followed.items.map(item => item.raw)).toMatchObject([{ content: { text: 'appended to imported rollout' } }]);
+    expect(followed.truncationReason).toBeUndefined();
+    expect((await readAfterCodexTranscript({ ...f.params, cursor: followed.nextCursor! })).items).toEqual([]);
+
+    await rm(path);
+    expect(await pageCodexTranscript({ ...params, cursor: first.nextCursor! })).toMatchObject({
+      items: [], truncated: true, truncationReason: 'source_discontinuity',
+    });
+  });
+
+  it.each([
+    ['unreadable', '{"type":"session_meta","payload":'],
+    ['missing', null],
+    ['mismatched', paginatedLine(0, 'session_meta', { id: 'another-thread', history_mode: 'paginated' })],
+  ])('does not import a rollout with %s lineage metadata', async (_label, header) => {
+    const f = await fixture(null);
+    await writeRollout(f.codexHome, [
+      ...(header ? [header] : []),
+      paginatedMessage(1, 'assistant', [{ type: 'output_text', text: 'unverified local segment' }]),
+    ]);
+    await expect(pageCodexTranscript({ ...f.params, direction: 'older' })).rejects.toBeInstanceOf(DirectSessionsProviderUnavailableError);
+  });
+
+  it('keeps rejecting an unreadable paginated segment that inherits history', async () => {
+    const f = await fixture(null);
+    const sessions = join(f.codexHome, 'sessions');
+    await mkdir(sessions);
+    await writeFile(join(sessions, 'rollout-2026-01-02T00-00-00-thread-native.jsonl'), [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'thread-native', history_mode: 'paginated',
+        history_base: { thread_id: 'ancestor-thread', end_byte_offset: 100, end_ordinal_exclusive: 2 } } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'local tail only' }] } }),
+    ].join('\n') + '\n');
     await expect(pageCodexTranscript({ ...f.params, direction: 'older' })).rejects.toBeInstanceOf(DirectSessionsProviderUnavailableError);
   });
 

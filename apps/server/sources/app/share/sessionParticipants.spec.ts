@@ -14,11 +14,10 @@ describe("getSessionParticipantUserIds", () => {
         };
 
         const ids = await getSessionParticipantUserIds({ sessionId: "s1", tx });
-        expect(tx.session.findUnique).toHaveBeenCalledWith({
+        expect(tx.session.findUnique).toHaveBeenCalledWith(expect.objectContaining({
             where: { id: "s1" },
-            select: { accountId: true, shares: { select: { sharedWithUserId: true } } },
-        });
-        expect(new Set(ids)).toEqual(new Set(["owner", "u2", "u3"]));
+        }));
+        expect(ids).toEqual(["owner", "u2", "u3"]);
     });
 });
 

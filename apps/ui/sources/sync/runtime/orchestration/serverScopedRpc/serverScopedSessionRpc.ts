@@ -127,6 +127,32 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
   }
 }
 
+type ServerScopedSessionRpcCall = Readonly<{
+  method: string;
+  payload: unknown;
+  timeoutMs?: number | null;
+  onIssued?: () => void;
+}>;
+
+export async function createServerScopedSessionRpcCaller(params: Readonly<{
+  sessionId: string;
+  serverId?: string | null;
+}>): Promise<<R>(call: ServerScopedSessionRpcCall) => Promise<R>> {
+  const assertCurrent = apiSocket.captureSessionRpcIssuanceGuard(params.sessionId);
+  let context = await resolveServerScopedSessionContext({ serverId: params.serverId });
+  assertCurrent();
+  return async <R>(call: ServerScopedSessionRpcCall): Promise<R> => {
+    assertCurrent();
+    const response = await callSessionRpcWithResolvedContext<R>({
+      ...params, ...call, context,
+      onResolvedFallbackContext: (resolved) => { assertCurrent(); context = resolved; },
+      onIssued: () => { assertCurrent(); call.onIssued?.(); },
+    });
+    assertCurrent();
+    return response;
+  };
+}
+
 export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
   sessionId: string;
   serverId?: string | null;
@@ -135,12 +161,24 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
   timeoutMs?: number | null;
   onIssued?: () => void;
 }>): Promise<R> {
-  const sessionId = normalizeId(params.sessionId);
   const context = await resolveServerScopedSessionContext({
     serverId: params.serverId,
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
   });
-  const operationTimeoutMs = params.timeoutMs === null ? null : context.timeoutMs;
+  return await callSessionRpcWithResolvedContext<R>({ ...params, context });
+}
+
+async function callSessionRpcWithResolvedContext<R>(params: ServerScopedSessionRpcCall & Readonly<{
+  sessionId: string;
+  serverId?: string | null;
+  context: ResolvedServerSessionRpcContext;
+  onResolvedFallbackContext?: (context: Extract<ResolvedServerSessionRpcContext, { scope: 'scoped' }>) => void;
+}>): Promise<R> {
+  const sessionId = normalizeId(params.sessionId);
+  const context = params.context;
+  const operationTimeoutMs = params.timeoutMs === null ? null
+    : typeof params.timeoutMs === 'number' && params.timeoutMs > 0 ? params.timeoutMs
+    : context.timeoutMs;
   let exactIssuanceAttempted = false;
   const onIssued = params.onIssued
     ? () => {
@@ -151,7 +189,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
 
   if (context.scope === 'active') {
     try {
-      return await apiSocket.sessionRPC<R, A>(sessionId, params.method, params.payload, {
+      return await apiSocket.sessionRPC<R, unknown>(sessionId, params.method, params.payload, {
         timeoutMs: operationTimeoutMs,
         ...(onIssued ? { onIssued } : {}),
       });
@@ -164,6 +202,9 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
         preferScoped: true,
       });
       if (retryContext.scope !== 'scoped') throw error;
+      // A negotiated caller keeps the pre-issuance fallback chosen here; later
+      // operations never resolve a second account/token from mutable storage.
+      params.onResolvedFallbackContext?.(retryContext);
       return await callScopedSessionRpc({
         sessionId,
         method: params.method,

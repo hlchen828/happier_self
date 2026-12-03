@@ -2,112 +2,38 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { dirname, resolve, join } from 'node:path';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { shouldRetryNotarytoolSubmitError } from '../pipeline/tauri/notarize-macos-artifacts.mjs';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, '..', '..');
-const notarizeScriptPath = resolve(repoRoot, 'scripts', 'pipeline', 'tauri', 'notarize-macos-artifacts.mjs');
-
-test('tauri notarize-macos-artifacts script supports dry-run', async () => {
-  const out = execFileSync(
-    process.execPath,
-    [
-      resolve(repoRoot, 'scripts', 'pipeline', 'tauri', 'notarize-macos-artifacts.mjs'),
-      '--ui-dir',
-      'apps/ui',
-      '--tauri-target',
-      'aarch64-apple-darwin',
-      '--dry-run',
-    ],
-    {
-      cwd: repoRoot,
-      env: { ...process.env },
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 30_000,
-    },
-  );
-
-  assert.match(out, /\bxcrun notarytool submit\b/);
-  assert.match(out, /\btauri signer sign\b/);
-});
-
-test('tauri notarization retries transient Apple notarytool submit timeouts only', async () => {
-  const source = readFileSync(notarizeScriptPath, 'utf8');
-  assert.match(source, /shouldRetryNotarytoolSubmitError/);
-
-  const timeoutError = new Error(
-    'Command failed: xcrun notarytool submit app.zip --wait\n'
-    + 'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out.")',
-  );
-  const signingError = new Error(
-    'Command failed: xcrun notarytool submit app.zip --wait\n'
-    + 'Error: The binary is not signed with a valid Developer ID certificate.',
-  );
-
-  const { shouldRetryNotarytoolSubmitError } = await import('../pipeline/tauri/notarize-macos-artifacts.mjs');
-  assert.equal(shouldRetryNotarytoolSubmitError(timeoutError), true);
-  assert.equal(shouldRetryNotarytoolSubmitError(signingError), false);
-});
-
-test('macOS notarization re-signs through a file key without inheriting a conflicting raw key', {
-  skip: process.platform === 'win32' && 'macOS tool harness requires POSIX executables',
-}, (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'happier-notary-signer-env-'));
+const script = fileURLToPath(new URL('../pipeline/tauri/notarize-macos-artifacts.mjs', import.meta.url));
+test('macOS notarization retains Apple app and DMG submission without updater signing or archive prerequisites', { skip: process.platform === 'win32' }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-notary-custom-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
   const bundle = join(root, 'src-tauri', 'target', 'release', 'bundle');
-  mkdirSync(bin);
-  mkdirSync(bundle, { recursive: true });
-  const artifact = join(bundle, 'Happier.app.tar.gz');
-  writeFileSync(artifact, 'candidate');
-  writeFileSync(`${artifact}.sig`, 'candidate-signature');
-  const signature = Buffer.alloc(96, 8).toString('base64');
-
-  // Only external macOS tools and the Tauri process are substituted. Run the
-  // real notarization orchestration, key materializer, and child environment.
-  writeFileSync(join(bin, 'tar'), `#!/usr/bin/env node
-const fs = require('node:fs');
-const path = require('node:path');
-const args = process.argv.slice(2);
-if (args[0] === '-xzf') fs.mkdirSync(path.join(args[args.indexOf('-C') + 1], 'Happier.app'));
-else if (args[0] === '-czf') fs.writeFileSync(args[1], 'notarized-candidate');
-else process.exit(1);
-`, { mode: 0o755 });
+  const app = join(bundle, 'macos', 'Happier.app');
+  const dmg = join(bundle, 'dmg', 'Happier.dmg');
+  mkdirSync(bin); mkdirSync(app, { recursive: true }); mkdirSync(join(bundle, 'dmg'));
+  writeFileSync(dmg, 'custom-dmg');
+  const log = join(root, 'commands.jsonl');
   for (const command of ['ditto', 'xcrun']) {
-    writeFileSync(join(bin, command), '#!/usr/bin/env node\nprocess.exit(0);\n', { mode: 0o755 });
+    writeFileSync(join(bin, command), `#!${process.execPath}\nconst fs = require('node:fs'); fs.appendFileSync(process.env.COMMAND_LOG, JSON.stringify({ command: ${JSON.stringify(command)}, args: process.argv.slice(2) }) + '\\n');\n`, { mode: 0o755 });
   }
-  writeFileSync(join(bin, 'yarn'), `#!/usr/bin/env node
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-if (args.includes('--version')) { process.stdout.write('1.22.22'); process.exit(0); }
-assert.equal(Object.keys(process.env).some((key) =>
-  ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_PRIVATE_KEY'].includes(key.toUpperCase())), false);
-assert.equal(fs.readFileSync(args[args.indexOf('--private-key-path') + 1], 'utf8'), 'opaque-key');
-assert.equal(args[args.indexOf('--password') + 1], 'fallback-password');
-assert.equal(process.env.MINISIGN_PASSPHRASE, 'fallback-password');
-process.stdout.write(${JSON.stringify(`Signature: ${signature}\n`)});
-`, { mode: 0o755 });
+  writeFileSync(join(bin, 'yarn'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(process.env.COMMAND_LOG, JSON.stringify({ command: 'yarn', args: process.argv.slice(2) }) + '\\n'); process.exit(42);\n`, { mode: 0o755 });
+  execFileSync(process.execPath, [script, '--ui-dir', root], { env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, RUNNER_TEMP: join(root, 'tmp'), COMMAND_LOG: log, TAURI_SIGNING_PRIVATE_KEY: '', APPLE_API_KEY_ID: 'synthetic-key-id', APPLE_API_ISSUER_ID: 'synthetic-issuer', APPLE_API_PRIVATE_KEY: 'synthetic-private-key' }, stdio: 'pipe' });
+  const commands = readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const submits = commands.filter(({ args }) => args[0] === 'notarytool' && args[1] === 'submit');
+  assert.equal(submits.length, 2);
+  assert.ok(submits.some(({ args }) => args[2] === dmg));
+  assert.ok(commands.some(({ args }) => args[0] === 'stapler' && args[2] === app));
+  assert.ok(commands.some(({ args }) => args[0] === 'stapler' && args[2] === dmg));
+  assert.equal(commands.some(({ command }) => command === 'yarn'), false);
+  assert.equal(readFileSync(dmg, 'utf8'), 'custom-dmg');
+});
 
-  execFileSync(process.execPath, [notarizeScriptPath, '--ui-dir', root], {
-    cwd: repoRoot,
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH ?? ''}`,
-      RUNNER_TEMP: join(root, 'tmp'),
-      TAURI_SIGNING_PRIVATE_KEY: 'opaque-key',
-      TAURI_PRIVATE_KEY: 'legacy-key',
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: undefined,
-      MINISIGN_PASSPHRASE: 'fallback-password',
-      APPLE_API_KEY_ID: 'test-key',
-      APPLE_API_ISSUER_ID: 'test-issuer',
-      APPLE_API_PRIVATE_KEY: 'test-apple-key',
-    },
-    stdio: 'pipe',
-  });
-  assert.equal(readFileSync(artifact, 'utf8'), 'notarized-candidate');
-  assert.equal(readFileSync(`${artifact}.sig`, 'utf8'), `${signature}\n`);
+test('notarization retry classification still distinguishes transient Apple timeouts from signing errors', () => {
+  assert.equal(shouldRetryNotarytoolSubmitError(new Error('notarytool submit app.zip: NSURLErrorDomain Code=-1001')), true);
+  assert.equal(shouldRetryNotarytoolSubmitError(new Error('notarytool submit app.zip: binary is not signed')), false);
 });

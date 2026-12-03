@@ -80,6 +80,7 @@ export type {
   ManagedCliToolName,
   ResolvedManagedCliReleaseChannel,
 } from './resolveManagedCliReleaseChannel.js';
+export { HappierUpdatesDisabledError } from './acquisitionProgress.js';
 export {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   resolveFirstPartyComponentRelease,

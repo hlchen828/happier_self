@@ -3,7 +3,11 @@ title: Remote server setup (SSH)
 description: Install Happier Self-Host Server on a remote host over SSH, with optional env overrides.
 ---
 
-This page documents `hstack remote server setup`, a workflow to provision a **remote machine** (VPS, home server, dev box) over SSH:
+<Callout type="warn" title="Upstream workflow reference — not custom deployment">
+The unreleased custom branch disables built-in Happier acquisition and updater scheduling. Do not use the provisioning commands below to fetch upstream packages onto a custom host. Deploy fixed compatible custom artifacts externally under separate authorization, then use their installed lifecycle/configuration commands. Existing remote installations and OS jobs are unchanged. See [Custom update policy](/releases/updates).
+</Callout>
+
+The upstream `hstack remote server setup` workflow originally provisioned a **remote machine** (VPS, home server, dev box) over SSH:
 
 - installs the `hstack` toolchain on the remote host (via the standard installer)
 - runs the existing guided installer: `hstack self-host install`
@@ -83,13 +87,7 @@ Tip: for the full server env surface, see [Environment variables](/self-hosting/
 
 ## Auto-update scheduling (daily window)
 
-Auto-update is opt-in. Remote server setup does not pick a schedule by default.
-
-After provisioning, you can configure the remote host’s update window by running:
-
-```bash
-ssh user@host "~/.happier/bin/hstack self-host config set --auto-update --auto-update-at=03:15"
-```
+The custom branch does not generate or reconcile updater services, timers or tasks. Historical enabled configuration is treated as disabled; flags cannot turn it back on. An updater OS job registered by an older installation may still exist and requires a separate authorized host audit before rollout.
 
 ## Requirements
 

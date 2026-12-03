@@ -1,8 +1,8 @@
 import { Fastify } from "../types";
 import { log } from "@/utils/logging/log";
+import { redactHttpRequestUrl } from "@/utils/logging/redactHttpRequestUrl";
 import { auth } from "@/app/auth/auth";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
-import { redactPublicShareCapabilityUrl } from "@happier-dev/protocol";
 import { enforceManagedHttpAuthorization } from '@/app/account/managedAccounts/httpAuthorization';
 import { ManagedAccessError } from '@/app/account/managedAccounts/access';
 
@@ -20,7 +20,7 @@ export function enableAuthentication(app: Fastify) {
             if (logDiagnostics) {
                 log(
                     { module: 'auth-decorator' },
-                    `Auth check - path: ${redactPublicShareCapabilityUrl(request.url)}, has header: ${!!authHeader}`,
+                    `Auth check - path: ${redactHttpRequestUrl(request.url)}, has header: ${!!authHeader}`,
                 );
             }
             if (!authHeader || !authHeader.startsWith('Bearer ')) {

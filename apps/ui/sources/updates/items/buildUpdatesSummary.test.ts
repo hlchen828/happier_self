@@ -5,7 +5,7 @@ import type { UpdateItem } from './updateItem';
 
 function item(overrides: Partial<UpdateItem> & Pick<UpdateItem, 'id'>): UpdateItem {
     return {
-        subject: { kind: 'happier-cli' },
+        subject: { kind: 'agent-cli', agentId: 'codex' },
         machineId: 'm1',
         title: overrides.id,
         currentVersion: '1.0.0',
@@ -24,6 +24,16 @@ function item(overrides: Partial<UpdateItem> & Pick<UpdateItem, 'id'>): UpdateIt
 const available = (id: string, extra: Partial<UpdateItem> = {}) => item({ id, state: 'available', latestVersion: '1.1.0', action: { kind: 'run', verb: 'update' }, ...extra });
 
 describe('buildUpdatesSummary', () => {
+    it('ignores retired app/CLI rows and completions even if stale state says ready or available', () => {
+        const stale = [
+            available('app', { subject: { kind: 'app' }, state: 'ready' }),
+            available('cli', { subject: { kind: 'happier-cli' } }),
+        ];
+        expect(buildUpdatesSummary(stale, new Map([['app', 'done'], ['cli', 'done']]))).toMatchObject({
+            actionableCount: 0, visible: false, phase: 'none',
+        });
+        expect(planUpdateAll(stale).total).toBe(0);
+    });
     it('counts only supported, authorized updates — not skipped, offline, or installed-by-you rows', () => {
         const summary = buildUpdatesSummary([
             available('a'),
@@ -87,7 +97,7 @@ describe('isSameUpdatesSummary', () => {
 });
 
 describe('planUpdateAll', () => {
-    it('per machine: helpers, then agents, then the Happier CLI last; the app downloads and never restarts', () => {
+    it('plans helpers then agents and excludes stale first-party updates', () => {
         const plan = planUpdateAll([
             available('app', { subject: { kind: 'app' }, machineId: null }),
             available('m1:cli', { subject: { kind: 'happier-cli' }, machineId: 'm1' }),
@@ -98,10 +108,8 @@ describe('planUpdateAll', () => {
             item({ id: 'm3:cli', machineId: 'm3', state: 'offline', latestVersion: '1.1.0' }),
         ]);
         expect(plan.machines).toEqual([
-            { machineId: 'm1', itemIds: ['m1:gh', 'm1:agent', 'm1:cli'] },
-            { machineId: 'm2', itemIds: ['m2:cli'] },
+            { machineId: 'm1', itemIds: ['m1:gh', 'm1:agent'] },
         ]);
-        expect(plan.appItemId).toBe('app');
-        expect(plan.total).toBe(5);
+        expect(plan.total).toBe(2);
     });
 });

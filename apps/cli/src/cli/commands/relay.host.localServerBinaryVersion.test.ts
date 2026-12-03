@@ -12,21 +12,6 @@ let mockedPreparedVersionId = 'preview-release-0.2.1';
 let resolvedLocalInstallVersion: string | null = null;
 let receivedSelfHostRelayBinaryOverride: string | null = null;
 
-vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
-    const actual = await importOriginal<any>();
-    return {
-        ...actual,
-        prepareFirstPartyComponentPayloadFromGitHubRelease: async () => ({
-            componentId: 'happier-server',
-            channel: 'preview',
-            versionId: mockedPreparedVersionId,
-            payloadRoot: mockedPreparedPayloadRoot,
-            source: null,
-            cleanup: async () => undefined,
-        }),
-    };
-});
-
 vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
     const actual = await importOriginal<any>();
     return {
@@ -123,49 +108,6 @@ describe('happier relay host install local server-binary version tracking', () =
         }
     });
 
-    it('forwards a local server binary to remote relay installation', async () => {
-        const output = captureConsoleLogAndMuteStdout();
-        const prevExitCode = process.exitCode;
-        process.exitCode = undefined;
-        const serverBinaryPath = join(serverPayloadRoot, 'bin', 'happier-server');
-
-        try {
-            const { commandRegistry } = await import('../commandRegistry');
-
-            await commandRegistry.relay({
-                args: [
-                    'relay',
-                    'host',
-                    'install',
-                    '--ssh',
-                    'dev@example.test',
-                    '--server-binary',
-                    serverBinaryPath,
-                    '--json',
-                ],
-                rawArgv: [
-                    'node',
-                    'hprev',
-                    'relay',
-                    'host',
-                    'install',
-                    '--ssh',
-                    'dev@example.test',
-                    '--server-binary',
-                    serverBinaryPath,
-                    '--json',
-                ],
-                terminalRuntime: null,
-            });
-
-            expect(receivedSelfHostRelayBinaryOverride).toBe(serverBinaryPath);
-            expect(process.exitCode).toBe(0);
-        } finally {
-            output.restore();
-            process.exitCode = prevExitCode;
-        }
-    });
-
     it('accepts --yes for relay host install as a no-op installer acknowledgement', async () => {
         const output = captureConsoleLogAndMuteStdout();
         const prevExitCode = process.exitCode;
@@ -175,15 +117,15 @@ describe('happier relay host install local server-binary version tracking', () =
             const { commandRegistry } = await import('../commandRegistry');
 
             await commandRegistry.relay({
-                args: ['relay', 'host', 'install', '--yes', '--json'],
-                rawArgv: ['node', 'hprev', 'relay', 'host', 'install', '--yes', '--json'],
+                args: ['relay', 'host', 'install', '--server-binary', join(serverPayloadRoot, 'bin', 'happier-server'), '--yes', '--json'],
+                rawArgv: ['node', 'hprev', 'relay', 'host', 'install', '--server-binary', join(serverPayloadRoot, 'bin', 'happier-server'), '--yes', '--json'],
                 terminalRuntime: null,
             });
 
             const parsed = JSON.parse(output.logs.join('\n').trim());
             expect(parsed.ok).toBe(true);
             expect(parsed.kind).toBe('relay_host_install');
-            expect(resolvedLocalInstallVersion).toBe(mockedPreparedVersionId);
+            expect(resolvedLocalInstallVersion).toBe(basename(serverPayloadRoot));
             expect(process.exitCode).toBe(0);
         } finally {
             output.restore();

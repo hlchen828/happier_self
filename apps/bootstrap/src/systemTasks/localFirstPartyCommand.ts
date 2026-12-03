@@ -5,10 +5,7 @@ import {
   installVersionedPayload,
   recordDesktopInstallation,
   recordDesktopResourceUse,
-  FirstPartyAcquisitionError,
-  readAcquisitionFailureCause,
-  redactAcquisitionDiagnostic,
-  prepareFirstPartyComponentPayloadFromGitHubRelease,
+  HappierUpdatesDisabledError,
   readHappierCliChoiceSync,
   readInstalledVersionMarkersSync,
   resolveFirstPartyInstallLayout,
@@ -32,10 +29,8 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
  * `versions/<versionId>/`, and both that record and the binary it names are present. The marker is
  * a plain text file in the user's own home, so `managed` states "this app's install path put it
  * there", never "this binary was cryptographically proven to be official Happier" — any process
- * running as the user can write both the marker and the binary. What the acquisition path does
- * verify (minisign-checked release checksums in
- * `prepareFirstPartyComponentPayloadFromGitHubRelease`) is verified at download time, not re-proved
- * here on every resolve.
+ * running as the user can write both the marker and the binary. This resolver does not attest
+ * publisher authenticity; supplied custom payloads are deployed externally, never downloaded here.
  *
  * Everything else is `override` — an explicit env override, a repo-local checkout, or a binary
  * that merely exists at `<installRoot>/current` with no install behind it.
@@ -89,7 +84,7 @@ export function resolveExplicitOrInstalledLocalFirstPartyCommand(
     }
     throw new SystemTaskExecutionError(
       'cli_choice_required',
-      `The Happier CLI this computer keeps, at ${choice.command}, is no longer there. Choose which command line Happier uses to continue.`,
+      `The Happier CLI this computer keeps, at ${choice.command}, is no longer there. Restore an authorized custom CLI externally at that path to continue.`,
     );
   }
 
@@ -103,7 +98,7 @@ export function resolveExplicitOrInstalledLocalFirstPartyCommand(
       return installed;
     }
   } catch {
-    // ignore and continue to managed install acquisition
+    // Continue looking for an already installed or explicitly supplied command.
   }
 
   const repoLocalPath = resolveRepoLocalFirstPartyCommandPath({
@@ -114,9 +109,8 @@ export function resolveExplicitOrInstalledLocalFirstPartyCommand(
     return { command: repoLocalPath, provenance: 'override' };
   }
 
-  // Until this computer answers R12's question, a `happier` the user installed is the CLI here:
-  // acquiring a managed one beside it — which any read would otherwise do — is exactly the second
-  // CLI the question exists to prevent. "Let Happier manage it" is what lets acquisition run.
+  // Without a recorded managed choice, an external CLI on PATH may serve this computer.
+  // Historical managed choices select existing installed copies only, never acquisition.
   if (params.componentId === 'happier-cli' && choice?.mode !== 'managed') {
     const terminal = resolveTerminalLocalHappierCli(processEnv);
     if (terminal && !terminal.managed) {
@@ -238,42 +232,6 @@ function resolveRepoRootForFirstPartyComponent(processEnv: NodeJS.ProcessEnv): s
 
 type PreparedPayload = Pick<PreparedFirstPartyComponentPayload, 'versionId' | 'payloadRoot' | 'cleanup'>;
 
-function acquisitionFailureCode(
-  componentId: FirstPartyComponentId,
-  phase: Parameters<NonNullable<FirstPartyAcquisitionOptions['onProgress']>>[0]['phase'],
-): string {
-  return componentId === 'happier-cli'
-    ? `cli_acquisition_${phase}_failed`
-    : 'first_party_component_install_failed';
-}
-
-/**
- * The named task failure for an acquisition that failed in `phase` (reported as a progress
- * failure too). A named task failure — a version refusal, or one raised inside a dep — keeps its
- * own code: relabelling it as an install failure would hide why the acquisition was refused.
- */
-export function toAcquisitionFailure(params: Readonly<{
-  componentId: FirstPartyComponentId;
-  error: unknown;
-  phase: Parameters<NonNullable<FirstPartyAcquisitionOptions['onProgress']>>[0]['phase'];
-  onProgress: NonNullable<FirstPartyAcquisitionOptions['onProgress']>;
-}>): SystemTaskExecutionError {
-  const { error } = params;
-  if (error instanceof SystemTaskExecutionError) {
-    return error;
-  }
-  const message = error instanceof Error && error.message.trim()
-    ? error.message.trim()
-    : `Failed to acquire ${params.componentId}.`;
-  const failurePhase = error instanceof FirstPartyAcquisitionError ? error.phase : params.phase;
-  const failureCause = error instanceof FirstPartyAcquisitionError ? error.failureCause : readAcquisitionFailureCause(error);
-  params.onProgress({ phase: failurePhase, failure: { cause: failureCause } });
-  return new SystemTaskExecutionError(
-    acquisitionFailureCode(params.componentId, failurePhase),
-    redactAcquisitionDiagnostic(message),
-  );
-}
-
 export type LocalFirstPartyCommandAcquisitionDeps = Readonly<{
   preparePayload: (params: FirstPartyAcquisitionOptions & Readonly<{
     componentId: FirstPartyComponentId;
@@ -282,80 +240,18 @@ export type LocalFirstPartyCommandAcquisitionDeps = Readonly<{
   installPayload: typeof installVersionedPayload;
 }>;
 
-/**
- * Acquire the component through the managed release path for the caller's ring (the payload's
- * checksums are minisign-verified at download),
- * regardless of what is already resolvable, and return the managed command it installed.
- */
+/** Legacy acquisition entry point: no built-in Happier payload may be obtained or installed. */
 export async function acquireManagedLocalFirstPartyComponentCommand(
-  params: LocalFirstPartyCommandParams,
-  overrides: Partial<LocalFirstPartyCommandAcquisitionDeps> = {},
+  _params: LocalFirstPartyCommandParams,
+  _overrides: Partial<LocalFirstPartyCommandAcquisitionDeps> = {},
 ): Promise<ResolvedLocalFirstPartyCommand> {
-  const processEnv = params.processEnv ?? process.env;
-  const deps: LocalFirstPartyCommandAcquisitionDeps = {
-    preparePayload: async (innerParams) => await prepareFirstPartyComponentPayloadFromGitHubRelease(innerParams),
-    installPayload: installVersionedPayload,
-    ...overrides,
-  };
-
-  let prepared: PreparedPayload | null = null;
-  let phase: Parameters<NonNullable<FirstPartyAcquisitionOptions['onProgress']>>[0]['phase'] = 'resolvingRelease';
-  const onProgress: NonNullable<FirstPartyAcquisitionOptions['onProgress']> = (progress) => {
-    phase = progress.phase;
-    if (!params.signal?.aborted) params.onProgress?.(progress);
-  };
-  try {
-    params.signal?.throwIfAborted();
-    const desktop = params.componentId === 'happier-cli' ? await recordDesktopInstallation(processEnv) : null;
-    prepared = await deps.preparePayload({
-      componentId: params.componentId,
-      channel: params.releaseRing,
-      signal: params.signal,
-      onProgress,
-    });
-    params.assertAcceptableVersion?.(prepared.versionId);
-
-    await deps.installPayload({
-      componentId: params.componentId,
-      processEnv,
-      releaseRing: params.releaseRing,
-      versionId: prepared.versionId,
-      payloadRoot: prepared.payloadRoot,
-      ...(desktop ? { desktopBundleId: desktop.bundleId } : {}),
-      signal: params.signal,
-      onProgress,
-    });
-  } catch (error) {
-    params.signal?.throwIfAborted();
-    throw toAcquisitionFailure({ componentId: params.componentId, error, phase, onProgress });
-  } finally {
-    if (prepared) {
-      await prepared.cleanup().catch(() => undefined);
-    }
-  }
-
-  params.signal?.throwIfAborted();
-
-  const installedCommand = resolveExplicitOrInstalledLocalFirstPartyCommand({
-    componentId: params.componentId,
-    releaseRing: params.releaseRing,
-    processEnv,
-  });
-  if (installedCommand?.provenance === 'managed') {
-    if (params.componentId === 'happier-cli') await recordDesktopInstallation(processEnv, installedCommand.command);
-    return installedCommand;
-  }
-
-  onProgress({ phase: 'finalizing', failure: { cause: 'managed_command_unavailable' } });
-  throw new SystemTaskExecutionError(
-    acquisitionFailureCode(params.componentId, 'finalizing'),
-    `Installed ${params.componentId}, but its managed command path is still unavailable.`,
-  );
+  const error = new HappierUpdatesDisabledError();
+  throw new SystemTaskExecutionError(error.code, error.message);
 }
 
 export async function ensureLocalFirstPartyComponentCommand(
   params: LocalFirstPartyCommandParams,
-  overrides: Partial<LocalFirstPartyCommandAcquisitionDeps> = {},
+  _overrides: Partial<LocalFirstPartyCommandAcquisitionDeps> = {},
 ): Promise<ResolvedLocalFirstPartyCommand> {
   const resolved = resolveExplicitOrInstalledLocalFirstPartyCommand(params);
   if (resolved) {
@@ -372,5 +268,6 @@ export async function ensureLocalFirstPartyComponentCommand(
     }
     return resolved;
   }
-  return await acquireManagedLocalFirstPartyComponentCommand(params, overrides);
+  const error = new HappierUpdatesDisabledError();
+  throw new SystemTaskExecutionError(error.code, error.message);
 }

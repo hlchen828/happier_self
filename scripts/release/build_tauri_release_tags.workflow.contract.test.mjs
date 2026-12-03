@@ -21,6 +21,19 @@ async function loadCanonicalUiInstallScope() {
   return String(easJson?.build?.base?.env?.HAPPIER_INSTALL_SCOPE ?? '');
 }
 
+test('custom desktop workflow produces installers without updater signatures or feeds while preserving Apple signing', async () => {
+  const { jobs, on } = YAML.parse(await loadWorkflow('build-tauri.yml'));
+  assert.equal(on.workflow_dispatch.inputs.retry_version, undefined);
+  assert.equal(on.workflow_call.inputs.retry_version, undefined);
+  const finalize = jobs.finalize.steps;
+  assert.ok(finalize.some((step) => /setup-apple-codesigning/.test(step.uses ?? '')));
+  assert.ok(finalize.some((step) => /tauri-notarize-macos-artifacts/.test(step.run ?? '')));
+  assert.ok(finalize.some((step) => /tauri-collect-updater-artifacts/.test(step.run ?? '')));
+  assert.doesNotMatch(JSON.stringify(finalize), /TAURI_SIGNING_PRIVATE_KEY|TAURI_EPHEMERAL|tauri-sign-updater-artifacts/);
+  assert.doesNotMatch(JSON.stringify(jobs.prepare_assets), /latest\.json|verify-updater-manifest/);
+  assert.equal(jobs.promote_stable_feed, undefined);
+});
+
 test('desktop publication survives intentionally skipped resume/build ancestors but requires successful inputs', async () => {
   const { jobs } = YAML.parse(await loadWorkflow('build-tauri.yml'));
   // GitHub applies implicit success() across the dependency chain, including skipped
@@ -34,7 +47,6 @@ test('desktop publication survives intentionally skipped resume/build ancestors 
     ['publish_preview', ['resolve_source', 'prepare_assets']],
     ['publish_dev', ['resolve_source', 'prepare_assets']],
     ['publish_stable_release', ['resolve_source', 'prepare_assets', 'desktop_setup']],
-    ['promote_stable_feed', ['resolve_source']],
   ]) {
     const condition = String(jobs[jobId].if ?? '');
     assert.match(condition, /!cancelled\(\)/, `${jobId} must tolerate skipped ancestors without running after cancellation`);
@@ -85,11 +97,10 @@ test('desktop finalized recovery restores digest-bound assets without entering s
     assert.equal(admitsPrepare('true', failed, 'true', 'success'), false);
     assert.equal(admitsPrepare('true', 'success', 'true', failed), false);
   }
-  const generate = jobs.prepare_assets.steps.find((step) => step.name === 'Generate latest.json');
+  const generate = jobs.prepare_assets.steps.find((step) => step.name === 'Prepare desktop deployment assets');
   assert.equal(generate.env.GITHUB_RUN_NUMBER, '${{ needs.resolve_source.outputs.release_run_number }}');
-  const verify = jobs.prepare_assets.steps.findIndex((step) => /verify-updater-manifest\.mjs/.test(step.run ?? ''));
   const publishUpload = jobs.prepare_assets.steps.findIndex((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@'));
-  assert.ok(verify >= 0 && verify < publishUpload);
+  assert.ok(jobs.prepare_assets.steps.indexOf(generate) < publishUpload);
 });
 
 test('build-tauri publishes desktop releases under ui-desktop-* tags', async () => {
@@ -98,7 +109,7 @@ test('build-tauri publishes desktop releases under ui-desktop-* tags', async () 
   assert.match(raw, /tag:\s*ui-desktop-preview\b/);
   assert.match(raw, /tag:\s*ui-desktop-dev\b/);
   assert.match(raw, /tag:\s*ui-desktop-v\$\{\{\s*needs\.prepare_assets\.outputs\.ui_version\s*\}\}/);
-  assert.match(raw, /--rolling-tag\s+ui-desktop-stable\b/);
+  assert.doesNotMatch(raw, /--rolling-tag\s+ui-desktop-stable\b/);
 
   assert.doesNotMatch(raw, /tag:\s*ui-preview\b/);
   assert.doesNotMatch(raw, /tag:\s*ui-stable\b/);
@@ -125,7 +136,7 @@ test('build-tauri enables Expo Router web modal support for desktop UI builds', 
   assert.match(raw, /EXPO_UNSTABLE_WEB_MODAL:\s*"1"/);
 });
 
-test('build-tauri latest.json generator uses ui-desktop-* release tags and publish assets are namespaced', async () => {
+test('build-tauri manual deployment assets use ui-desktop-* tags and channel namespaces', async () => {
   const raw = await loadWorkflow('build-tauri.yml');
   const expectedScope = await loadCanonicalUiInstallScope();
 
@@ -157,22 +168,11 @@ test('build-tauri latest.json generator uses ui-desktop-* release tags and publi
   assert.doesNotMatch(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-stable/);
 });
 
-test('build-tauri publishes the immutable production desktop envelope before the staged stable projection', async () => {
-  const raw = await loadWorkflow('build-tauri.yml');
-
-  assert.match(
-    raw,
-    /publish_stable_release:\n(?:.*\n){0,18}\s+rolling_tag:\s*false\b/,
-  );
-  assert.match(raw, /publish_stable_release:\n(?:.*\n){0,24}\s+clobber:\s*false\b/);
-  assert.match(raw, /promote_stable_feed:/);
-  assert.match(raw, /node scripts\/pipeline\/github\/promote-rolling-release\.mjs/);
-  assert.match(raw, /SOURCE_TAG:\s*ui-desktop-v\$\{\{[^\n]+\}\}/);
-  assert.match(raw, /--source-tag\s+"\$SOURCE_TAG"/);
-  assert.match(raw, /--expected-product\s+ui-desktop\b/);
-  assert.match(raw, /--expected-version\s+"\$SOURCE_VERSION"/);
-  assert.match(raw, /--rolling-tag\s+ui-desktop-stable\b/);
-  assert.doesNotMatch(raw, /publish_stable_feed:/);
+test('build-tauri preserves immutable production publication without a stable updater feed', async () => {
+  const { jobs } = YAML.parse(await loadWorkflow('build-tauri.yml'));
+  assert.equal(jobs.publish_stable_release.with.rolling_tag, false);
+  assert.equal(jobs.publish_stable_release.with.clobber, false);
+  assert.equal(jobs.promote_stable_feed, undefined);
 });
 
 test('build-tauri uses approved candidate notes instead of generated GitHub notes', async () => {
@@ -184,7 +184,7 @@ test('build-tauri uses approved candidate notes instead of generated GitHub note
   assert.match(raw, /publish_dev:[\s\S]*?needs:\s*\[prepare_assets,\s*resolve_source\]/);
   assert.match(raw, /publish_stable_release:[\s\S]*?generate_notes:\s*false/);
   assert.match(raw, /publish_stable_release:[\s\S]*?notes:\s*\$\{\{\s*needs\.resolve_source\.outputs\.release_notes_github_markdown\s*\}\}/);
-  assert.match(raw, /promote-rolling-release\.mjs[\s\S]*?RELEASE_MESSAGE/);
+
   assert.equal(
     raw.includes('appendFileSync(process.env.GITHUB_OUTPUT, `release_notes_github_markdown<<${delimiter}\\n${value}\\n${delimiter}\\n`);'),
     true,
@@ -193,19 +193,4 @@ test('build-tauri uses approved candidate notes instead of generated GitHub note
     raw.includes('appendFileSync(process.env.GITHUB_OUTPUT, `release_notes_github_markdown<<${delimiter}\\\\n${value}\\\\n${delimiter}\\\\n`);'),
     false,
   );
-});
-
-test('build-tauri can reproject an exact immutable production version without running a new build', async () => {
-  const raw = await loadWorkflow('build-tauri.yml');
-
-  assert.match(raw, /retry_version:/);
-  assert.match(raw, /RETRY_VERSION:\s*\$\{\{\s*inputs\.retry_version\s*\}\}/);
-  assert.match(raw, /needs\.resolve_source\.outputs\.retry_version/);
-  const { jobs } = YAML.parse(raw);
-  assert.ok(jobs.build.if.includes("needs.resolve_source.outputs.retry_version == ''"));
-  assert.ok(jobs.build.if.includes("needs.resolve_source.outputs.build_needed == 'true'"));
-  assert.match(raw, /SOURCE_TAG:\s*ui-desktop-v\$\{\{\s*needs\.resolve_source\.outputs\.retry_version/);
-  assert.match(raw, /SOURCE_VERSION:\s*\$\{\{\s*needs\.resolve_source\.outputs\.retry_version/);
-  assert.doesNotMatch(raw, /retry_version must match apps\/ui\/package\.json version/);
-  assert.match(raw, /inputs\.retry_version != ''[\s\S]*?ui-desktop-v/);
 });

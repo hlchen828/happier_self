@@ -8,7 +8,7 @@ import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { sealEncryptedDataKeyEnvelopeV1, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol';
+import { normalizeMemorySettings, sealEncryptedDataKeyEnvelopeV1, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol';
 import { buildCodexAgentRuntimeDescriptor } from '@happier-dev/agents';
 import { encrypt, encodeBase64 } from '@/api/encryption';
 import type { HttpStatusErrorWithCode } from '@/api/client/httpStatusError';
@@ -2053,7 +2053,7 @@ describe('registerMachineRpcHandlers', () => {
     expect(spawnSession).not.toHaveBeenCalled();
   });
 
-  it('keeps non-auth replay session creation failures generic for continue-with-replay RPC', async () => {
+  it('preserves non-auth replay session creation failure details for continue-with-replay RPC', async () => {
     const registered = new Map<string, (params: any) => Promise<any>>();
     const rpcHandlerManager = {
       registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
@@ -2125,7 +2125,7 @@ describe('registerMachineRpcHandlers', () => {
     expect(result).toMatchObject({
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
-      errorMessage: 'Failed to create a new session for replay',
+      errorMessage: 'Unexpected status from /v1/sessions: 500',
     });
     expect(spawnSession).not.toHaveBeenCalled();
   });
@@ -6322,7 +6322,7 @@ describe('registerMachineRpcHandlers', () => {
     expect(spawnSession).not.toHaveBeenCalled();
   });
 
-  it('keeps non-auth replay session creation failures generic for fork RPC', async () => {
+  it('preserves non-auth replay session creation failure details for fork RPC', async () => {
     const registered = new Map<string, (params: any) => Promise<any>>();
     const rpcHandlerManager = {
       registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
@@ -6409,7 +6409,7 @@ describe('registerMachineRpcHandlers', () => {
     expect(result).toMatchObject({
       ok: false,
       errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
-      errorMessage: 'Failed to create fork session',
+      errorMessage: 'Unexpected status from /v1/sessions: 500',
     });
     expect(spawnSession).not.toHaveBeenCalled();
   });
@@ -7428,6 +7428,9 @@ describe('registerMachineRpcHandlers', () => {
       memoryWorker: {
         stop: () => {},
         reloadSettings: async () => {},
+        clearIndex: async () => {},
+        getSourceMachineId: () => 'machine_1',
+        retainLocalSessionIds: async (ids: readonly string[]) => ids,
         ensureUpToDate: async () => {},
         getEmbeddingsDiagnostics: () => ({
           mode: 'disabled' as const,
@@ -7437,76 +7440,7 @@ describe('registerMachineRpcHandlers', () => {
           runtimeState: 'unavailable' as const,
           usingFallback: false,
         }),
-	        getSettings: () => ({
-	          v: 1,
-          enabled: false,
-          enabledAtMs: 0,
-          indexMode: 'hints',
-          defaultScope: { type: 'global' as const },
-          backfillPolicy: 'new_only' as const,
-          deleteOnDisable: false,
-          coveragePolicy: { type: 'full' as const },
-          contentPolicy: {
-            includeUserMessages: true,
-            includeAssistantMessages: true,
-            includeReasoning: false,
-            includeToolSummaries: false,
-            includeToolOutputs: false,
-          },
-          hints: {
-            summarizerBackendId: 'claude',
-            summarizerModelId: 'default',
-            summarizerPermissionMode: 'no_tools',
-            windowSizeMessages: 40,
-            targetShardMessages: 40,
-            minShardMessages: 1,
-            targetShardChars: 8_000,
-            maxShardChars: 12_000,
-            maxSummaryChars: 500,
-            paddingMessagesOnVerify: 8,
-            updateMode: 'onIdle',
-            idleDelayMs: 30_000,
-            maxRunsPerHour: 12,
-            failureBackoffBaseMs: 60_000,
-            failureBackoffMaxMs: 900_000,
-            maxShardsPerSession: 250,
-            maxKeywords: 12,
-            maxEntities: 12,
-            maxDecisions: 12,
-          },
-	          deep: {
-            recentDays: 30,
-            maxChunkChars: 12_000,
-            maxChunkMessages: 50,
-            targetChunkMessages: 50,
-            minChunkMessages: 5,
-	            includeAssistantAcpMessage: true,
-	            includeToolOutput: false,
-	            candidateLimit: 200,
-	            previewChars: 800,
-	            failureBackoffBaseMs: 60_000,
-	            failureBackoffMaxMs: 3_600_000,
-	          },
-          embeddings: {
-            mode: 'disabled',
-            presetId: 'balanced',
-            custom: null,
-            blend: {
-              ftsWeight: 1,
-              embeddingWeight: 1,
-            },
-          },
-          budgets: {
-            maxDiskMbLight: 64,
-            maxDiskMbDeep: 512,
-          },
-	          worker: {
-	            tickIntervalMs: 10_000,
-	            inventoryRefreshIntervalMs: 60_000,
-	            maxSessionsPerTick: 2,
-	            sessionListPageLimit: 50,
-	          },
-	        }),
+        getSettings: () => normalizeMemorySettings({ v: 1, enabled: false }),
 	        getTier1DbPath: () => null,
 	        getDeepDbPath: () => null,
 	      },

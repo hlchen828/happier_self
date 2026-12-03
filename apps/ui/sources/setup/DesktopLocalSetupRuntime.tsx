@@ -1,12 +1,10 @@
 import * as React from 'react';
 
-import { useCliUpdateTask } from '@/components/settings/machines/localControl/useCliUpdateTask';
 import type { SystemTaskRunState } from '@/components/systemTasks/types';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { toRelayHostDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 
-import { readKeptCliUpdateCommand } from './deriveDesktopLocalSetupSnapshot';
 import { resolveAppAccountLabel } from './thisComputerLabels';
 import type { SetupLocalFacts } from './setupStageModel';
 import { useDesktopLocalSetupGate } from './useDesktopLocalSetupGate';
@@ -23,8 +21,6 @@ export type DesktopLocalSetupPanelModel = Readonly<{
     facts: SetupLocalFacts;
     retry: () => void;
     continueWithoutThisComputer: () => void;
-    updateCli: () => void;
-    updatingCli: boolean;
 }>;
 
 /**
@@ -99,12 +95,10 @@ export function usePresentDesktopLocalSetupPanel(presenting: boolean): void {
  *
  * It renders nothing and blocks nothing. Its presentation lives on the Home
  * (`DesktopLocalSetupPanel`); consent questions are the existing focused alerts, raised by the
- * operation that needs them. The R17 Update runs here too, so an update started from the panel
- * still retries setup when it finishes on another route.
+ * operation that needs them.
  */
 export function DesktopLocalSetupRuntime(): null {
     const gate = useDesktopLocalSetupGate({ enabled: true });
-    const cliUpdate = useCliUpdateTask({ onSucceeded: gate.retry });
 
     const relayDisplayName = toRelayHostDisplay(getActiveServerSnapshot().serverUrl);
     const appAccountId = getActiveServerAccountScope()?.accountId ?? null;
@@ -135,8 +129,6 @@ export function DesktopLocalSetupRuntime(): null {
     const relayMove = run != null && gate.setupRunMovesRelay === true;
     const inspectionTaskId = gate.inspection.status !== 'resolved' ? gate.inspectionTaskId ?? null : null;
     const cliChannel = gate.inspection.status === 'resolved' ? gate.inspection.facts.acquisition.channel : null;
-    const cliLatestVersion = gate.inspection.status === 'resolved' ? gate.inspection.facts.cliUpdate?.latestVersion ?? null : null;
-    const ownCliUpdateCommand = gate.inspection.status === 'resolved' ? readKeptCliUpdateCommand(gate.inspection.facts) : null;
 
     const model = React.useMemo<DesktopLocalSetupPanelModel>(() => ({
         visible,
@@ -150,25 +142,14 @@ export function DesktopLocalSetupRuntime(): null {
             verification,
             startFailure: inspectionError
                 ?? (startError ? { code: 'system_task_start_failed', message: startError } : null),
-            // RV-7 — a failed Update says why in the panel's one sentence, with Update still the action.
-            cliUpdateFailure: cliUpdate.errorMessage,
             cliChannel,
-            cliLatestVersion,
-            ownCliUpdateCommand,
         },
         retry: gate.retry,
         continueWithoutThisComputer: gate.continueWithoutThisComputer,
-        updateCli: cliUpdate.start,
-        updatingCli: cliUpdate.running,
     }), [
         accountLabel,
         cliChannel,
-        cliLatestVersion,
-        ownCliUpdateCommand,
         relayMove,
-        cliUpdate.errorMessage,
-        cliUpdate.running,
-        cliUpdate.start,
         gate.continueWithoutThisComputer,
         gate.retry,
         inspectionError,

@@ -13,7 +13,7 @@ export type DesiredSessionCreateEncryptionModeResult = Readonly<{
   desiredSessionEncryptionMode: 'e2ee' | 'plain';
   serverSupportsFeatureSnapshot: boolean;
   storagePolicy: 'required_e2ee' | 'optional' | 'plaintext_only';
-  managedMachineId?: string;
+  machineId?: string;
 }>;
 
 export async function resolveSessionCreateEncryptionMode(params: Readonly<{
@@ -42,23 +42,24 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
       ? featuresSnapshot.features.capabilities.encryption.storagePolicy
       : 'required_e2ee';
 
+  // The relay validates this explicit machine claim against current database ownership.
+  const machineId = typeof params.machineId === 'string' ? params.machineId.trim() || undefined : undefined;
   if (featuresSnapshot.status === 'ready' && readServerEnabledBit(featuresSnapshot.features, 'accounts.machineAccess') === true) {
-    const managedMachineId = typeof params.machineId === 'string' ? params.machineId.trim() : '';
-    if (!managedMachineId) {
+    if (!machineId) {
       throw Object.assign(new Error('Managed session creation requires the enrolled machine id.'), {
         code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
       });
     }
     if (storagePolicy === 'plaintext_only') throw new Error('Managed machines require an E2EE-capable relay.');
-    return { desiredSessionEncryptionMode: 'e2ee', serverSupportsFeatureSnapshot, storagePolicy, managedMachineId };
+    return { desiredSessionEncryptionMode: 'e2ee', serverSupportsFeatureSnapshot, storagePolicy, machineId };
   }
 
   if (storagePolicy === 'plaintext_only') {
     assertSessionEncryptionModeAllowedByEffectiveClientRequirement('plain');
-    return { desiredSessionEncryptionMode: 'plain', serverSupportsFeatureSnapshot, storagePolicy };
+    return { desiredSessionEncryptionMode: 'plain', serverSupportsFeatureSnapshot, storagePolicy, machineId };
   }
   if (storagePolicy !== 'optional') {
-    return { desiredSessionEncryptionMode: 'e2ee', serverSupportsFeatureSnapshot, storagePolicy };
+    return { desiredSessionEncryptionMode: 'e2ee', serverSupportsFeatureSnapshot, storagePolicy, machineId };
   }
 
   // storagePolicy === 'optional': the account value is authoritative. Guessing
@@ -85,6 +86,7 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
   assertSessionEncryptionModeAllowedByEffectiveClientRequirement(parsed.data.mode);
   return {
     desiredSessionEncryptionMode: parsed.data.mode,
+    machineId,
     serverSupportsFeatureSnapshot,
     storagePolicy,
   };

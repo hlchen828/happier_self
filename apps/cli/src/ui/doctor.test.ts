@@ -1,10 +1,25 @@
 import { describe, it, expect } from 'vitest';
+import { formatDoctorLocalRelayLines } from './doctorLocalRelays';
 import {
     formatDaemonOwnerLabel,
     hasDaemonOwnerMismatchForCurrentInvocation,
     maskValue,
     redactDaemonStateForDisplay,
     shouldShowGlobalProcessInventory, formatDaemonIdentityLines } from './doctor';
+
+describe('doctor local relay inventory', () => {
+    it('retains installed inventory without recommending official acquisition for a missing channel', () => {
+        const lines = formatDoctorLocalRelayLines([{
+            id: 'stable:user', ring: 'stable', scope: 'user', installed: true,
+            version: '0.2.13', relayUrl: 'http://127.0.0.1:3005',
+            healthy: true, serviceActive: true, serviceEnabled: true,
+        }], { currentCliReleaseChannel: 'dev' }).join('\n');
+        expect(lines).toContain('0.2.13');
+        expect(lines).toContain('http://127.0.0.1:3005');
+        expect(lines).not.toContain('relay host install');
+        expect(lines).not.toContain('self update');
+    });
+});
 
 describe('doctor redaction', () => {
     it('does not treat ${VAR:-default} templates as safe', () => {

@@ -265,15 +265,15 @@ export function gethstackRegistry() {
       name: 'self',
       kind: 'node',
       scriptRelPath: 'scripts/self.mjs',
-      rootUsage: 'hstack self status|update|check [--json]',
-      description: 'Runtime install + self-update',
+      rootUsage: 'hstack self status|use-cli [--json]',
+      description: 'Installed runtime status and local CLI selection',
     },
     {
       name: 'self-host',
       aliases: ['selfhost'],
       kind: 'node',
       scriptRelPath: 'scripts/self_host.mjs',
-      rootUsage: 'hstack self-host install|status|update|rollback|uninstall [--json]',
+      rootUsage: 'hstack self-host install|status|rollback|uninstall [--json]',
       description: 'Happier Self-Host guided install and lifecycle',
     },
     {

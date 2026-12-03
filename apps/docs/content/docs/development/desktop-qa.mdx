@@ -39,7 +39,7 @@ We use `@hypothesi/tauri-mcp-server` to drive an actual native Tauri window (scr
 
 - The app must be running via `tauri dev` (debug assertions); the MCP bridge plugin is registered in `apps/ui/src-tauri/src/lib.rs`.
 - The public dev config enables the MCP capability:
-  - `apps/ui/src-tauri/tauri.publicdev.conf.json` includes `app.security.capabilities = ["default","mcp-dev"]`.
+  - `apps/ui/src-tauri/tauri.publicdev.conf.json` adds `mcp-dev` alongside the existing `default` and `pet_overlay` capabilities; the production config retains only `default` and `pet_overlay`.
   - `apps/ui/src-tauri/capabilities/mcp-dev.json` grants `mcp-bridge:default`.
 
 ### Install the MCP server into Codex
@@ -75,7 +75,7 @@ CLI fallback (if you want to run commands without an MCP client):
 - `yarn --cwd apps/ui tauri:mcp:session:start`
 
 Implementation details (for debugging connectivity):
-- The MCP bridge plugin runs a WebSocket server on **port 9223** (or next available in 9223–9322), default bind `0.0.0.0`.
+- In current development source, Happier explicitly binds the debug MCP bridge to `127.0.0.1`, starting at **port 9223** (or the next available port in 9223–9322). The bridge can execute code in the app window; keep access local to the QA machine.
 - If needed, you can target a host explicitly:
   - `driver_session` → `{ "action": "start", "host": "127.0.0.1" }`
 

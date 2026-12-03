@@ -10,8 +10,9 @@ function writeFile(filePath, contents) {
   fs.writeFileSync(filePath, contents);
 }
 
-test('collect-updater-artifacts publishes Linux deb/rpm alongside the AppImage', () => {
+test('desktop installer collection retains Linux deb/rpm alongside the AppImage without updater signatures', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-tauri-linux-assets-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const searchDir = path.join(root, 'apps/ui/src-tauri/target/release/bundle');
   const appImage = path.join(searchDir, 'appimage/happier.AppImage');
   const signature = Buffer.from('untrusted comment: test\ntrusted comment: test\nsignature\n').toString('base64');
@@ -26,9 +27,10 @@ test('collect-updater-artifacts publishes Linux deb/rpm alongside the AppImage',
     '--platform-key', 'linux-x86_64',
     '--ui-version', '0.1.0',
     '--ui-dir', path.join(root, 'apps/ui'),
-  ], { stdio: 'pipe' });
+  ], { cwd: root, stdio: 'pipe' });
 
-  const outDir = path.resolve('dist/tauri/updates/linux-x86_64');
+  const outDir = path.join(root, 'dist/tauri/updates/linux-x86_64');
+  assert.equal(fs.readdirSync(outDir).some((name) => name.endsWith('.sig') || name === 'latest.json'), false);
   assert.ok(fs.existsSync(path.join(outDir, 'happier-ui-desktop-dev-linux-x86_64.AppImage')));
   assert.ok(fs.existsSync(path.join(outDir, 'happier-ui-desktop-dev-linux-x86_64.deb')));
   assert.ok(fs.existsSync(path.join(outDir, 'happier-ui-desktop-dev-linux-x86_64.rpm')));

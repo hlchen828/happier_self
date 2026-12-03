@@ -59,6 +59,7 @@ export const AccountProfileSchema = lazySchema(() => z.object({
   lastName: z.string().nullable().optional().default(null),
   username: z.string().nullable().optional().default(null),
   avatar: ImageRefSchema.nullable().optional().default(null),
+  memorySearchEnabled: z.boolean().optional(),
   linkedProviders: z.array(LinkedProviderSchema).default([]),
   connectedServices: z.array(z.string()).default([]),
   connectedServicesV2: z.array(ConnectedServiceV2ServiceSchema).default([]),

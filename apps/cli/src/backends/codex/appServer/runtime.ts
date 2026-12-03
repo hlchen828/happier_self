@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { canPublishSessionResumeIdentity } from '@/session/metadata/sessionIdentityPublication';
 import { join } from 'node:path';
 import type { PermissionResult } from '@/agent/permissions/permissionResult';
@@ -30,7 +32,8 @@ import {
     type SessionRuntimeIssueV1,
     readPendingLocalId,
 } from '@happier-dev/protocol';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isChangeTitleToolNameAlias, normalizePatchInputRecord } from '@happier-dev/protocol/tools/v2';
 import { TurnChangeSetCollector } from '@/agent/tools/diff/turnChangeSetCollector';
 import { emitCanonicalTurnDiffTool } from '@/agent/runtime/emitCanonicalTurnDiffTool';
@@ -152,6 +155,7 @@ import {
 import type { CodexChatGptTokensRefreshBridgeResponse } from '../connectedServices/refreshCodexChatGptTokensForBridge';
 import type { CodexConnectedServiceAppliedIdentity } from '../connectedServices/runtimeAppliedIdentity';
 import { applyCodexConnectedServiceAuthGeneration } from '../connectedServices/applyCodexConnectedServiceAuthGeneration';
+import { reconcileCodexResumeRolloutPath } from '../connectedServices/reconcileCodexResumeRolloutPath';
 import { applyCodexAppServerChatGptAuthTokens } from '../connectedServices/authApplication/liveAppServerApply';
 import { isCodexAuthStoreProjectionCurrent } from '../connectedServices/writeCodexAuthStoreFile';
 import { resolveConnectedServiceSelectionHomeDir } from '@/daemon/connectedServices/homes/resolveConnectedServiceHomeDir';
@@ -317,9 +321,19 @@ function isCodexAppServerReviewStartUnavailableError(error: unknown): boolean {
     return /review\/start/i.test(message) && /method\s+(unavailable|unsupported)/i.test(message);
 }
 
+const NativeMemoryToolCallSchema = z.object({
+    threadId: z.string().min(1),
+    turnId: z.string().min(1),
+    callId: z.string().min(1).refine(value => readNonBlankOpaqueIdentifier(value) !== null),
+    tool: z.string().min(1),
+    arguments: z.unknown(),
+}).passthrough();
+
 type PendingTurn = Readonly<{
     threadId: string;
     turnId: string | null;
+    /** Only a turn/start ACK may authorize request-local memory, never adopted activity. */
+    memoryToolState: { acknowledgedTurnId: string | null; cancelled: boolean; callIds: Set<string> };
     providerPrompt: CodexAppServerPendingProviderPrompt | null;
     connectedServiceRuntimeIdentityAtStart: CodexConnectedServiceRuntimeAppliedIdentity | null;
     promise: Promise<void>;
@@ -1046,6 +1060,7 @@ function createPendingTurn(
     return {
         threadId,
         turnId: null,
+        memoryToolState: { acknowledgedTurnId: null, cancelled: false, callIds: new Set<string>() },
         providerPrompt: options.providerPrompt ?? null,
         connectedServiceRuntimeIdentityAtStart: options.connectedServiceRuntimeIdentityAtStart ?? null,
         promise,
@@ -1097,6 +1112,11 @@ export function createCodexAppServerRuntime(params: Readonly<{
         persist: (message: RuntimeSessionMediaMessage) => Promise<RuntimeSessionMediaPersistResult> | RuntimeSessionMediaPersistResult;
     }>;
     createClient?: () => Promise<DisposableCodexAppServerClient>;
+    /** Execution-run memory only; does not advertise or activate closed Action placements. */
+    memoryTool?: Readonly<{
+        authorize: NonNullable<RpcHandlerContext['authorizeMemory']>;
+        execute: (tool: string, input: unknown, scope: Awaited<ReturnType<NonNullable<RpcHandlerContext['authorizeMemory']>>>) => Promise<unknown>;
+    }>;
 }>): Readonly<{
     getSessionId: () => string | null;
     getPublishedSessionId: () => string | null;
@@ -3779,10 +3799,13 @@ export function createCodexAppServerRuntime(params: Readonly<{
         });
     };
 
+    let clientLifecycle: AbortController | undefined;
     const ensureClient = async (options: Readonly<{
         reattachRetainedThread?: boolean;
     }> = {}): Promise<DisposableCodexAppServerClient> => {
         if (!clientPromise) {
+            const lifecycle = new AbortController();
+            clientLifecycle = lifecycle;
             const retainedThreadId = options.reattachRetainedThread === false ? null : threadId;
             historyBoundary.beginHydration();
             clientPromise = (params.createClient
@@ -4009,6 +4032,38 @@ export function createCodexAppServerRuntime(params: Readonly<{
                             }
                         });
                     });
+                    client.registerRequestHandler('item/tool/call', async requestParams => {
+                        const refused = () => ({ success: false, contentItems: [{ type: 'inputText',
+                            text: JSON.stringify({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Memory caller binding unavailable' }) }] });
+                        const parsed = NativeMemoryToolCallSchema.safeParse(requestParams);
+                        const active = pendingTurn;
+                        const memoryTool = params.memoryTool;
+                        if (!parsed.success || !active || !memoryTool) return refused();
+                        const call = parsed.data;
+                        const isCurrent = () => attachedClientGeneration === clientLifecycleGeneration
+                            && pendingTurn?.promise === active.promise && turnInFlight
+                            && nativeReadyThreadId === call.threadId && threadId === call.threadId
+                            && pendingTurn.threadId === call.threadId && pendingTurn.turnId === call.turnId
+                            && !pendingTurn.memoryToolState.cancelled && pendingTurn.memoryToolState.acknowledgedTurnId === call.turnId
+                            && !hasProviderTurnAlreadyTerminated(call, call.turnId);
+                        if (!isCurrent() || active.memoryToolState.callIds.has(call.callId)) return refused();
+                        active.memoryToolState.callIds.add(call.callId);
+                        try {
+                            const scope = await memoryTool.authorize();
+                            if (!isCurrent()) return refused();
+                            const result = await memoryTool.execute(call.tool, call.arguments, scope);
+                            if (!isCurrent()) return refused();
+                            const currentScope = await memoryTool.authorize();
+                            if (!isCurrent() || currentScope.machineId !== scope.machineId || currentScope.sessionId !== scope.sessionId) return refused();
+                            // This vertical consumes real refusal only. Positive delivery still requires audience closure.
+                            if (!result || typeof result !== 'object' || Array.isArray(result)
+                                || (result as { ok?: unknown }).ok !== false) return refused();
+                            return { success: false, contentItems: [{ type: 'inputText', text: JSON.stringify(result) }] };
+                        } catch (error) {
+                            if (readRpcErrorCode(error) === RPC_ERROR_CODES.FORBIDDEN) return refused();
+                            throw new Error('Memory tool consumer failed');
+                        }
+                    });
                     client.registerRequestHandler('account/chatgptAuthTokens/refresh', (requestParams) => {
                         return (async () => {
                             if (typeof params.onChatGptAuthTokensRefresh !== 'function') {
@@ -4025,6 +4080,10 @@ export function createCodexAppServerRuntime(params: Readonly<{
                         client.registerNotificationHandler(method, async (notificationParams) => {
                             if (attachedClientGeneration !== clientLifecycleGeneration) return;
                             const terminalTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true });
+                            if (pendingTurn && terminalTurnId === pendingTurn.memoryToolState.acknowledgedTurnId
+                                && readThreadId(notificationParams) === pendingTurn.threadId) {
+                                pendingTurn.memoryToolState.acknowledgedTurnId = null;
+                            }
                             await historyBoundary.onNotification(
                                 { method, params: notificationParams },
                                 () => withProviderTurnObservation(attachedClientGeneration, terminalNotificationMatchesPendingTurn(notificationParams, terminalTurnId), () => runBridgeWork({
@@ -4138,21 +4197,24 @@ export function createCodexAppServerRuntime(params: Readonly<{
                         }
                     }
                     if (retainedThreadId) {
-                        return resumeThread(client, retainedThreadId, {
-                            preserveRequestedThreadId: true,
-                        }).then(async (resumedThread) => {
-                            await applyStartOrLoadResponse(
-                                client,
-                                resumedThread.nextThreadId,
-                                resumedThread.response,
-                            );
-                            return client;
-                        });
+                        try {
+                            const resumedThread = await resumeThread(client, retainedThreadId, {
+                                signal: lifecycle.signal,
+                                preserveRequestedThreadId: true,
+                            });
+                            lifecycle.signal.throwIfAborted();
+                            await applyStartOrLoadResponse(client, resumedThread.nextThreadId, resumedThread.response);
+                        } catch (error) {
+                            await client.dispose().catch(cleanupError => {
+                                logger.debug('[codex-app-server] Retained reattach cleanup failed', cleanupError);
+                            });
+                            throw error;
+                        }
                     }
                     return client;
                 })
                 .catch((error) => {
-                    clientPromise = null;
+                    if (clientLifecycle === lifecycle) clientPromise = null;
                     throw error;
                 });
         }
@@ -4169,6 +4231,9 @@ export function createCodexAppServerRuntime(params: Readonly<{
         if (options?.emitUndeliverablePrompts !== false) {
             emitAllPendingProviderPromptsAsUndeliverable();
         }
+        const lifecycle = clientLifecycle;
+        lifecycle?.abort();
+        clientLifecycle = undefined;
         const activeClientPromise = clientPromise;
         clientPromise = null;
         if (!activeClientPromise) {
@@ -4182,8 +4247,11 @@ export function createCodexAppServerRuntime(params: Readonly<{
             return;
         }
         try {
-            const client = await activeClientPromise;
-            await client.dispose(options?.pendingTurnError
+            const client = await activeClientPromise.catch(error => {
+                if (lifecycle?.signal.aborted && error instanceof Error && error.name === 'AbortError') return null;
+                throw error;
+            });
+            await client?.dispose(options?.pendingTurnError
                 ? { pendingRequestError: options.pendingTurnError }
                 : undefined);
         } finally {
@@ -4203,12 +4271,14 @@ export function createCodexAppServerRuntime(params: Readonly<{
             strictNativeResumeIdentity?: boolean;
             allowOversizedResponseRecovery?: boolean;
             includeTurns?: boolean;
+            signal?: AbortSignal;
         }>,
     ): Promise<Readonly<{ nextThreadId: string; response: unknown }>> => {
         historyBoundary.beginHydration();
-        const resumeRequestOptions = { timeoutMs: null } as const;
+        const signalOptions = options.signal ? { signal: options.signal } : {};
+        const resumeRequestOptions = { timeoutMs: null, ...signalOptions } as const;
         const recoveryReadRequestOptions = options.allowOversizedResponseRecovery
-            ? { timeoutMs: readCodexAppServerResumeRecoveryTimeoutMs(runtimeEnv) }
+            ? { timeoutMs: readCodexAppServerResumeRecoveryTimeoutMs(runtimeEnv), ...signalOptions }
             : undefined;
         const readResumedThreadHistory = async (): Promise<unknown> => {
             const startedAt = Date.now();
@@ -4255,6 +4325,11 @@ export function createCodexAppServerRuntime(params: Readonly<{
             persistExtendedHistory: true,
             excludeTurns: options.includeTurns === true ? false : true,
         };
+        await reconcileCodexResumeRolloutPath({
+            env: runtimeEnv, vendorResumeId: requestedThreadId, cwd: params.directory,
+            sqliteHome: await client.readRuntimeSqliteHome?.(signalOptions) ?? null,
+        });
+        options.signal?.throwIfAborted();
         let response: unknown;
         try {
             response = await requestWithManagedPermissionFallback(client, 'thread/resume', 'thread', requestParams, resumeRequestOptions);
@@ -4853,6 +4928,7 @@ export function createCodexAppServerRuntime(params: Readonly<{
             void beginTurnChangeTracking();
         },
         cancel: async () => {
+            if (pendingTurn) pendingTurn.memoryToolState.cancelled = true;
             await waitForNativeTurnHandoff();
             const activeTurn = pendingTurn;
             if (!activeTurn) {
@@ -5150,6 +5226,7 @@ export function createCodexAppServerRuntime(params: Readonly<{
                     }
                     const startedTurnId = readTurnId(response);
                     if (startedTurnId) {
+                        activeTurn.memoryToolState.acknowledgedTurnId = startedTurnId;
                         pendingTurn = { ...activeTurn, turnId: startedTurnId };
                         latestPendingTurnId = startedTurnId;
                         notifyActiveTurnLifecycleChanged();

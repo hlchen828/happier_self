@@ -10,9 +10,6 @@ type LocalDaemonServiceTaskKind =
     | 'daemon.service.autostart.set.v1'
     // H3 — this computer stops answering on one relay: its desktop-managed service is uninstalled.
     | 'daemon.service.relay.disconnect.v1'
-    // K2/R17 — updates the desktop-managed CLI of the app's channel through the acquisition owner,
-    // then restarts a running service daemon. The executor refuses a CLI the app did not place.
-    | 'cli.update.v1'
     | 'cli.pathExposure.ensure.v1'
     | 'cli.pathExposure.remove.v1';
 

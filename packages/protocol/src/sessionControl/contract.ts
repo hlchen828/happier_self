@@ -322,6 +322,8 @@ export type SessionShare = z.infer<typeof SessionShareSchema>;
 export const V2SessionRecordSchema = lazySchema(() => z
   .object({
     id: z.string().min(1),
+    // Server-bound provenance. Missing/null legacy values never authorize a metadata fallback.
+    machineId: z.string().min(1).nullable().optional(),
     seq: z.number().int().nonnegative(),
     createdAt: z.number().int().nonnegative(),
     updatedAt: z.number().int().nonnegative(),
@@ -329,6 +331,7 @@ export const V2SessionRecordSchema = lazySchema(() => z
     active: z.boolean(),
     activeAt: z.number().int().nonnegative(),
     archivedAt: z.number().int().nonnegative().nullable().optional(),
+    cloudCopyLeftAt: z.number().int().nonnegative().nullable().optional(),
     encryptionMode: AccountEncryptionModeSchema.optional(),
     metadata: z.string(),
     metadataVersion: z.number().int().nonnegative(),

@@ -65,34 +65,6 @@ describe('configuration runtime-context bootstrap', () => {
       const { parseCliArgs } = await import('./cli/parseArgs');
       expect(parseCliArgs(process.argv.slice(2)).args).toEqual(['resume', 'session-sentinel']);
 
-      const { maybeReexecToRuntime } = await import('./cli/runtime/update/runtimeReexec');
-      const exec = vi.fn(() => Buffer.alloc(0));
-      // Only OS/filesystem/runtime detection boundaries are replaced; startup context stays real.
-      await expect(maybeReexecToRuntime({
-        cliRootDir: '/repo/apps/cli',
-        homeDir: configuration.happyHomeDir,
-        publicReleaseRing: 'publicdev',
-        packageName: '@happier-dev/cli',
-        argv: managedArgv.slice(1),
-        env: { ...process.env, HAPPIER_CLI_RUNTIME_DISABLE: '0', HAPPIER_CLI_RUNTIME_REEXEC: '0' },
-        exists: () => true,
-        readVersion: (path) => path.includes('runtime.dev') ? '9.9.9' : '1.0.0',
-        ensureRuntimeExecutable: async () => '/managed/runtime',
-        // This OS boundary only exercises the buffer-returning overload used by re-exec.
-        exec: exec as unknown as typeof import('node:child_process').execFileSync,
-        exit: () => { throw new Error('sentinel-reexec-exit'); },
-      })).rejects.toThrow('sentinel-reexec-exit');
-      expect(exec).toHaveBeenCalledWith(
-        '/managed/runtime',
-        [join(homeDir, 'runtime.dev', 'node_modules', '@happier-dev', 'cli', 'dist', 'index.mjs'), ...managedArgv.slice(1)],
-        expect.objectContaining({ env: expect.objectContaining({
-          HAPPIER_HOME_DIR: homeDir,
-          HAPPIER_ACTIVE_SERVER_ID: 'selected-profile',
-          HAPPIER_SERVER_URL: 'http://127.0.0.1:43101',
-          HAPPIER_PUBLIC_SERVER_URL: 'https://selected.example.test',
-        }) }),
-      );
-
       // A later explicit selection must not be overwritten by reapplying the startup payload.
       process.env.HAPPIER_ACTIVE_SERVER_ID = 'later-profile';
       reloadConfiguration();

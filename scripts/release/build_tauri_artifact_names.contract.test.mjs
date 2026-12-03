@@ -27,8 +27,8 @@ test('concurrent desktop channels keep candidate, finalized, publish, and setup 
     .replaceAll('${{ matrix.platform_key }}', platform);
   const candidate = step('build', 'Upload desktop candidate').with.name;
   const candidateDownload = step('finalize', 'Download desktop candidate').with.name;
-  const finalized = step('finalize', 'Upload finalized updater assets').with.name;
-  const preparedDownload = step('prepare_assets', 'Download updater assets artifacts').with.pattern;
+  const finalized = step('finalize', 'Upload finalized desktop installers').with.name;
+  const preparedDownload = step('prepare_assets', 'Download desktop installer artifacts').with.pattern;
   const published = step('prepare_assets', 'Upload publish assets artifact').with.name;
   const setup = step('desktop_setup', 'Download the finalized Linux desktop bundle').with.name;
   const summary = step('desktop_setup', 'Upload desktop-setup summary').with.name;

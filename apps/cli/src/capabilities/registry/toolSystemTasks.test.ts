@@ -11,7 +11,6 @@ describe('systemTasksCapability', () => {
       available: true,
       kinds: [
         'remote.ssh.bootstrapMachine.v1',
-        'relay.runtime.installOrUpdate.v1',
         'relay.runtime.start.v1',
         'relay.runtime.status.v1',
         'relay.runtime.stop.v1',
@@ -20,9 +19,15 @@ describe('systemTasksCapability', () => {
     });
   });
 
-  it('advertises cli.update.v1 only where this machine can update its CLI remotely', () => {
-    expect(listAdvertisedSystemTaskKinds({ canUpdateCliRemotely: true })).toContain('cli.update.v1');
-    expect(listAdvertisedSystemTaskKinds({ canUpdateCliRemotely: false })).not.toContain('cli.update.v1');
+  it('never advertises CLI updates even with legacy enabled facts', () => {
+    expect(listAdvertisedSystemTaskKinds()).not.toContain('cli.update.v1');
+    expect(listAdvertisedSystemTaskKinds()).not.toContain('relay.runtime.installOrUpdate.v1');
+  });
+
+  it.each(['cli.update.v1', 'relay.runtime.installOrUpdate.v1'])('rejects direct calls to removed kind %s', async (kind) => {
+    await expect(systemTasksCapability.invoke?.({
+      method: 'start', params: { spec: { protocolVersion: 1, kind, params: {} } },
+    })).rejects.toThrow(/unknown|unsupported/i);
   });
 
   it('delegates start, poll, and respond through the stateful runner', async () => {

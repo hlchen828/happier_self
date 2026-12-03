@@ -3,6 +3,8 @@ title: Setup
 description: Install hstack, choose a workspace, and initialize main/dev checkouts.
 ---
 
+Configure an already deployed custom runtime or an existing custom source checkout. This page describes the unreleased custom branch: it does not acquire missing Happier products, clone an upstream fallback, or offer an updater schedule. See [Custom update policy](/releases/updates).
+
 ## Prerequisites
 
 - Node.js
@@ -12,43 +14,39 @@ description: Install hstack, choose a workspace, and initialize main/dev checkou
 
 ## Install and initialize
 
-hstack can be run either:
+Run hstack from an externally deployed custom CLI or your existing custom checkout. Upstream `npx` installation belongs to the original distribution, not this custom workflow.
 
-- as an installed CLI (recommended once published), or
-- via `npx` (good for one-off setup), or
-- from a local checkout (maintainers / when the npm package isn’t published yet).
+`hstack init` writes directories, environment pointers and shell shims; it never installs a runtime. By default, if neither an installed runtime nor a usable selected local entry exists, initialization ends with an explicit failure after writing that plumbing. Use `--no-runtime` to initialize the plumbing before external deployment. `--force-runtime` cannot reinstall or download a Happier package.
 
 ### Guided setup (recommended)
 
-Development profile (recommended for contributors):
+To pin a stack to source you already prepared:
+
+```bash
+hstack setup-from-source --profile=local-repo --repo-dir=/absolute/path/to/custom-happier
+```
+
+This profile does not install dependencies or change Git state. For contributor setup, prepare the custom workspace checkout first, then run:
 
 ```bash
 hstack setup-from-source --profile=dev
 ```
 
-Self-host profile (stable / production-ish):
+Bootstrap builds from existing source and may install its development dependencies. It does not clone missing source, fetch a replacement branch, or switch the checkout to `main`. Explicit Git contribution and worktree operations remain separate developer actions.
+
+To register an externally supplied fixed server binary:
 
 ```bash
-happier relay host install --mode system
+happier relay host install --server-binary /absolute/path/to/custom-server --mode system
 ```
 
 Legacy wrapper (still supported):
 
 ```bash
-hstack self-host install # forwards to `happier relay host install` when supported
+hstack self-host install --server-binary /absolute/path/to/custom-server # forwards to `happier relay host install` when supported
 ```
 
-Enable auto-updates (opt-in) at install time:
-
-```bash
-hstack self-host install --auto-update --auto-update-at=03:15
-```
-
-You can also update the schedule after install:
-
-```bash
-hstack self-host config set --auto-update --auto-update-at=03:15
-```
+In this custom branch, implicit product installation and `hstack self-host update` refuse before release lookup. The old `--auto-update` settings cannot enable an updater; stored enabled configuration is interpreted as disabled. No updater services, timers or tasks are generated or reconciled. Already registered legacy OS jobs require a separate authorized deployment audit; this source change does not uninstall them.
 
 Legacy alias (still supported):
 
@@ -57,15 +55,15 @@ hstack setup --profile=selfhost # deprecated; use setup-from-source or self-host
 hstack setup-from-source --profile=selfhost
 ```
 
-### Use a different stable branch
+### Stable-branch preference
 
-By default, `setup-from-source` uses `main` for the stable `main/` workspace checkout. To target a different branch (for example `preview`):
+The `--stable-branch` option still records a preference for explicit Git contributor/review workflows:
 
 ```bash
 hstack setup-from-source --profile=selfhost --stable-branch=preview
 ```
 
-This persists `HAPPIER_STACK_STABLE_BRANCH` in your user config so future bootstrap/review flows keep using the same branch.
+It persists `HAPPIER_STACK_STABLE_BRANCH`, but custom bootstrap does not fetch or check out that branch. Prepare and select the intended custom source externally; this setting is not a product update channel.
 
 ### Choose a workspace directory
 

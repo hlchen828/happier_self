@@ -47,6 +47,7 @@ export function buildUpdatesSummary(
     let unchecked = coverage.uncheckedMachineCount > 0;
     let completed = false;
     for (const item of items) {
+        if (item.subject.kind === 'app' || item.subject.kind === 'happier-cli') continue;
         if (isUpdateItemActionable(item)) actionableCount += 1;
         if (item.state === 'required' && item.action.kind === 'run') required = true;
         if (item.state === 'running') runningCount += 1;
@@ -101,21 +102,15 @@ const SUBJECT_ORDER: Readonly<Record<UpdateItem['subject']['kind'], number>> = {
 export type UpdateAllPlan = Readonly<{
     /** Sequential per machine, machines run concurrently. */
     machines: ReadonlyArray<Readonly<{ machineId: string; itemIds: readonly string[] }>>;
-    /** The app downloads with the batch; its restart is always the person's choice. */
-    appItemId: string | null;
     total: number;
 }>;
 
 /** R13 (e) / spec §4.2 — only supported, authorized updates; per machine helpers → agents → CLI. */
 export function planUpdateAll(items: readonly UpdateItem[]): UpdateAllPlan {
     const byMachine = new Map<string, UpdateItem[]>();
-    let appItemId: string | null = null;
     for (const item of items) {
         if (!isUpdateItemActionable(item)) continue;
-        if (item.subject.kind === 'app' || item.machineId == null) {
-            appItemId = item.id;
-            continue;
-        }
+        if (item.machineId == null) continue;
         const list = byMachine.get(item.machineId) ?? [];
         list.push(item);
         byMachine.set(item.machineId, list);
@@ -126,8 +121,8 @@ export function planUpdateAll(items: readonly UpdateItem[]): UpdateAllPlan {
             .sort((a, b) => SUBJECT_ORDER[a.subject.kind] - SUBJECT_ORDER[b.subject.kind])
             .map((item) => item.id),
     }));
-    const total = machines.reduce((sum, machine) => sum + machine.itemIds.length, 0) + (appItemId ? 1 : 0);
-    return { machines, appItemId, total };
+    const total = machines.reduce((sum, machine) => sum + machine.itemIds.length, 0);
+    return { machines, total };
 }
 
 /** Field-by-field, so no field can be forgotten when the summary's identity is reused. */

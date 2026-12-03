@@ -97,19 +97,9 @@ hprev daemon install
 hdev daemon install
 ```
 
-Likewise, updater commands stay lane-specific:
+The daemon uses the CLI runtime already installed for that lane. In the unreleased custom development branch, built-in `self check` / `self update` and app-driven Happier replacement are removed; old caches and environment flags cannot enable them. See [Custom update policy](/releases/updates).
 
-```bash
-happier self update
-hprev self update
-hdev self update
-```
-
-There is no separate public daemon installer endpoint today; the daemon rides with the matching CLI lane on that machine.
-
-After a successful `self update`, a daemon that lane's background service is running is restarted so it runs the new
-version. A daemon you started yourself (`happier daemon start`) and another lane's service are left running; restart
-those yourself when you are ready.
+There is no separate public daemon installer endpoint today. Deploy any replacement custom CLI/daemon externally under separate authorization, preserving its home, profile and service scope. Starting or restarting the daemon reuses an installed runtime; it does not download a release.
 
 Restarting the daemon keeps your sessions running, and each session runner stays on the CLI version it started with.
 To move them onto the new version yourself, run `happier daemon restart-session-runners` (add `--dry-run` to preview).
@@ -126,8 +116,7 @@ In development builds, you can opt in to automatic runner restarts:
 hdev daemon restart-session-runners --on-update on
 ```
 
-With this on, every time the daemon starts (after `self update`, an update started from the app, or a service
-restart after a manual install) it restarts the daemon-started session runners that are still on an older CLI. The
+With this on, every time the daemon starts (including a service restart after an externally deployed custom payload) it restarts the daemon-started session runners that are still on an older installed CLI. This is installed-runtime convergence, not a product download or update check. The
 sessions retain their identity and history. Runners already on the current version are not touched, and runners that
 are mid-turn or running background work are skipped, as are runners whose background activity the daemon cannot read
 from the server; restart them later with `hdev daemon restart-session-runners`. The setting is off by default, is read
@@ -220,6 +209,25 @@ happier daemon uninstall
 ```
 
 On Windows, `happier daemon service paths` prints the Scheduled Task name and wrapper path.
+
+## Forward machine environment variables
+
+Starting with CLI 0.2.22, new sessions use `PLAYWRIGHT_BROWSERS_PATH` from the
+daemon's environment when it is set. To share a custom cache, configure the
+same path when installing the browsers and starting the daemon. Use an
+absolute path writable by the account running Playwright.
+
+For additional variables, set `HAPPIER_SESSION_FORWARD_ENV` to a
+comma-separated list of names and set their values in the daemon's environment.
+Explicit Profile and session values take precedence.
+
+```dotenv
+HAPPIER_SESSION_FORWARD_ENV=MY_TOOL_CACHE_DIR
+MY_TOOL_CACHE_DIR=/home/your-user/.cache/my-tool
+```
+
+Restart the daemon after changing its environment. New sessions and their tools
+can read the values you forward.
 
 ## Headless authentication (no TTY)
 

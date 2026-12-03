@@ -6,11 +6,14 @@ import {
   resolveSocketRpcSessionWriteAuthorizationMethod,
   type SocketRpcAuthorizationContext,
 } from '@happier-dev/protocol';
+import { resolveSocketRpcMemoryMethod } from '@happier-dev/protocol/rpc';
+import { SocketRpcMemoryAuthorizationSchema, type SocketRpcMemoryAuthorization } from '@happier-dev/protocol/socketRpc';
 
 type MachineRpcAuthorizationRequest = Readonly<{
   method: string;
   params: unknown;
   authorization?: SocketRpcAuthorizationContext;
+  memoryAuthorization?: SocketRpcMemoryAuthorization;
   transportResponseEnvelopeVersion?: 1;
 }>;
 
@@ -29,6 +32,15 @@ function readSessionIdFromParams(params: unknown): string | null {
 export function authorizeMachineRpcRequest(
   request: MachineRpcAuthorizationRequest,
 ): MachineRpcAuthorizationResult {
+  const memoryMethod = resolveSocketRpcMemoryMethod(request.method);
+  if (memoryMethod) {
+    const authorization = SocketRpcMemoryAuthorizationSchema.safeParse(request.memoryAuthorization);
+    if (!authorization.success || request.method !== `${authorization.data.machineId}:${memoryMethod}`) {
+      return { ok: false, error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
+    }
+    return { ok: true };
+  }
+
   const sessionWriteMethod = resolveSocketRpcSessionWriteAuthorizationMethod(request.method);
   if (!sessionWriteMethod) return { ok: true };
 

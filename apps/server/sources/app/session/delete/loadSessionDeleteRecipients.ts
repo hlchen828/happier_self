@@ -1,19 +1,25 @@
+import type { Prisma } from '@prisma/client';
+
 export type SessionDeleteTarget = Readonly<{
     id: string;
     accountId: string;
+    machineId: string | null;
     shares: ReadonlyArray<Readonly<{ sharedWithUserId: string }>>;
 }>;
 
 export async function loadSessionDeleteRecipients(
     tx: {
         session: {
-            findFirst: (args: unknown) => Promise<SessionDeleteTarget | null>;
+            findFirst: (args: {
+                where: Prisma.SessionWhereInput;
+                select: { id: true; accountId: true; machineId: true; shares: { select: { sharedWithUserId: true } } };
+            }) => Promise<SessionDeleteTarget | null>;
         };
     },
     params: {
         sessionId: string;
         ownerAccountId?: string | null;
-        sessionWhereGuard?: Record<string, unknown>;
+        sessionWhereGuard?: Prisma.SessionWhereInput;
     },
 ): Promise<SessionDeleteTarget | null> {
     const where = params.ownerAccountId
@@ -25,6 +31,7 @@ export async function loadSessionDeleteRecipients(
         select: {
             id: true,
             accountId: true,
+            machineId: true,
             shares: {
                 select: {
                     sharedWithUserId: true,

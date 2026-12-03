@@ -49,6 +49,36 @@ describe('managed account administration', () => {
         expect((await createManagedAccountClient(credentials, getActiveServerSnapshot()).getInvites())[0]?.machineIds).toEqual([]);
     });
 
+    it('reads and changes human account memory consent independently of machine settings', async () => {
+        let enabled = false;
+        network.fetch.mockImplementation(async (path: string, init: RequestInit, _options: unknown, consume: (response: Response) => Promise<unknown>) => {
+            expect(path).toBe(`${getActiveServerSnapshot().serverUrl}/v1/account/memory`);
+            expect(init.headers).toMatchObject({ Authorization: 'Bearer account-token' });
+            if (init.method === 'PUT') {
+                expect(JSON.parse(String(init.body))).toEqual({ enabled: true });
+                enabled = true;
+            }
+            return consume(reply({ enabled }));
+        });
+        const client = createManagedAccountClient(credentials, getActiveServerSnapshot());
+        expect(await client.getMemoryConsent()).toEqual({ supported: true, enabled: false });
+        expect(await client.setMemoryConsent(true)).toEqual({ supported: true, enabled: true });
+    });
+
+    it('fails closed against an older relay without an account memory endpoint', async () => {
+        network.fetch.mockImplementation(async (_path: string, _init: unknown, _options: unknown, consume: (response: Response) => Promise<unknown>) =>
+            consume(new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })));
+        const client = createManagedAccountClient(credentials, getActiveServerSnapshot());
+        expect(await client.getMemoryConsent()).toEqual({ supported: false, enabled: false });
+        expect(await client.setMemoryConsent(true)).toEqual({ supported: false, enabled: false });
+    });
+
+    it('rejects malformed consent instead of enabling memory by truthiness', async () => {
+        network.fetch.mockImplementation(async (_path: string, _init: unknown, _options: unknown, consume: (response: Response) => Promise<unknown>) =>
+            consume(reply({ enabled: 'true' })));
+        await expect(createManagedAccountClient(credentials, getActiveServerSnapshot()).getMemoryConsent()).rejects.toThrow();
+    });
+
     it('never sends a retained account token to a newly selected server', async () => {
         const origin = getActiveServerSnapshot();
         const client = createManagedAccountClient(credentials, getActiveServerSnapshot());

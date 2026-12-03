@@ -2,7 +2,10 @@ import { Socket } from "socket.io";
 import { db } from "@/storage/db";
 import { canApprovePermissions, checkSessionAccess, requireAccessLevel } from "@/app/share/accessControl";
 import { log } from "@/utils/logging/log";
-import { isDelegatedSessionApprovalRpcMethod, RPC_METHODS, type SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
+import { isDelegatedSessionApprovalRpcMethod, resolveSocketRpcMemoryMethod, RPC_METHODS, type SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
+import { readMemorySearchAccount } from '@/app/account/memorySearchConsent';
+import { isAccountDisabled } from '@/app/auth/accountDisable';
+import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { hasCurrentSessionScopedMachineAccess } from './sessionScopedBinding';
 import { configuredAdministratorPublicKey } from '@/app/account/managedAccounts/policy';
 import { managedMachineAccess } from '@/app/account/managedAccounts/access';
@@ -12,6 +15,8 @@ export type RpcCallTargetResolution =
         type: "target";
         targetUserId: string;
         targetSocket: Socket | undefined;
+        /** Captured only for memory calls; an off/on cycle never restores this admission. */
+        memorySearchRevision?: number;
       }
     | {
         type: "forbidden";
@@ -28,6 +33,22 @@ export async function resolveRpcCallTarget(params: {
     const separator = method.indexOf(':');
     const resourceId = separator > 0 ? method.slice(0, separator) : '';
     const stopMethod = separator > 0 ? method.slice(separator + 1) : '';
+    const memoryMethod = resolveSocketRpcMemoryMethod(method);
+    if (memoryMethod) {
+        if (!resourceId || !isServerFeatureEnabledForRequest('memory.search', process.env)) return { type: 'forbidden' };
+        const account = await readMemorySearchAccount(callerUserId);
+        if (!account?.enabled) return { type: 'forbidden' };
+        if ((memoryMethod === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET || memoryMethod === RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET
+            || memoryMethod === RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE || memoryMethod === RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX)
+            && !account.canManageMachines) return { type: 'forbidden' };
+        const access = await managedMachineAccess(callerUserId, resourceId);
+        if (!access || access.status !== 'ready') return { type: 'forbidden' };
+        // Unlike a managed grant lookup, the unmanaged ownership lookup does not
+        // recheck disablement. It may suspend after the account snapshot was read.
+        if (!configuredAdministratorPublicKey() && await isAccountDisabled({ accountId: callerUserId })) return { type: 'forbidden' };
+        const targetUserId = access.machine.accountId;
+        return { type: 'target', targetUserId, targetSocket: allRpcListeners.get(targetUserId)?.get(method), memorySearchRevision: account.revision };
+    }
     const stopSessionId = stopMethod === RPC_METHODS.KILL_SESSION ? resourceId
         : stopMethod === RPC_METHODS.STOP_SESSION ? params.authorization?.sessionId : null;
     if (stopSessionId) {

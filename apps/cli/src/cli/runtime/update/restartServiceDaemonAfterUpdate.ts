@@ -131,12 +131,11 @@ async function observeServiceBeforeUpdate(
 }
 
 /**
- * Which service daemons `happier self update` restarts, observed BEFORE the update: the
- * default-following service and every pinned service of this Happier home and ring whose own
- * service runs its daemon — through the one rule the desktop's `cli.update.v1` also uses
- * (`planServiceDaemonsRestartAfterCliUpdate`). On Windows the update stops every daemon of the
- * payload, and each of these comes back; a manual daemon and another ring's services are not the
- * update's to restart.
+ * Which service daemons an externally supplied local CLI payload deployment restarts, observed
+ * BEFORE promotion: the default-following service and every pinned service of this Happier home
+ * and ring whose own service runs its daemon, through `planServiceDaemonsRestartAfterCliUpdate`.
+ * On Windows promotion stops every daemon of the payload, and each of these comes back; a manual
+ * daemon and another ring's services are not the deployment's to restart.
  */
 export async function planServiceDaemonsRestartAfterUpdate(params: Readonly<{
   channel: PublicReleaseRingId;

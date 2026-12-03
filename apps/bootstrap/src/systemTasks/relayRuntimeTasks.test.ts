@@ -1,38 +1,10 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-const { preparePayloadMock, createRelayHostEngineMock } = vi.hoisted(() => ({
-    preparePayloadMock: vi.fn(),
-    createRelayHostEngineMock: vi.fn(),
-}));
-
-vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime')>();
-    return {
-        ...actual,
-        prepareFirstPartyComponentPayloadFromGitHubRelease: preparePayloadMock,
-    };
-});
-
-vi.mock('@happier-dev/cli-common/systemTasks', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@happier-dev/cli-common/systemTasks')>();
-    return {
-        ...actual,
-        createRelayHostEngine: (...args: unknown[]) => {
-            createRelayHostEngineMock(...args);
-            return actual.createRelayHostEngine(...(args as Parameters<typeof actual.createRelayHostEngine>));
-        },
-    };
-});
+import { describe, expect, it } from 'vitest';
 
 import { installOrUpdateRelayRuntimeDefault, readRelayRuntimeStatusDefault } from './relayRuntimeTasks.js';
-
-afterEach(() => {
-    vi.clearAllMocks();
-});
 
 function createFakeSsh(): Readonly<{
     binDir: string;
@@ -137,168 +109,21 @@ function withPatchedPath<T>(binDir: string, run: () => Promise<T>): Promise<T> {
 }
 
 describe('installOrUpdateRelayRuntimeDefault', () => {
-    it('installs the local relay runtime without requiring `hstack self-host install`', async () => {
-        const rootDir = mkdtempSync(join(tmpdir(), 'hsetup-local-relay-runtime-install-'));
-        const happyHomeDir = join(rootDir, '.happier-home');
-        const fakeOsHomeDir = join(rootDir, '.home');
-        const payloadRoot = join(rootDir, 'payload');
-        const previousHomeDir = process.env.HAPPIER_HOME_DIR;
-        const previousPath = process.env.PATH;
-        const previousCwd = process.cwd();
-        const previousHome = process.env.HOME;
-        const previousUserProfile = process.env.USERPROFILE;
-
-        try {
-            mkdirSync(payloadRoot, { recursive: true });
-            writeFileSync(
-                join(payloadRoot, 'happier-server'),
-                '#!/bin/sh\nexit 0\n',
-                'utf8',
-            );
-            chmodSync(join(payloadRoot, 'happier-server'), 0o755);
-
-            preparePayloadMock.mockImplementation(async ({ componentId }) => {
-                if (componentId === 'hstack') {
-                    throw new Error('unexpected hstack acquisition');
-                }
-                return {
-                    versionId: '1.2.3',
-                    payloadRoot,
-                    cleanup: async () => {},
-                };
-            });
-
-            process.env.HAPPIER_HOME_DIR = happyHomeDir;
-            process.env.HOME = fakeOsHomeDir;
-            process.env.USERPROFILE = fakeOsHomeDir;
-            process.env.PATH = '';
-            process.chdir(rootDir);
-
-            await expect(installOrUpdateRelayRuntimeDefault({
-                target: {
-                    kind: 'local',
-                },
-                channel: 'stable',
-                mode: 'user',
-            }, {
-                runLocalServiceCommands: false,
-                skipLocalHealthCheck: true,
-            })).resolves.toMatchObject({
-                relayUrl: 'http://127.0.0.1:3005',
-                mode: 'user',
-            });
-
-            expect(preparePayloadMock).toHaveBeenCalledWith(expect.objectContaining({
-                componentId: 'happier-server',
-            }));
-            expect(createRelayHostEngineMock).toHaveBeenCalled();
-
-            const installRoot = join(fakeOsHomeDir, '.happier', 'self-host');
-            expect(readFileSync(join(installRoot, 'self-host-state.json'), 'utf8')).toContain('"version"');
-            expect(readFileSync(join(installRoot, 'config', 'server.env'), 'utf8')).toContain('PORT=3005');
-        } finally {
-            if (previousHomeDir === undefined) {
-                delete process.env.HAPPIER_HOME_DIR;
-            } else {
-                process.env.HAPPIER_HOME_DIR = previousHomeDir;
-            }
-            if (previousHome === undefined) {
-                delete process.env.HOME;
-            } else {
-                process.env.HOME = previousHome;
-            }
-            if (previousUserProfile === undefined) {
-                delete process.env.USERPROFILE;
-            } else {
-                process.env.USERPROFILE = previousUserProfile;
-            }
-            if (previousPath === undefined) {
-                delete process.env.PATH;
-            } else {
-                process.env.PATH = previousPath;
-            }
-            process.chdir(previousCwd);
-            rmSync(rootDir, { recursive: true, force: true });
-        }
-    });
-
-    it('avoids piping the remote relay runtime installer over curl and bash', async () => {
+    it.each(['local', 'ssh'] as const)('refuses the legacy %s installer before SSH or acquisition callbacks', async (kind) => {
         const fakeSsh = createFakeSsh();
-
-        try {
-            await withPatchedPath(fakeSsh.binDir, async () => {
-                await installOrUpdateRelayRuntimeDefault({
-                    target: {
-                        kind: 'ssh',
-                        ssh: {
-                            target: 'dev@example.test',
-                            auth: 'agent',
-                        },
-                    },
-                    channel: 'stable',
-                    mode: 'user',
-                }, {}, {
-                    installRemoteFirstPartyComponent: async ({ componentId }) => ({
-                        binaryPath: componentId === 'happier-cli'
-                            ? '$HOME/.happier/cli/current/happier'
-                            : '$HOME/.happier/server/current/happier-server',
-                        versionId: '1.2.3',
-                        source: 'https://example.test/payload.tgz',
-                    }),
-                });
-            });
-
-            const remoteCommands = fakeSsh.readInvocations().map((args) => args.join(' ')).join('\n');
-            expect(remoteCommands).not.toContain('curl -fsSL https://happier.dev/install');
-        } finally {
-            fakeSsh.cleanup();
-        }
-    });
-
-    it('does not delegate remote relay runtime installs to `hstack self-host install`', async () => {
-        const fakeSsh = createFakeSsh();
-
+        const acquisitionCalls: unknown[] = [];
         try {
             await withPatchedPath(fakeSsh.binDir, async () => {
                 await expect(installOrUpdateRelayRuntimeDefault({
-                    target: {
-                        kind: 'ssh',
-                        ssh: {
-                            target: 'dev@example.test',
-                            auth: 'agent',
-                        },
-                    },
-                    channel: 'stable',
-                    mode: 'user',
-                }, {}, {
-                    installRemoteFirstPartyComponent: async ({ componentId }) => {
-                        switch (componentId) {
-                            case 'happier-cli':
-                                return {
-                                    binaryPath: '$HOME/.happier/cli/current/happier',
-                                    versionId: '1.2.3',
-                                    source: 'https://example.test/payload.tgz',
-                                };
-                            case 'happier-server':
-                                return {
-                                    binaryPath: '$HOME/.happier/server/current/happier-server',
-                                    versionId: '1.2.3',
-                                    source: 'https://example.test/payload.tgz',
-                                };
-                            default: {
-                                const exhaustive: never = componentId;
-                                throw new Error(`unexpected component id: ${String(exhaustive)}`);
-                            }
-                        }
-                    },
-                })).resolves.toMatchObject({
-                    relayUrl: 'http://127.0.0.1:3005',
-                    mode: 'user',
-                });
+                    target: kind === 'ssh' ? { kind, ssh: { target: 'dev@example.test', auth: 'agent' } } : { kind },
+                    channel: 'preview', mode: 'user', selfHostRelayBinaryOverride: '/external/custom/happier-server',
+                }, {}, { installRemoteFirstPartyComponent: async (params) => {
+                    acquisitionCalls.push(params);
+                    throw new Error('legacy acquisition callback must not run');
+                } })).rejects.toMatchObject({ code: 'happier_updates_disabled' });
             });
-
-            const remoteCommands = fakeSsh.readInvocations().map((args) => args.join(' ')).join('\n');
-            expect(remoteCommands).not.toContain('hstack');
+            expect(fakeSsh.readInvocations()).toEqual([]);
+            expect(acquisitionCalls).toEqual([]);
         } finally {
             fakeSsh.cleanup();
         }

@@ -87,10 +87,10 @@ test('self-host config commands share one hermetic runtime fixture', async (t) =
     assert.match(String(parsed?.paths?.installRoot ?? ''), /self-host-preview$/);
   });
 
-  await t.test('set updates auto-update schedule and env overrides', () => {
+  await t.test('set ignores historical auto-update activation while retaining env overrides', () => {
     assert.equal(parseJsonLinesBestEffort(setOutput)?.ok, true);
     const parsed = parseJsonLinesBestEffort(persistedOutput);
-    assert.equal(parsed?.autoUpdate?.enabled, true);
+    assert.equal(parsed?.autoUpdate?.enabled, false);
     assert.equal(parsed?.autoUpdate?.at, '03:15');
     assert.equal(parsed?.env?.PORT, '3999');
   });

@@ -1,5 +1,3 @@
-import type { CliUpdateFacts } from '@happier-dev/protocol';
-
 import { getInstallableDepUpdateAvailability } from '@/capabilities/installablesUpdateAvailable';
 import { t } from '@/text';
 import type { InstallableDepDataLike } from '@/capabilities/installablesRegistry';
@@ -28,9 +26,6 @@ export type UpdateRunObservation = Readonly<{
     /** The last run found the tool already current (nothing to install). */
     alreadyCurrent?: boolean;
 }>;
-
-/** The command that updates a Happier CLI whose daemon predates K5 facts (0.2 `self update` is POSIX-only). */
-const LEGACY_CLI_UPDATE_COMMAND = 'happier self update';
 
 function baseItem(params: Readonly<{
     machineId: string;
@@ -76,9 +71,7 @@ function resolveRow(item: UpdateItem, params: Readonly<{
     /** A row whose owner has its own "newer?" predicate passes that answer instead. */
     state?: UpdateItemState;
 }>): UpdateItem {
-    const version = params.state ?? versionState(item.currentVersion, item.latestVersion);
-    // An older cached answer can establish a known upgrade, but cannot prove nothing newer exists.
-    const state = item.cachedRelease && version === 'upToDate' ? 'unknown' : version;
+    const state = params.state ?? versionState(item.currentVersion, item.latestVersion);
     if (!params.online) {
         return { ...item, state: 'offline', action: { kind: 'none' } };
     }
@@ -105,110 +98,6 @@ function resolveRow(item: UpdateItem, params: Readonly<{
         return { ...item, state, action: { kind: 'run', verb: 'update' } };
     }
     return { ...item, state };
-}
-
-export function buildThisComputerCliUpdateItem(params: Readonly<{
-    machineId: string;
-    title: string;
-    /** This computer's inspection (`cli.update` + provenance); `null` while nothing has answered. */
-    facts: Readonly<{ currentVersion: string | null; latestVersion: string | null; managed: boolean | null; updateCommand: string | null; channel?: string | null }> | null;
-    task: UpdateRunObservation;
-}>): UpdateItem | null {
-    if (!params.facts) return null;
-    const item: UpdateItem = {
-        ...baseItem({
-            machineId: params.machineId,
-            subject: { kind: 'happier-cli' },
-            title: params.title,
-            currentVersion: params.facts.currentVersion,
-            latestVersion: params.facts.latestVersion,
-        }),
-        cachedRelease: { channel: params.facts.channel ?? null },
-    };
-    const managed = params.facts.managed === true;
-    return resolveRow(item, {
-        online: true,
-        task: params.task,
-        canRun: managed,
-        manual: managed ? null : { kind: 'manual', command: params.facts.updateCommand },
-    });
-}
-
-export function buildRemoteCliUpdateItem(params: Readonly<{
-    machineId: string;
-    title: string;
-    online: boolean;
-    platform: string | null;
-    /** `happyCliVersion` from machine metadata — every released daemon writes it. */
-    happyCliVersion: string | null;
-    /** K5 facts from machine metadata; `null` for daemons that predate them. */
-    facts: CliUpdateFacts | null;
-    /**
-     * The daemon lists `cli.update.v1` in its `tool.systemTasks` kinds (presence = capability);
-     * `null` while no detect is cached. Only a known `false` withholds the action.
-     */
-    remoteUpdateAdvertised: boolean | null;
-    task: UpdateRunObservation;
-}>): UpdateItem {
-    const facts = params.facts;
-    const currentVersion = facts?.currentVersion ?? params.happyCliVersion;
-    const item: UpdateItem = {
-        ...baseItem({
-            machineId: params.machineId,
-            subject: { kind: 'happier-cli' },
-            title: params.title,
-            currentVersion,
-            latestVersion: facts?.latestVersion ?? null,
-        }),
-        cachedRelease: { channel: facts?.channel ?? null },
-    };
-
-    if (!facts) {
-        // An older daemon: its version, and the command that updates it — never "up to date".
-        const command = params.platform === 'win32' ? null : LEGACY_CLI_UPDATE_COMMAND;
-        if (!params.online) return { ...item, state: 'offline' };
-        return { ...item, state: 'unknown', managedBy: 'happier', action: { kind: 'manual', command } };
-    }
-
-    const canRun = facts.installSource === 'managed' && facts.canUpdateRemotely && params.remoteUpdateAdvertised !== false;
-    const manual: UpdateItemAction = { kind: 'manual', command: facts.updateCommand };
-    const retryAction: UpdateItemAction = canRun ? { kind: 'run', verb: 'retry' } : manual;
-    const last = facts.lastUpdate;
-    if (params.online && !params.task.running && last) {
-        if (last.outcome === 'pendingReconnect' && last.targetVersion !== currentVersion) {
-            // Installed and restarting there: waiting to reconnect is not failure.
-            return { ...item, state: 'running', step: 'reconnecting' };
-        }
-        if (last.outcome === 'rolledBack' && currentVersion && last.targetVersion) {
-            return {
-                ...item,
-                state: 'failed',
-                failure: { kind: 'rolledBack', kept: currentVersion, target: last.targetVersion },
-                action: retryAction,
-            };
-        }
-        if (last.outcome === 'failed') {
-            return {
-                ...item,
-                state: 'failed',
-                // `targetVersion: null` — no release was resolved, so nothing was activated.
-                failure: {
-                    kind: 'message',
-                    message: last.targetVersion == null
-                        ? t('updates.row.couldNotStart', { message: last.message ?? t('updates.row.failedGeneric') })
-                        : last.message ?? t('updates.row.failedGeneric'),
-                },
-                action: retryAction,
-            };
-        }
-    }
-
-    const resolved = resolveRow(item, { online: params.online, task: params.task, canRun, manual: canRun ? null : manual });
-    const updateCompleted = params.online && !params.task.running
-        && (last?.outcome === 'pendingReconnect' || last?.outcome === 'succeeded')
-        && last.targetVersion === currentVersion;
-    // A managed CLI the app cannot reach remotely is still Happier's own: only the action differs.
-    return { ...resolved, updateCompleted, managedBy: facts.installSource === 'managed' ? 'happier' : resolved.managedBy };
 }
 
 type AgentCliUpdateData = Readonly<{

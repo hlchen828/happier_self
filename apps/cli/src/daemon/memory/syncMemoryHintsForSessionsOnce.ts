@@ -43,6 +43,7 @@ export type SyncMemoryHintsSettings = Readonly<{
 
 export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   sessionIds: readonly string[];
+  shouldContinue?: () => boolean;
   allowInitialBackfillWhenUninitializedSessionIds?: readonly string[];
   initialCursorSeqBySessionId?: ReadonlyMap<string, number>;
   tier1: SummaryShardIndexDbHandle;
@@ -56,10 +57,11 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
     shardPayload: SessionSummaryShardV1;
     synopsisPayload: SessionSynopsisV1 | null;
   }>) => Promise<void>;
-}>): Promise<void> {
-  if (!params.settings.enabled) return;
-  if (params.settings.indexMode !== 'hints') return;
+}>): Promise<readonly string[]> {
+  if (!params.settings.enabled) return [];
+  if (params.settings.indexMode !== 'hints') return [];
 
+  const pending = new Set<string>();
   const nowMs = params.now();
   const run = {
     sessionsConsidered: 0,
@@ -76,26 +78,32 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   );
 
   for (const rawSessionId of params.sessionIds) {
+    if (params.shouldContinue?.() === false) return params.sessionIds;
     const sessionId = String(rawSessionId ?? '').trim();
     if (!sessionId) continue;
     run.sessionsConsidered += 1;
 
-    if (params.settings.backfillPolicy === 'new_only' && !allowInitialBackfillWhenUninitialized.has(sessionId)) {
-      const initialCursorSeq = params.initialCursorSeqBySessionId?.get(sessionId);
-      if (typeof initialCursorSeq === 'number' && Number.isFinite(initialCursorSeq) && initialCursorSeq >= 0) {
-        const seeded = params.tier1.trySeedSessionCursorsIfMissing({
-          sessionId,
-          nowMs,
-          lastHintedSeq: Math.floor(initialCursorSeq),
-          lastDeepIndexedSeq: Math.floor(initialCursorSeq),
-        });
-        if (seeded) continue;
-      }
+    if (params.tier1.getSessionCursors({ sessionId, nowMs }).nextHintEligibleAtMs > nowMs) {
+      pending.add(sessionId);
+      continue;
     }
-
-    const committedSummaryShards = params.fetchCommittedSummaryShards
-      ? await params.fetchCommittedSummaryShards(sessionId)
-      : [];
+    const recordReadFailure = () => {
+      pending.add(sessionId);
+      params.tier1.markHintRunFailure({ sessionId, nowMs,
+        backoffBaseMs: params.settings.hints.failureBackoffBaseMs,
+        backoffMaxMs: params.settings.hints.failureBackoffMaxMs });
+    };
+    let committedSummaryShards: SessionSummaryShardV1[];
+    try {
+      committedSummaryShards = params.fetchCommittedSummaryShards
+        ? await params.fetchCommittedSummaryShards(sessionId)
+        : [];
+    } catch {
+      if (params.shouldContinue?.() === false) return params.sessionIds;
+      recordReadFailure();
+      continue;
+    }
+    if (params.shouldContinue?.() === false) return params.sessionIds;
     const committedSummaryShardLocalIds = new Set<string>();
     for (const shard of committedSummaryShards) {
       committedSummaryShardLocalIds.add(buildMemorySummaryShardSystemRecordLocalId({
@@ -116,7 +124,30 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       params.tier1.markHintRunSuccess({ sessionId, seqTo: shard.seqTo, nowMs });
     }
 
-    const rows = await params.fetchRecentDecryptedRows(sessionId);
+    // Existing committed summaries remain readable under new_only; only new summarization
+    // starts at the observed transcript cursor, not before hydration of those records.
+    if (params.settings.backfillPolicy === 'new_only' && !allowInitialBackfillWhenUninitialized.has(sessionId)) {
+      const initialCursorSeq = params.initialCursorSeqBySessionId?.get(sessionId);
+      if (typeof initialCursorSeq === 'number' && Number.isFinite(initialCursorSeq) && initialCursorSeq >= 0) {
+        const seeded = params.tier1.trySeedSessionCursorsIfMissing({
+          sessionId,
+          nowMs,
+          lastHintedSeq: Math.floor(initialCursorSeq),
+          lastDeepIndexedSeq: Math.floor(initialCursorSeq),
+        });
+        if (seeded) continue;
+      }
+    }
+
+    let rows: DecryptedTranscriptRow[];
+    try {
+      rows = await params.fetchRecentDecryptedRows(sessionId);
+    } catch {
+      if (params.shouldContinue?.() === false) return params.sessionIds;
+      recordReadFailure();
+      continue;
+    }
+    if (params.shouldContinue?.() === false) return params.sessionIds;
     run.rawRowsFetched += rows.length;
     if (rows.length === 0) continue;
     run.sessionsProcessed += 1;
@@ -137,6 +168,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       } catch {
         continue;
       }
+      if (params.shouldContinue?.() === false) return params.sessionIds;
       committedSummaryShardLocalIds.add(localId);
       params.tier1.insertSummaryShard({
         sessionId,
@@ -180,14 +212,14 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
 
     const lastCreatedAtMs = eligibleRows[eligibleRows.length - 1]!.createdAtMs;
     const idleDelayMs = Math.max(0, Math.trunc(params.settings.hints.idleDelayMs));
-    if (params.settings.hints.updateMode === 'onIdle' && nowMs - lastCreatedAtMs < idleDelayMs) continue;
+    if (params.settings.hints.updateMode === 'onIdle' && nowMs - lastCreatedAtMs < idleDelayMs) { pending.add(sessionId); continue; }
 
     const permitAcquired = params.tier1.tryAcquireHintRunPermit({
       sessionId,
       nowMs,
       maxRunsPerHour: params.settings.hints.maxRunsPerHour,
     });
-    if (!permitAcquired) continue;
+    if (!permitAcquired) { pending.add(sessionId); continue; }
 
     const targetShardMessages = Math.max(1, Math.trunc(
       params.settings.hints.targetShardMessages ?? params.settings.hints.windowSizeMessages,
@@ -232,7 +264,9 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
         generated = null;
       }
 
+      if (params.shouldContinue?.() === false) return params.sessionIds;
       if (!generated || !generated.ok) {
+        pending.add(sessionId);
         const code = generated ? generated.errorCode : 'invalid_model_output';
         if (code === 'invalid_model_output' || code === 'schema_validation_failed') {
           params.tier1.markHintRunFailure({
@@ -260,6 +294,8 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
           synopsisPayload: generated.synopsis?.payload ?? null,
         });
       } catch {
+        if (params.shouldContinue?.() === false) return params.sessionIds;
+        pending.add(sessionId);
         params.tier1.markHintRunFailure({
           sessionId,
           nowMs,
@@ -269,6 +305,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
         continue;
       }
 
+      if (params.shouldContinue?.() === false) return params.sessionIds;
       params.tier1.insertSummaryShard({
         sessionId,
         seqFrom: searchableShardPayload.seqFrom,
@@ -324,4 +361,5 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
     semanticRowsFound: run.semanticRowsFound,
     lightShardsCreated: run.lightShardsCreated,
   });
+  return [...pending];
 }

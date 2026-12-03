@@ -5,6 +5,9 @@ import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createTempFixture } from './testkit/core/temp_fixture.mjs';
+import { ensureMinimalMonorepoLayout } from './testkit/core/minimal_monorepo_layout.mjs';
+import { writeLoggedJsonBin, buildStackHarnessEnv } from './testkit/core/fake_bin_harness.mjs';
 
 function runNode(args, { cwd, env }) {
   return new Promise((resolve, reject) => {
@@ -29,6 +32,91 @@ function runExecutable(command, args, { cwd, env }) {
     proc.on('exit', (code, signal) => resolve({ code: code ?? (signal ? 1 : 0), signal, stdout, stderr }));
   });
 }
+
+test('initialization never acquires a first-party runtime, even when forced, and preserves installed custom bytes', { skip: process.platform === 'win32' }, async (t) => {
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  for (const [installed, force] of [[false, false], [false, true], [true, true]]) {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-init-disabled-' });
+    const home = fixture.path('home');
+    const canonical = fixture.path('canonical');
+    const runtime = fixture.path('runtime');
+    const npmLog = fixture.path('npm.log');
+    const npm = writeLoggedJsonBin({ root: fixture.root, name: 'npm', logEnvVar: 'NPM_BOUNDARY_LOG', body: 'process.exit(23);' });
+    const installedEntry = join(runtime, 'node_modules', '@happier-dev', 'stack', 'bin', 'hstack.mjs');
+    if (installed) {
+      await mkdir(dirname(installedEntry), { recursive: true });
+      await writeFile(installedEntry, "process.stdout.write('fixed-custom-runtime');\n");
+      await writeFile(join(dirname(dirname(installedEntry)), 'package.json'), JSON.stringify({ version: '0.0.1' }));
+    }
+    const result = await runNode([join(rootDir, 'scripts/init.mjs'), `--home-dir=${home}`, `--canonical-home-dir=${canonical}`, `--runtime-dir=${runtime}`, '--no-bootstrap', ...(force ? ['--force-runtime'] : [])], {
+      cwd: rootDir,
+      env: buildStackHarnessEnv({ binDirs: [npm.binDir], extraEnv: { HOME: fixture.root, HAPPIER_STACK_HOME_DIR: home, HAPPIER_STACK_CANONICAL_HOME_DIR: canonical, HAPPIER_STACK_INIT_NO_RUNTIME: '', NPM_BOUNDARY_LOG: npmLog } }),
+    });
+    assert.equal(await readFile(npmLog, 'utf8').catch(() => ''), '', 'default or forced init must not spawn npm or a local npm fallback');
+    assert.equal(result.code, installed ? 0 : 1, result.stderr);
+    assert.match(`${result.stdout}\n${result.stderr}`, installed ? /already installed/ : /manually deploy.*authorized custom/i);
+    assert.match(await readFile(join(home, 'bin/hstack'), 'utf8'), /missing runtime/);
+    if (installed) {
+      assert.equal(await readFile(installedEntry, 'utf8'), "process.stdout.write('fixed-custom-runtime');\n");
+      const started = await runExecutable(join(home, 'bin/hstack'), ['status'], { cwd: rootDir, env: { ...process.env, HOME: fixture.root } });
+      assert.equal(started.code, 0, started.stderr);
+      assert.equal(started.stdout, 'fixed-custom-runtime');
+    }
+  }
+});
+
+test('a missing explicitly selected local root fails instead of executing another installed runtime', { skip: process.platform === 'win32' }, async (t) => {
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const fixture = await createTempFixture(t, { prefix: 'hstack-selected-root-' });
+  const home = fixture.path('home');
+  const canonical = fixture.path('canonical');
+  const runtime = fixture.path('runtime');
+  const missingRoot = fixture.path('missing-selected-root');
+  const env = { ...process.env, HOME: fixture.root, HAPPIER_STACK_HOME_DIR: home, HAPPIER_STACK_CANONICAL_HOME_DIR: canonical };
+  const init = await runNode([join(rootDir, 'scripts/init.mjs'), `--home-dir=${home}`, `--canonical-home-dir=${canonical}`, `--runtime-dir=${runtime}`, `--cli-root-dir=${missingRoot}`, '--no-runtime', '--no-bootstrap'], { cwd: rootDir, env });
+  assert.equal(init.code, 0, init.stderr);
+  const entry = join(runtime, 'node_modules', '@happier-dev', 'stack', 'bin/hstack.mjs');
+  await mkdir(dirname(entry), { recursive: true });
+  await writeFile(entry, "process.stdout.write('legacy-fallback-executed');\n");
+  const result = await runExecutable(join(home, 'bin/hstack'), ['status'], { cwd: rootDir, env });
+  assert.notEqual(result.code, 0, 'a broken explicit selector cannot silently execute a different older runtime');
+  assert.doesNotMatch(result.stdout, /legacy-fallback-executed/);
+  assert.match(result.stderr, /selected.*runtime.*missing|selected.*root.*missing/i);
+});
+
+test('bootstrap consumes existing custom source without clone, fetch, checkout, or implicit official recovery', { skip: process.platform === 'win32' }, async (t) => {
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  for (const mode of ['missing-explicit-clone', 'missing-init-bootstrap', 'existing']) {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-local-bootstrap-' });
+    const home = fixture.path('home');
+    const canonical = fixture.path('canonical');
+    const workspace = fixture.path('workspace');
+    const monorepo = join(workspace, 'main');
+    const gitLog = fixture.path('git.log');
+    const git = writeLoggedJsonBin({ root: fixture.root, name: 'git', logEnvVar: 'GIT_BOUNDARY_LOG', body: "if (process.argv[2] === 'rev-parse') process.stdout.write('custom-fixed-branch'); else if (process.argv[2] === 'clone') process.exit(23);" });
+    const pmBins = ['npm', 'yarn', 'corepack'].map((name) => writeLoggedJsonBin({ root: fixture.root, name, logEnvVar: 'PM_BOUNDARY_LOG', body: "if (process.argv.includes('--version')) process.stdout.write('1.22.22');" }));
+    if (mode === 'existing') {
+      await ensureMinimalMonorepoLayout(monorepo, { writeGitDirMarker: true });
+      await mkdir(join(monorepo, 'apps/server/node_modules'), { recursive: true });
+      await writeFile(join(monorepo, 'apps/server/package.json'), JSON.stringify({ packageManager: 'npm@11.0.0' }));
+    }
+    const env = buildStackHarnessEnv({ binDirs: [git.binDir, ...pmBins.map(({ binDir }) => binDir)], extraEnv: {
+      HOME: fixture.root, HAPPIER_STACK_HOME_DIR: home, HAPPIER_STACK_CANONICAL_HOME_DIR: canonical,
+      HAPPIER_STACK_WORKSPACE_DIR: workspace, HAPPIER_STACK_REPO_DIR: monorepo, HAPPIER_STACK_CLONE_MISSING: '1', HAPPIER_STACK_STABLE_BRANCH: 'main',
+      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', GIT_BOUNDARY_LOG: gitLog,
+    } });
+    const args = mode === 'missing-init-bootstrap'
+      ? [join(rootDir, 'scripts/init.mjs'), `--home-dir=${home}`, `--canonical-home-dir=${canonical}`, `--workspace-dir=${workspace}`, '--no-runtime']
+      : [join(rootDir, 'scripts/install.mjs'), '--clone', '--upstream', '--no-ui-deps', '--no-cli-deps', '--no-cli-build', '--no-ui-build', '--json'];
+    const result = await runNode(args, { cwd: rootDir, env });
+    assert.equal(await readFile(gitLog, 'utf8').catch(() => ''), '', 'bootstrap must neither acquire missing source nor replace an existing fixed checkout');
+    assert.equal(result.code, mode === 'existing' ? 0 : 1, result.stderr);
+    if (mode === 'existing') {
+      assert.match(result.stdout, /"cloned"\s*:\s*false/);
+      assert.equal(await readFile(join(monorepo, '.git'), 'utf8'), 'gitdir: dummy\n');
+    } else assert.match(result.stderr, /manually.*authorized custom|externally.*custom/i);
+  }
+});
 
 test('hstack init shim preserves HAPPIER_STACK_INVOKED_CWD before changing directories', async () => {
   const scriptsDir = dirname(fileURLToPath(import.meta.url));

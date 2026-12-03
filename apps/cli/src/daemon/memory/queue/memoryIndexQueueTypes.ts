@@ -100,5 +100,5 @@ export type MemoryIndexQueueTelemetry = Readonly<{
 export type MemoryIndexQueueDbHandle = Readonly<{
   recordMemorySessionIndexState: (args: MemorySessionIndexStateUpdate) => void;
   recordMemoryWorkerRun: (args: MemoryWorkerRunUpdate) => void;
-  getMemoryIndexQueueTelemetry: () => MemoryIndexQueueTelemetry;
+  getMemoryIndexQueueTelemetry: (sourceMachineId?: string) => MemoryIndexQueueTelemetry;
 }>;

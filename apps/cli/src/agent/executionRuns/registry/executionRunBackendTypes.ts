@@ -1,6 +1,7 @@
 import type { AgentBackend, McpServerConfig } from '@/agent/core/AgentBackend';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 
 export type ExecutionRunBackendStartContext = Readonly<{
   intentInput?: unknown;
@@ -24,6 +25,8 @@ export type ExecutionRunBackendFactoryOptions = Readonly<{
    */
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   permissionMode: string;
+  /** Original active human RPC, fenced to this backend occurrence; never serialized or resumed. */
+  authorizeMemory?: RpcHandlerContext['authorizeMemory'];
   accountSettings?: Readonly<Record<string, unknown>> | null;
   /** Lazily resolves the run's canonical, memoized Happier MCP server set. */
   resolveMcpServers?: () => Promise<Record<string, McpServerConfig>>;

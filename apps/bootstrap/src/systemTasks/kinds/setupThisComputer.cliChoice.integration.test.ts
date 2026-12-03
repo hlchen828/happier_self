@@ -3,9 +3,9 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { readHappierCliChoiceSync, resolveForeignHappierCli, writeHappierCliChoice } from '@happier-dev/cli-common/firstPartyRuntime';
+import { installVersionedPayload, readHappierCliChoiceSync, resolveForeignHappierCli, writeHappierCliChoice } from '@happier-dev/cli-common/firstPartyRuntime';
 import { executeSystemTask } from '@happier-dev/cli-common/systemTasks';
-import { parseSetupCliChoicePromptData, SETUP_CLI_CHOICE_PROMPT_KIND, type SystemTaskJsonValue } from '@happier-dev/protocol';
+import { SETUP_CLI_CHOICE_PROMPT_KIND, type SystemTaskJsonValue } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ensureSetupCapableLocalHappierCli } from '../happierCli.js';
@@ -25,14 +25,11 @@ import {
   removeManagedCliPathExposureDefault,
 } from './setupThisComputer.js';
 
-/**
- * R12's regression, composed: a user with an npm `happier` answers the one question, and the real
- * resolution, choice record, managed install, PATH exposure and service commands run against real
- * executables at the process boundary. Only the release download is replaced (by a local payload),
- * and the two CLIs are small scripts that answer the JSON commands setup issues and log who ran.
+/** Real installed custom payloads, persisted choices, PATH exposure and executable setup commands.
+ * R9 permits explicit selection among installed usable CLIs, never automatic acquisition/upgrade.
  */
 const NPM_VERSION = '0.2.13';
-const MANAGED_VERSION = '0.2.14';
+const MANAGED_VERSION = '0.2.14+custom.fixed';
 const RELAY = 'https://relay.example.test';
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -65,7 +62,7 @@ else out({ ok: true });
 `;
 }
 
-async function createComputer(options: Readonly<{ brokenNpmCli?: boolean; userOwnedPin?: boolean }> = {}) {
+async function createComputer(options: Readonly<{ brokenNpmCli?: boolean; userOwnedPin?: boolean; installedManagedCli?: boolean }> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'hsetup-r12-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const home = join(root, 'home');
@@ -94,7 +91,7 @@ async function createComputer(options: Readonly<{ brokenNpmCli?: boolean; userOw
   await chmod(join(packageRoot, 'bin', 'happier.cjs'), 0o755);
   await symlink(join(packageRoot, 'bin', 'happier.cjs'), npmCli);
 
-  // The managed release payload; its CLI's dry-run proposes switching the service off the npm CLI.
+  // A locally supplied fixed custom payload; its CLI proposes switching the existing service.
   const payloadRoot = join(root, 'payload');
   await mkdir(join(payloadRoot, 'package-dist'), { recursive: true });
   await writeFile(join(payloadRoot, 'package-dist', 'index.mjs'), 'export {};\n');
@@ -125,11 +122,13 @@ async function createComputer(options: Readonly<{ brokenNpmCli?: boolean; userOw
   vi.stubEnv('PATH', npmBin);
   vi.stubEnv('HAPPIER_STACK_REPO_DIR', join(root, 'elsewhere'));
 
-  const preparePayload = vi.fn(async () => ({ versionId: MANAGED_VERSION, payloadRoot, cleanup: async () => undefined }));
+  if (options.installedManagedCli) {
+    await installVersionedPayload({ componentId: 'happier-cli', releaseRing: 'stable', versionId: MANAGED_VERSION, payloadRoot, processEnv: process.env });
+  }
   const kind = createSetupThisComputerKind({
     recordCliChoice: recordHappierCliChoiceDefault,
     removePathExposure: removeManagedCliPathExposureDefault,
-    ensureCli: (params) => ensureSetupCapableLocalHappierCli(params, { preparePayload }),
+    ensureCli: ensureSetupCapableLocalHappierCli,
     configureRelay,
     registerRelayProfile,
     requestAuthPairing,
@@ -169,12 +168,12 @@ async function createComputer(options: Readonly<{ brokenNpmCli?: boolean; userOw
     emitEvent: () => undefined,
   });
 
-  return { home, npmBin, npmCli, managedShim, preparePayload, run, readLog, readStatus, userPinPath };
+  return { home, npmBin, npmCli, managedShim, logPath, run, readLog, readStatus, userPinPath };
 }
 
 describe.skipIf(process.platform === 'win32')('one CLI per computer, composed (R12)', () => {
   it('Settings changes the home CLI in both directions while the active user-owned pin and relay identity stay untouched', async () => {
-    const computer = await createComputer({ userOwnedPin: true });
+    const computer = await createComputer({ userOwnedPin: true, installedManagedCli: true });
     if (!computer.userPinPath) throw new Error('Expected the user-owned pin fixture.');
     const originalPin = await readFile(computer.userPinPath, 'utf8');
     const happierHome = join(computer.home, '.happier');
@@ -213,18 +212,18 @@ describe.skipIf(process.platform === 'win32')('one CLI per computer, composed (R
       const computer = await createComputer({ userOwnedPin: true });
       await expect(computer.run('managed', 'stable', taskParams)).rejects.toMatchObject({ code: 'invalid_params' });
       expect(existsSync(join(computer.home, '.happier', 'cli-choice.json'))).toBe(false);
-      expect(computer.preparePayload).not.toHaveBeenCalled();
+      expect(existsSync(computer.logPath)).toBe(false);
     },
   );
 
-  it('"Keep my own": no managed CLI is installed, no PATH line is written, and readiness is read from the npm CLI', async () => {
+  it('preserves a kept-own installed CLI without an acquisition prompt or managed PATH line', async () => {
     const computer = await createComputer();
+    await writeHappierCliChoice({ choice: { mode: 'own', command: computer.npmCli }, processEnv: process.env });
 
     const { result, prompts } = await computer.run('own');
 
-    expect(prompts).toEqual([SETUP_CLI_CHOICE_PROMPT_KIND]);
+    expect(prompts).toEqual([]);
     expect(result).toMatchObject({ cliProvenance: 'override', cliVersion: NPM_VERSION });
-    expect(computer.preparePayload).not.toHaveBeenCalled();
     expect(existsSync(join(computer.home, '.happier', 'cli'))).toBe(false);
     expect(existsSync(join(computer.home, '.bashrc'))).toBe(false);
     expect(existsSync(join(computer.home, '.profile'))).toBe(false);
@@ -235,17 +234,17 @@ describe.skipIf(process.platform === 'win32')('one CLI per computer, composed (R
       data: {
         acquisition: { command: computer.npmCli, provenance: 'override', version: NPM_VERSION },
         runtimeConvergence: { cliVersionMatches: true },
-        cli: { choice: { mode: 'own', otherCli: { command: computer.npmCli, updateCommand: 'npm install -g @happier-dev/cli@latest' } } },
+        cli: { choice: { mode: 'own', otherCli: { command: computer.npmCli, updateCommand: null } } },
       },
     });
     // Every command setup and the status read ran — service install included — went to that CLI.
     expect(new Set((await computer.readLog()).map((entry) => entry.cli))).toEqual(new Set([NPM_VERSION]));
   });
 
-  it('"Let Happier manage it": the managed CLI comes first on PATH and the service is switched to it with no second question', async () => {
-    const computer = await createComputer();
+  it('explicitly selects an already installed fixed custom CLI and switches the service without acquisition', async () => {
+    const computer = await createComputer({ installedManagedCli: true });
 
-    const { result, prompts } = await computer.run('managed');
+    const { result, prompts } = await computer.run('managed', 'stable', { reconsiderCli: true });
 
     expect(prompts).toEqual([SETUP_CLI_CHOICE_PROMPT_KIND]);
     expect(result).toMatchObject({ cliProvenance: 'managed', cliVersion: MANAGED_VERSION });
@@ -272,54 +271,48 @@ describe.skipIf(process.platform === 'win32')('one CLI per computer, composed (R
     });
   });
 
-  it('a CLI nobody chose that fails the app-open read is the question, not a Retry: "own" ends by name with its update command, "manage" goes on', async () => {
+  it('keeps an unreadable own CLI authoritative and never offers to acquire its replacement', async () => {
     const computer = await createComputer({ brokenNpmCli: true });
-
+    await writeHappierCliChoice({ choice: { mode: 'own', command: computer.npmCli }, processEnv: process.env });
     await expect(computer.readStatus()).resolves.toMatchObject({ ok: false, error: { code: 'cli_choice_required' } });
-
-    await expect(computer.run('own')).rejects.toMatchObject({
+    await expect(computer.run('managed', 'stable', { reconsiderCli: true })).rejects.toMatchObject({
       code: 'cli_own_below_setup_floor',
-      message: expect.stringContaining('npm install -g @happier-dev/cli@latest'),
+      message: expect.stringContaining('externally'),
     });
-    expect(computer.preparePayload).not.toHaveBeenCalled();
-
-    // Kept but unusable: asked again, naming just the path, and this time managed.
-    const managed = await computer.run('managed');
-    expect(parseSetupCliChoicePromptData(managed.promptData[0])).toMatchObject({ command: computer.npmCli, version: null, belowSetupFloor: true });
-    expect(managed.result).toMatchObject({ cliProvenance: 'managed', cliVersion: MANAGED_VERSION });
+    expect(readHappierCliChoiceSync({ processEnv: process.env })).toEqual({ mode: 'own', command: computer.npmCli });
+    expect(existsSync(join(computer.home, '.happier', 'cli'))).toBe(false);
+    expect(existsSync(join(computer.home, '.bashrc'))).toBe(false);
   });
 
-  it('"Let Happier manage it" from an app of another channel adopts the default channel\'s managed CLI: the service switch is the only change (R10 D2 × R12)', async () => {
-    const computer = await createComputer();
+  it('explicit fixed custom selection from another app channel adopts the already installed default CLI', async () => {
+    const computer = await createComputer({ installedManagedCli: true });
 
-    const { result, prompts } = await computer.run('managed', 'preview');
+    const { result, prompts } = await computer.run('managed', 'preview', { reconsiderCli: true });
 
     // The user's `happier` (and its service) follow the default channel, stable here: its managed CLI
     // replaces it, so the dry-run is the pure runtime switch the answer consents to — no other
     // ring's service to remove, and the default channel is not repointed.
     expect(prompts).toEqual([SETUP_CLI_CHOICE_PROMPT_KIND]);
-    expect(computer.preparePayload).toHaveBeenCalledWith(expect.objectContaining({ channel: 'stable' }));
+    expect(await readFile(join(computer.home, '.happier', 'cli', 'current.version'), 'utf8')).toBe(`${MANAGED_VERSION}\n`);
     expect(result).toMatchObject({ cliProvenance: 'managed', cliVersion: MANAGED_VERSION });
     expect(existsSync(join(computer.home, '.happier', 'cli', 'current.version'))).toBe(true);
     expect(existsSync(join(computer.home, '.happier', 'cli-preview'))).toBe(false);
   });
 
-  it('a kept CLI that disappeared is asked about before anything stands in for it: "own" names reinstalling, "manage" goes on (R13)', async () => {
-    const computer = await createComputer();
-    // Managed once, then "Keep my own" — the managed copy is still on disk.
-    await computer.run('managed');
+  it('a disappeared kept-own CLI never silently selects the leftover fixed managed copy', async () => {
+    const computer = await createComputer({ installedManagedCli: true });
     await writeHappierCliChoice({ choice: { mode: 'own', command: computer.npmCli }, processEnv: process.env });
     await rm(computer.npmCli, { force: true });
-    const logBefore = (await computer.readLog()).length;
+    const marker = join(computer.home, '.happier', 'cli', 'current.version');
+    const before = await readFile(marker, 'utf8');
 
-    // Neither the leftover managed copy nor a download answers for it.
     await expect(computer.readStatus()).resolves.toMatchObject({ ok: false, error: { code: 'cli_choice_required' } });
-    await expect(computer.run('own')).rejects.toMatchObject({ code: 'cli_own_missing', message: expect.stringContaining(computer.npmCli) });
-    expect((await computer.readLog()).length).toBe(logBefore);
-    expect(computer.preparePayload).toHaveBeenCalledTimes(1);
-
-    const managed = await computer.run('managed');
-    expect(parseSetupCliChoicePromptData(managed.promptData[0])).toMatchObject({ command: computer.npmCli, version: null, missing: true });
-    expect(managed.result).toMatchObject({ cliProvenance: 'managed', cliVersion: MANAGED_VERSION });
+    await expect(computer.run('managed', 'stable', { reconsiderCli: true })).rejects.toMatchObject({
+      code: 'cli_choice_required', message: expect.stringContaining(computer.npmCli),
+    });
+    expect(existsSync(computer.logPath)).toBe(false);
+    expect(await readFile(marker, 'utf8')).toBe(before);
+    expect(readHappierCliChoiceSync({ processEnv: process.env })).toEqual({ mode: 'own', command: computer.npmCli });
+    expect(existsSync(join(computer.home, '.bashrc'))).toBe(false);
   });
 });

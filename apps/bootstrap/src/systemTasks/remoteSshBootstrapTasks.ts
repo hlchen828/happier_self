@@ -8,7 +8,10 @@ import {
   RemoteBootstrapMachineParams,
   RemoteHostTrustResolution,
   SystemTaskSshConnectionConfig,
+  SystemTaskExecutionError,
 } from '@happier-dev/cli-common/systemTasks';
+
+import { HappierUpdatesDisabledError } from '@happier-dev/cli-common/firstPartyRuntime';
 
 import { runLocalHappierJsonCommand } from './happierCli.js';
 import { scopeProcessEnvToTargetRelay } from './localDaemonCli.js';
@@ -108,16 +111,8 @@ export async function installRemoteCliDefault(params: Readonly<{
 }>, deps: Readonly<{
   installRemoteFirstPartyComponent?: typeof installRemoteFirstPartyComponent;
 }> = {}): Promise<void> {
-  await (deps.installRemoteFirstPartyComponent ?? installRemoteFirstPartyComponent)({
-    componentId: 'happier-cli',
-    channel: params.parsed.channel,
-    ssh: {
-      ...params.parsed.ssh,
-      auth: params.auth.mode === 'keyFile' ? 'keyfile' : 'agent',
-      ...(params.auth.mode === 'keyFile' ? { identityFile: params.auth.privateKeyPath } : {}),
-    },
-    knownHostsMode: params.knownHostsMode,
-  });
+  const error = new HappierUpdatesDisabledError();
+  throw new SystemTaskExecutionError(error.code, error.message);
 }
 
 export async function approveLocalRemoteAuthRequestDefault(params: Readonly<{

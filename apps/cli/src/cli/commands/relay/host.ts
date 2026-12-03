@@ -15,13 +15,12 @@ import { getActiveServerProfile, upsertServerProfileByUrl, type ServerProfile } 
 import { runServerSelectionBackgroundServiceFollowUp } from '../backgroundServiceFollowUp';
 
 import {
-  prepareFirstPartyComponentPayloadFromGitHubRelease,
+  HappierUpdatesDisabledError,
   resolveManagedCliReleaseChannelSync,
   resolveRelayRuntimeDefaults,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { createRelayHostEngine } from '@happier-dev/cli-common/relayHost';
 import {
-  installRemoteFirstPartyComponent,
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
   type RelayRuntimeStatusSnapshot,
@@ -154,9 +153,6 @@ function relayProfileConnectionIdentity(profile: ServerProfile | null): string {
   ].join('|');
 }
 
-const TEST_FIRST_PARTY_PAYLOAD_ROOT_ENV = 'HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT';
-const TEST_FIRST_PARTY_PAYLOAD_VERSION_ID_ENV = 'HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID';
-
 function takeFlag(args: string[], name: string): { present: boolean; rest: string[] } {
   const rest: string[] = [];
   let present = false;
@@ -261,19 +257,6 @@ function normalizeChannel(raw: unknown): 'stable' | 'preview' | 'dev' {
     execPath: process.execPath,
   }).ringId;
   return getReleaseRingPublicLabel(inferred);
-}
-
-function resolveTestFirstPartyPayloadOverride(): Readonly<{ payloadRoot: string; versionId: string }> | null {
-  const payloadRoot = String(process.env[TEST_FIRST_PARTY_PAYLOAD_ROOT_ENV] ?? '').trim();
-  if (!payloadRoot) return null;
-  const versionId = String(process.env[TEST_FIRST_PARTY_PAYLOAD_VERSION_ID_ENV] ?? '').trim() || 'test';
-  if (!existsSync(payloadRoot)) {
-    throw new Error(`Invalid ${TEST_FIRST_PARTY_PAYLOAD_ROOT_ENV}: path does not exist`);
-  }
-  if (!lstatSync(payloadRoot).isDirectory()) {
-    throw new Error(`Invalid ${TEST_FIRST_PARTY_PAYLOAD_ROOT_ENV}: expected a directory`);
-  }
-  return { payloadRoot, versionId };
 }
 
 function resolveFirstExistingPath(candidates: readonly string[]): string {
@@ -621,6 +604,10 @@ export async function runRelayHostSubcommand(args: string[]): Promise<void> {
     throw createInvalidArgumentsError('Use --server-binary instead of --self-host-server-binary for relay host install over SSH.');
   }
 
+  if (op === 'install' && (ssh || (!serverBinaryFlag.value && !selfHostServerBinaryFlag.value))) {
+    throw new HappierUpdatesDisabledError();
+  }
+
   const taskParams = resolveRelayRuntimeTaskParams({ channel, mode, ssh });
   const env = envFlag.values.length > 0 ? parseEnvOverrides(envFlag.values) : null;
   const selfHostRelayBinaryOverride = String(serverBinaryFlag.value ?? selfHostServerBinaryFlag.value ?? '').trim() || null;
@@ -739,93 +726,12 @@ export async function runRelayHostSubcommand(args: string[]): Promise<void> {
       ...(selfHostRelayBinaryOverride ? { selfHostRelayBinaryOverride } : {}),
     };
     const steps = createStepPrinter({ enabled: !json });
-    const result = ssh
-      ? (async () => {
-          const runner = buildSshRunner(ssh);
-          const resolveRemoteReleaseTarget = createMemoizedResolveRemoteReleaseTarget(runner);
-          const override = resolveTestFirstPartyPayloadOverride();
-          const engine = createRelayHostEngine({
-            resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
-            runRemoteText: async ({ remoteCommand }) => await runner.runRemoteText(remoteCommand),
-            copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
-              await runner.copyLocalDirectoryToRemote(localPath, remotePath);
-            },
-            installRemoteComponent: async ({ componentId, channel, ssh, knownHostsMode, installerBinaryPath, localBinaryPath, remoteHomeDir }) => {
-              const out = await installRemoteFirstPartyComponent({
-                componentId,
-                channel,
-                ssh,
-                knownHostsMode,
-                installerBinaryPath,
-                localBinaryPath,
-                remoteHomeDir,
-              }, {
-                resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
-                runRemoteText: async ({ remoteCommand }) => await runner.runRemoteText(remoteCommand),
-                copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
-                  await runner.copyLocalDirectoryToRemote(localPath, remotePath);
-                },
-                preparePayload: async (payloadParams) => {
-                  if (payloadParams.componentId === 'happier-server' && localServerPayloadOverride) {
-                    return {
-                      componentId: payloadParams.componentId,
-                      channel: payloadParams.channel,
-                      versionId: localServerPayloadOverride.versionId,
-                      payloadRoot: localServerPayloadOverride.payloadRoot,
-                      source: null,
-                      cleanup: async () => undefined,
-                    };
-                  }
-                  if (override) {
-                    return {
-                      componentId: payloadParams.componentId,
-                      channel: payloadParams.channel,
-                      versionId: override.versionId,
-                      payloadRoot: override.payloadRoot,
-                      source: null,
-                      cleanup: async () => undefined,
-                    };
-                  }
-                  return await prepareFirstPartyComponentPayloadFromGitHubRelease(payloadParams);
-                },
-              });
-              return { binaryPath: out.binaryPath, versionId: out.versionId };
-            },
-          });
-          // ssh and scp can prompt for a password or host key on this terminal, so this step
-          // is a static line rather than a spinner drawn over the prompt.
-          steps.info('- [..] Installing relay host over SSH');
-          try {
-            const installed = await engine.installOrUpdate(installParams);
-            steps.stop('✓', 'Relay host installed');
-            return installed;
-          } catch (error) {
-            steps.stop('x', 'Installing relay host over SSH');
-            throw error;
+    const activeProfileBeforeInstall = await getActiveServerProfile().catch(() => null);
+    const result = (async () => {
+          if (!localServerPayloadOverride) {
+            throw new HappierUpdatesDisabledError();
           }
-        })()
-      : (async () => {
-          const override = resolveTestFirstPartyPayloadOverride();
-          const prepared = await (async () => {
-            if (localServerPayloadOverride) {
-              return {
-                payloadRoot: localServerPayloadOverride.payloadRoot,
-                versionId: localServerPayloadOverride.versionId,
-                cleanup: async () => undefined,
-              };
-            }
-            if (override) {
-              return {
-                payloadRoot: override.payloadRoot,
-                versionId: override.versionId,
-                cleanup: async () => undefined,
-              };
-            }
-            return await steps.run('Downloading relay', () => prepareFirstPartyComponentPayloadFromGitHubRelease({
-              componentId: 'happier-server',
-              channel: channel === 'dev' ? 'publicdev' : channel,
-            }));
-          })();
+          const prepared = { ...localServerPayloadOverride, cleanup: async () => undefined };
           try {
             const serverBinaryPath = selfHostRelayBinaryOverride || resolveLocalServerBinaryFromPayloadRoot(prepared.payloadRoot);
             if (!serverBinaryPath) {
@@ -854,7 +760,6 @@ export async function runRelayHostSubcommand(args: string[]): Promise<void> {
           }
         })();
 
-    const activeProfileBeforeInstall = await getActiveServerProfile().catch(() => null);
     const payload: RelayHostInstallJson = await result;
 
     if (!json) {
@@ -933,7 +838,7 @@ export async function runRelayHostSubcommand(args: string[]): Promise<void> {
       } else if (publish.kind === 'approvalNeeded') {
         console.log(chalk.yellow('  Your tailnet needs an admin to approve this before the address works:'));
         console.log(chalk.yellow(`    ${publish.approvalUrl}`));
-        console.log(chalk.gray('  Re-run `happier relay host install` once it is approved.'));
+        console.log(chalk.gray('  Re-run local deployment with your explicit `--server-binary` once it is approved.'));
       } else if (publish.kind === 'failed') {
         // The relay is installed by now; a Serve failure must not unwind it.
         console.log(chalk.yellow(`  Could not publish on your tailnet: ${publish.message}`));

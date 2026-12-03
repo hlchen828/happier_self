@@ -45,6 +45,7 @@
   "exclude": [
     "sources/trash/**/*",
     "src-tauri/target",
+    "src-tauri/target-*/**",
     "node_modules"
   ]
 }

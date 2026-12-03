@@ -346,7 +346,7 @@ describe('LocalDaemonControlSection', () => {
         expect(screen.findByTestId('settings.localDaemonControl.status')?.props.subtitle).toBe('settingsDesktop.trayIncomplete');
     });
 
-    it('names the exact command that updates the command line the person kept, copyable, never run (A11-08)', async () => {
+    it('does not offer manual or managed Happier updates from stale local CLI facts', async () => {
         ambient.data = {
             ...HEALTHY_AMBIENT_STATUS_DATA,
             acquisition: { command: '/usr/local/bin/happier', provenance: 'override', version: '0.2.10' },
@@ -364,8 +364,7 @@ describe('LocalDaemonControlSection', () => {
         await settleAmbientInspection();
 
         const row = screen.findByTestId('settings.localDaemonControl.updateKeptCli');
-        expect(row?.props.copy).toBe('npm install -g @happier-dev/cli@latest');
-        expect(row?.props.onPress).toBeUndefined();
+        expect(row).toBeNull();
         // The app still never offers to run an update of a CLI it did not install.
         expect(screen.findByTestId('settings.localDaemonControl.updateCli')).toBeNull();
     });
@@ -417,7 +416,7 @@ describe('LocalDaemonControlSection', () => {
         }));
     });
 
-    it('names the command line by version and offers the one Update when a newer one exists (R17)', async () => {
+    it('retains installed CLI information without offering updates from stale latest-version facts', async () => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const { SystemTaskSpecSchema } = await import('@happier-dev/protocol');
         ambient.data = {
@@ -446,9 +445,8 @@ describe('LocalDaemonControlSection', () => {
         await settleAmbientInspection();
 
         expect(screen.findByTestId('settings.localDaemonControl.cli')?.props.subtitle).toBe('machine.thisComputer.cliManaged');
-        expect(screen.findByTestId('settings.localDaemonControl.updateCli')).toBeTruthy();
-        await screen.pressByTestIdAsync('settings.localDaemonControl.updateCli');
-        expect(starts).toContainEqual({ kind: 'cli.update.v1' });
+        expect(screen.findByTestId('settings.localDaemonControl.updateCli')).toBeNull();
+        expect(starts.some((spec) => spec.kind === 'cli.update.v1')).toBe(false);
     });
 
     it('names the channel of the command line this computer runs beside its version (R11/RV-9)', async () => {

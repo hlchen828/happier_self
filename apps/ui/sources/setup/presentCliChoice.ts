@@ -26,9 +26,7 @@ export async function presentCliChoice(prompt: SetupCliChoicePromptPayload): Pro
         ? t('setupSurface.cliChoiceBodyKeepBlocked', { path: prompt.command, link: keepBlockedBy })
         : prompt.missing
             ? t('setupSurface.cliChoiceBodyMissing', { path: prompt.command })
-            : prompt.belowSetupFloor
-                ? t('setupSurface.cliChoiceBodyOutdated', { path: prompt.command })
-                : t('setupSurface.cliChoiceBody', { path: prompt.command });
+            : t('setupSurface.cliChoiceBody', { path: prompt.command });
     await Modal.alertAsync(
         title,
         body,

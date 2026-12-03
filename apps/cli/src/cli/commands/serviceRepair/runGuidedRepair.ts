@@ -6,7 +6,6 @@ import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { bold, code, glyph, muted, severity } from '@/ui/format/styles';
 import { buildHappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
-import { localRelayUpdateArgs } from './localRelayUpdateArgs';
 
 import {
   copyAuthExpiredForActiveProfile,
@@ -231,12 +230,6 @@ export async function runGuidedRepair(params: Readonly<{
     const ok = dispatchFindingAction(finding);
     if (ok) {
       console.log(`${FINDING_BODY_INDENT}${glyph.success()} done.`);
-      if (finding.kind === 'cli_self_update_available') {
-        // The updater handles service follow-up through the activated CLI.
-        // Remaining findings and any pending plan belong to the old inventory.
-        console.log(`${FINDING_BODY_INDENT}Re-run ${code(`${params.currentCli.invoker} doctor repair`)} to reassess any remaining findings.`);
-        return false;
-      }
     } else {
       const hint = retryHintFor(finding, params.currentCli.invoker);
       console.log(`${FINDING_BODY_INDENT}${glyph.error()} ${severity.error('failed')} — ${hint}`);
@@ -264,7 +257,7 @@ function guidanceLinesFor(finding: RepairFinding, invoker: string): readonly str
     case 'machine_not_registered_for_profile':
       return copyMachineNotRegisteredForProfile(finding, invoker);
     case 'dev_on_hosted_cloud_informational':
-      return copyDevOnHostedCloudInformational(invoker);
+      return copyDevOnHostedCloudInformational();
     case 'multi_stack_detected_informational':
       return copyMultiStackDetectedInformational(finding);
     case 'orphan_daemon_on_other_channel':
@@ -311,17 +304,6 @@ async function dispatchChannelSwitch(
       }
       const started = runCliCommand(['daemon', 'start']);
       if (!started) return false;
-      if (!finding.targetChannelHasLocalRelay && finding.fromStack.localRelay) {
-        // Offer to install the matching-channel local relay since the user
-        // was using local relays before.
-        console.log('');
-        console.log(muted(`Your ${fromChannel} stack used a local relay.`));
-        const yes = await promptConfirmYesNo(
-          bold(`Install a local ${finding.toChannel} relay now?`),
-          { default: 'yes' },
-        );
-        if (yes) runCliCommand(['relay', 'host', 'install', '--channel', currentCli.releaseChannel, '--yes']);
-      }
       return true;
     }
     case 'replace': {
@@ -352,8 +334,6 @@ function dispatchFindingAction(
   options: Readonly<{ restartSessionRunners?: boolean }> = {},
 ): boolean {
   switch (finding.kind) {
-    case 'cli_self_update_available':
-      return runCliCommand(cliSelfUpdateArgs(finding.releaseChannel));
     case 'running_daemon_cli_mismatch':
       return dispatchRunningDaemonCliMismatchAction(finding, {
         restartSessionRunners: options.restartSessionRunners === true,
@@ -371,10 +351,6 @@ function dispatchFindingAction(
         '--pid', String(older.pid),
       ]);
     }
-    case 'local_relay_lane_missing':
-      return runCliCommand(['relay', 'host', 'install', '--channel', finding.targetReleaseChannel, '--yes']);
-    case 'local_relay_version_stale':
-      return runCliCommand(localRelayUpdateArgs(finding.entry));
     case 'background_service_not_running':
       // `--takeover` is always safe here — it's a no-op when no conflict
       // exists, and it prevents `service start` from printing "A manually
@@ -454,12 +430,6 @@ function dispatchRunningDaemonCliMismatchAction(
   ]);
 }
 
-function cliSelfUpdateArgs(channel: 'stable' | 'preview' | 'dev'): string[] {
-  if (channel === 'preview') return ['self', 'update', '--preview'];
-  if (channel === 'dev') return ['self', 'update', '--dev'];
-  return ['self', 'update'];
-}
-
 /**
  * One-line actionable retry hint per finding kind. Shown after a dispatched
  * action exits non-zero so the user knows what to do next, tailored to the
@@ -481,12 +451,6 @@ function retryHintFor(finding: RepairFinding, invoker: string): string {
       return `see message above · retry: ${code(`${invoker} service start --takeover`)}`;
     case 'background_service_crash_looping':
       return `see message above · inspect logs under ${code('~/.happier/logs/')}`;
-    case 'local_relay_lane_missing':
-      return `see message above · retry: ${code(`${invoker} relay host install --channel ${finding.targetReleaseChannel}`)}`;
-    case 'local_relay_version_stale':
-      return `see message above · retry: ${code(`${invoker} ${localRelayUpdateArgs(finding.entry).join(' ')}`)}`;
-    case 'cli_self_update_available':
-      return `see message above · retry: ${code(`${invoker} self update`)}`;
     default:
       return 'see message above — you can retry manually';
   }

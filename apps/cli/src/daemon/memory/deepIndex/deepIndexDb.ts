@@ -1,4 +1,5 @@
 import { openSqliteDatabaseSync, type SqliteDatabaseSync } from '@/utils/sqlite/sqliteSync';
+import { createSessionSourceDb, ensureSessionSourceSchema, type SessionSourceDbHandle } from '../sessionSource';
 
 export type DeepIndexSearchScope =
   | Readonly<{ type: 'global' }>
@@ -57,12 +58,12 @@ export type DeepIndexDbHandle = Readonly<{
     seqTo: number;
     text: string;
   }>>;
-  search: (args: Readonly<{ query: string; scope: DeepIndexSearchScope; maxResults: number }>) => DeepIndexSearchHit[];
-  getDeepIndexStats: () => DeepIndexStats;
+  search: (args: Readonly<{ query: string; scope: DeepIndexSearchScope; maxResults: number; sourceMachineId?: string }>) => DeepIndexSearchHit[];
+  getDeepIndexStats: (sourceMachineId?: string) => DeepIndexStats;
   deleteOldestChunks: (args: Readonly<{ limit: number }>) => number;
   checkpointAndVacuum: () => void;
   close: () => void;
-}>;
+}> & SessionSourceDbHandle;
 
 function normalizeQuery(raw: string): string {
   return String(raw ?? '')
@@ -145,12 +146,13 @@ function ensureSchemaV1(db: SqliteDatabaseSync): void {
 function ensureSchema(db: SqliteDatabaseSync): void {
   const versionRow = db.prepare('PRAGMA user_version').get() as any;
   const userVersion = typeof versionRow?.user_version === 'number' ? versionRow.user_version : 0;
-  if (userVersion === 0) {
+  if (userVersion >= 0 && userVersion <= 2) {
     ensureSchemaV1(db);
-    db.exec('PRAGMA user_version=1');
+    ensureSessionSourceSchema(db);
+    // Old daemons reject this version rather than serving retained mixed content.
+    db.exec('PRAGMA user_version=2');
     return;
   }
-  if (userVersion === 1) return;
   throw new Error(`Unsupported deep index DB schema version: ${userVersion}`);
 }
 
@@ -192,9 +194,13 @@ export function openDeepIndexDb(args: Readonly<{ dbPath: string }>): DeepIndexDb
       COUNT(*) AS deepChunkCount,
       COUNT(DISTINCT sessionId) AS searchableSessionCount,
       MAX(createdAtToMs) AS latestIndexedMessageAtMs
-    FROM message_chunks;
+    FROM message_chunks
+    WHERE (? IS NULL OR sessionId IN (SELECT sessionId FROM memory_session_sources WHERE sourceMachineId = ?));
   `);
-  const deepEmbeddingCountStmt = db.prepare(`SELECT COUNT(*) AS deepEmbeddingCount FROM chunk_embeddings;`);
+  const deepEmbeddingCountStmt = db.prepare(`
+    SELECT COUNT(*) AS deepEmbeddingCount FROM chunk_embeddings
+    WHERE (? IS NULL OR sessionId IN (SELECT sessionId FROM memory_session_sources WHERE sourceMachineId = ?));
+  `);
 
   const upsertEmbeddingStmt = db.prepare(`
     INSERT INTO chunk_embeddings (
@@ -253,6 +259,7 @@ export function openDeepIndexDb(args: Readonly<{ dbPath: string }>): DeepIndexDb
   };
 
   return {
+    ...createSessionSourceDb(db, 'message_chunks'),
     init: () => {
       // Schema is ensured at open time.
     },
@@ -353,7 +360,7 @@ export function openDeepIndexDb(args: Readonly<{ dbPath: string }>): DeepIndexDb
         }))
         .filter((row) => row.sessionId && Number.isFinite(row.seqFrom) && Number.isFinite(row.seqTo) && row.text.trim().length > 0);
     },
-    search: ({ query, scope, maxResults }) => {
+    search: ({ query, scope, maxResults, sourceMachineId }) => {
       const normalized = normalizeQuery(query);
       if (!normalized) return [];
       const limit = Math.max(1, Math.min(100, Math.floor(maxResults)));
@@ -374,6 +381,7 @@ export function openDeepIndexDb(args: Readonly<{ dbPath: string }>): DeepIndexDb
           JOIN message_chunks c ON c.chunkId = t.chunkId
         WHERE t.term IN (${placeholders})
           ${scope.type === 'session' ? 'AND c.sessionId = ?' : ''}
+          ${sourceMachineId !== undefined ? 'AND c.sessionId IN (SELECT sessionId FROM memory_session_sources WHERE sourceMachineId = ?)' : ''}
         GROUP BY c.chunkId
         ORDER BY hitCount DESC, c.createdAtToMs DESC
         LIMIT ?;
@@ -381,6 +389,7 @@ export function openDeepIndexDb(args: Readonly<{ dbPath: string }>): DeepIndexDb
       const stmt = db.prepare(sql);
       const params: any[] = [...terms];
       if (scope.type === 'session') params.push(String(scope.sessionId ?? '').trim());
+      if (sourceMachineId !== undefined) params.push(sourceMachineId);
       params.push(limit);
       const rows = stmt.all(...params) as any[];
 
@@ -400,9 +409,10 @@ export function openDeepIndexDb(args: Readonly<{ dbPath: string }>): DeepIndexDb
         } satisfies DeepIndexSearchHit;
       });
     },
-    getDeepIndexStats: () => {
-      const stats = deepIndexStatsStmt.get() as any;
-      const embeddingStats = deepEmbeddingCountStmt.get() as any;
+    getDeepIndexStats: (sourceMachineId) => {
+      const source = sourceMachineId ?? null;
+      const stats = deepIndexStatsStmt.get(source, source) as any;
+      const embeddingStats = deepEmbeddingCountStmt.get(source, source) as any;
       const toInt = (value: unknown): number => {
         const n = typeof value === 'number' ? value : Number(value);
         return Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;

@@ -241,7 +241,7 @@ describe('SetupSurface ways out of a blocked state (U4/R17)', () => {
         expect(screen.findByTestId('setup-surface:continue-without')).toBeNull();
     });
 
-    it('offers Update, not Retry, when the command line is older than setup needs', async () => {
+    it('offers only retry and continue when setup needs a newer CLI, even with a stale update callback', async () => {
         const onUpdateCli = vi.fn();
         const outdated = runState({
             status: 'failed',
@@ -253,37 +253,13 @@ describe('SetupSurface ways out of a blocked state (U4/R17)', () => {
             },
         });
         const screen = await renderScreen(
-            <SetupSurface run={outdated} facts={facts()} onRetry={() => {}} onUpdateCli={onUpdateCli} />,
+            <SetupSurface run={outdated} facts={facts()} onRetry={() => {}} onContinueWithout={() => {}} {...{ onUpdateCli }} />,
         );
 
-        expect(screen.findByTestId('setup-surface:retry')).toBeNull();
-        screen.pressByTestId('setup-surface:update-cli');
-        expect(onUpdateCli).toHaveBeenCalledTimes(1);
-    });
-
-    it('says why the update did not finish in the one status sentence, keeping Update as the one action (R17)', async () => {
-        const outdated = runState({
-            status: 'failed',
-            result: {
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId: 'task_1',
-                ok: false,
-                error: { code: 'cli_below_setup_floor', message: 'happier 0.2.1 is below 0.2.9' },
-            },
-        });
-        const screen = await renderScreen(
-            <SetupSurface
-                run={outdated}
-                facts={facts({ cliUpdateFailure: 'machine.thisComputer.cliUpdateRestartNotConverged' })}
-
-                onRetry={() => {}}
-                onUpdateCli={() => {}}
-            />,
-        );
-
-        expect(textOf(screen.findByTestId('setup-surface:status'))).toBe('machine.thisComputer.cliUpdateRestartNotConverged');
-        expect(screen.findByTestId('setup-surface:update-cli')).not.toBeNull();
-        expect(screen.findByTestId('setup-surface:retry')).toBeNull();
+        expect(screen.findByTestId('setup-surface:update-cli')).toBeNull();
+        expect(screen.findByTestId('setup-surface:retry')).not.toBeNull();
+        expect(screen.findByTestId('setup-surface:continue-without')).not.toBeNull();
+        expect(onUpdateCli).not.toHaveBeenCalled();
     });
 
     it('keeps the byte counter on tabular numerals so it does not jitter as it updates (U14)', async () => {
@@ -411,7 +387,7 @@ describe('SetupSurface accessibility (INV3)', () => {
             />,
         );
 
-        expect(textOf(screen.findByTestId('setup-surface:status'))).toBe('setupSurface.blockedCliOutdatedStatus');
+        expect(textOf(screen.findByTestId('setup-surface:status'))).toBe('setupSurface.blockedStatusFallback');
         await screen.pressByTestIdAsync('setup-surface:details');
         expect(textOf(screen.findByTestId('setup-surface:diagnostic'))).toBe('newest on stable is 0.2.12');
     });

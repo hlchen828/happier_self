@@ -11,7 +11,7 @@ function buildMemorySettings(overrides: Readonly<Partial<MemorySettingsV1>>): Me
 }
 
 describe('resolveCliMemoryRecallGuidanceEnabled', () => {
-  it('does not require the active local memory index to be ready before advertising recall', async () => {
+  it('does not advertise MCP recall merely because local collection is enabled', async () => {
     const enabled = await resolveCliMemoryRecallGuidanceEnabled({
       surfaces: ['mcp'],
       deps: {
@@ -23,10 +23,10 @@ describe('resolveCliMemoryRecallGuidanceEnabled', () => {
       },
     });
 
-    expect(enabled).toBe(true);
+    expect(enabled).toBe(false);
   });
 
-  it('returns true when memory search is enabled for the requested surface and the active index exists', async () => {
+  it('does not advertise Voice recall without trusted human and audience binding', async () => {
     const enabled = await resolveCliMemoryRecallGuidanceEnabled({
       surfaces: ['voice_tool', 'voice_action_block'],
       deps: {
@@ -39,7 +39,7 @@ describe('resolveCliMemoryRecallGuidanceEnabled', () => {
       },
     });
 
-    expect(enabled).toBe(true);
+    expect(enabled).toBe(false);
   });
 
   it('returns false when required memory actions are split across different surfaces', async () => {

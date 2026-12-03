@@ -8,7 +8,7 @@ import type { SessionListViewItem } from '@/sync/domains/session/listing/session
 import type { SessionFolderWorkspaceRefV1 } from '@/sync/domains/session/folders';
 import { useTreeDropRegistry } from '@/components/ui/treeDragDrop';
 import type { TreeContentRow, TreeViewportMetrics } from '@/components/ui/treeDragDrop';
-import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
+import { installSessionShellCommonModuleMocks, sessionShellAccountProfile } from './sessionShellTestHelpers';
 import { buildSessionListDragSnapshot } from './drag/sessionListDragSnapshot';
 import { resolveSessionListDragPointer } from './drag/resolveSessionListDragPointer';
 import { treeRowId } from './drop-resolution/treeRowId';
@@ -62,18 +62,7 @@ const noopSettingSetter = vi.fn();
 // Stable identities for storage hooks read inside memo/effect dependency arrays.
 const STABLE_EMPTY_MACHINES: any[] = [];
 const STABLE_EMPTY_MACHINE_DISPLAY: Record<string, any> = {};
-const STABLE_PROFILE = {
-    id: 'profile-1',
-    timestamp: 0,
-    firstName: null,
-    lastName: null,
-    username: null,
-    avatar: null,
-    linkedProviders: [],
-    connectedServices: [],
-    connectedServicesV2: [],
-    connectedServiceCredentialRevisionsV1: [],
-};
+const STABLE_PROFILE = sessionShellAccountProfile;
 
 const groupKey = 'server:server_a:day:2026-02-17';
 
@@ -234,6 +223,7 @@ vi.mock('@/components/ui/lists/flashListCompat/SessionListVirtualizedList', () =
 }));
 
 installSessionShellCommonModuleMocks({
+    authenticated: true,
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -260,7 +250,7 @@ installSessionShellCommonModuleMocks({
     },
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module,
     storage: async (importOriginal) => {
-        const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+        const { createStorageModuleMock, createReactiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleMock({
             importOriginal,
             overrides: {
@@ -273,6 +263,7 @@ installSessionShellCommonModuleMocks({
                 useHasUnreadMessages: () => false,
                 useSession: () => null,
                 useProfile: () => STABLE_PROFILE,
+                storage: createReactiveStorageStoreMock({ profile: STABLE_PROFILE }),
                 useAllMachines: () => STABLE_EMPTY_MACHINES,
                 useMachineDisplayById: () => STABLE_EMPTY_MACHINE_DISPLAY,
                 // Stable module-level setters: a per-call `vi.fn()` would change
@@ -367,6 +358,7 @@ vi.mock('@/hooks/ui/useHappyAction', () => ({
 vi.mock('@/sync/sync', () => ({
     sync: {
         fetchMoreSessions: fetchMoreSessionsMock,
+        registerSessionListViewportRows: () => () => {},
         markSessionListScrollActivity: markSessionListScrollActivityMock,
     },
 }));

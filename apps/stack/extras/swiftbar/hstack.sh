@@ -28,7 +28,7 @@ if [[ ! -x "$hstack_BIN" ]]; then
 fi
 
 if [[ -z "${hstack_BIN:-}" ]]; then
-  echo "hstack not found. Run: npx @happier-dev/stack@latest init" >&2
+  echo "hstack runtime missing. Manually deploy an authorized custom runtime or select an existing custom local entry." >&2
   exit 1
 fi
 

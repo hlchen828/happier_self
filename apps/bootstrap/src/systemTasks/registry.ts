@@ -5,7 +5,6 @@ import type { SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/pro
 
 import { createSecureAccessTailscaleHandler } from './kinds/secureAccessTailscale.js';
 import { createCliPathExposureEnsureHandler, createCliPathExposureRemoveHandler } from './kinds/cliPathExposure.js';
-import { createCliUpdateHandler } from './kinds/cliUpdate.js';
 import {
   createDaemonServiceAutostartSetHandler,
   createDaemonServiceStartHandler,
@@ -55,9 +54,6 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
   const relayRuntimeStatusHandler = systemTasks.createExecutionRunnerFromKind(
     systemTasks.createRelayRuntimeStatusTaskKind(relayRuntimeDeps),
   );
-  const relayRuntimeInstallHandler = systemTasks.createExecutionRunnerFromKind(
-    systemTasks.createRelayRuntimeInstallOrUpdateTaskKind(relayRuntimeDeps),
-  );
   const relayRuntimeStartHandler = systemTasks.createExecutionRunnerFromKind(
     systemTasks.createRelayRuntimeStartTaskKind(relayRuntimeDeps),
   );
@@ -95,10 +91,6 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
     {
       kind: 'cli.pathExposure.remove.v1',
       handler: createCliPathExposureRemoveHandler(),
-    },
-    {
-      kind: 'cli.update.v1',
-      handler: createCliUpdateHandler(),
     },
     {
       kind: 'system.noop.v1',
@@ -145,10 +137,6 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
     {
       kind: 'relay.runtime.status.v1',
       handler: relayRuntimeStatusHandler,
-    },
-    {
-      kind: 'relay.runtime.installOrUpdate.v1',
-      handler: relayRuntimeInstallHandler,
     },
     {
       kind: 'relay.runtime.start.v1',

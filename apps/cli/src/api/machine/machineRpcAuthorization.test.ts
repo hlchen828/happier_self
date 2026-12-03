@@ -4,6 +4,40 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { authorizeMachineRpcRequest } from './machineRpcAuthorization';
 
 describe('authorizeMachineRpcRequest', () => {
+  it.each([
+    RPC_METHODS.DAEMON_MEMORY_SEARCH,
+    RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
+    RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE,
+    RPC_METHODS.DAEMON_MEMORY_STATUS,
+    RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET,
+    RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+    'daemon.memory.clearIndex',
+  ])('requires relay human authorization for %s, including older-relay requests', (method) => {
+    const request = { method: `machine-1:${method}`, params: {} };
+    expect(authorizeMachineRpcRequest(request)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(authorizeMachineRpcRequest({
+      ...request,
+      memoryAuthorization: { v: 1, accountId: 'member-1', machineId: 'machine-2' },
+    })).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(authorizeMachineRpcRequest({
+      ...request,
+      memoryAuthorization: { v: 1, accountId: 'member-1', machineId: 'machine-1' },
+    })).toEqual({ ok: true });
+  });
+
+  it('does not accept memory authority inside model-controlled params or for local unscoped calls', () => {
+    const memoryAuthorization = { v: 1 as const, accountId: 'member-1', machineId: 'machine-1' };
+    expect(authorizeMachineRpcRequest({
+      method: `machine-1:${RPC_METHODS.DAEMON_MEMORY_SEARCH}`,
+      params: { memoryAuthorization },
+    })).toMatchObject({ ok: false });
+    expect(authorizeMachineRpcRequest({
+      method: RPC_METHODS.DAEMON_MEMORY_SEARCH,
+      params: {},
+      memoryAuthorization,
+    })).toMatchObject({ ok: false });
+  });
+
   it('allows machine RPC methods that do not require session-write authorization', () => {
     expect(authorizeMachineRpcRequest({
       method: 'machine-1:daemon.sessionRunner.status.get',

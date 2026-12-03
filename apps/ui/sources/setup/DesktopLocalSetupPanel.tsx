@@ -45,8 +45,6 @@ export function DesktopLocalSetupPanel(): React.ReactElement | null {
             facts={model.facts}
             onRetry={model.retry}
             onContinueWithout={model.continueWithoutThisComputer}
-            onUpdateCli={model.updateCli}
-            updatingCli={model.updatingCli}
             exiting={departure.exiting}
             onExited={departure.onExited}
             testID="desktop-setup-panel"

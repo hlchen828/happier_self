@@ -49,15 +49,17 @@ function shouldSkipAssistantAcpPayloadRow(params: Readonly<{
 
 export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   sessionIds: readonly string[];
+  shouldContinue?: () => boolean;
   tier1: SummaryShardIndexDbHandle;
   deep: DeepIndexDbHandle;
   settings: SyncDeepIndexSettings;
   now: () => number;
   fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number }>) => Promise<DecryptedTranscriptRow[]>;
   embedDocuments?: (texts: readonly string[]) => Promise<Float32Array[]>;
-}>): Promise<void> {
-  if (!params.settings.enabled) return;
-  if (params.settings.indexMode !== 'deep') return;
+}>): Promise<readonly string[]> {
+  if (!params.settings.enabled) return [];
+  if (params.settings.indexMode !== 'deep') return [];
+  const pending = new Set<string>();
   const nowMs = Math.max(0, Math.trunc(params.now()));
   const pageLimit = Math.max(1, Math.min(500, Math.trunc(configuration.memoryMaxTranscriptWindowMessages)));
   const run = {
@@ -71,27 +73,31 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   };
 
   for (const rawSessionId of params.sessionIds) {
+    if (params.shouldContinue?.() === false) return params.sessionIds;
     const sessionId = String(rawSessionId ?? '').trim();
     if (!sessionId) continue;
     run.sessionsConsidered += 1;
 
     const cursors = params.tier1.getSessionCursors({ sessionId, nowMs });
-    if (cursors.nextDeepEligibleAtMs > nowMs) continue;
+    if (cursors.nextDeepEligibleAtMs > nowMs) { pending.add(sessionId); continue; }
 
     const afterSeq = Math.max(0, Math.trunc(cursors.lastDeepIndexedSeq));
     let rows: DecryptedTranscriptRow[] = [];
     try {
       rows = await params.fetchDecryptedTranscriptPageAfterSeq({ sessionId, afterSeq, limit: pageLimit });
     } catch {
+      if (params.shouldContinue?.() === false) return params.sessionIds;
       params.tier1.markDeepIndexFailure({
         sessionId,
         nowMs,
         backoffBaseMs: params.settings.deep.failureBackoffBaseMs,
         backoffMaxMs: params.settings.deep.failureBackoffMaxMs,
       });
+      pending.add(sessionId);
       run.sessionsFailed += 1;
       continue;
     }
+    if (params.shouldContinue?.() === false) return params.sessionIds;
     run.rawRowsFetched += rows.length;
     if (rows.length > 0) run.sessionsProcessed += 1;
     const lastScannedSeq = rows.length > 0 ? rows[rows.length - 1]!.seq : afterSeq;
@@ -151,6 +157,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         if (chunksToEmbed.length > 0) {
           try {
             const vectors = await params.embedDocuments(chunksToEmbed.map((chunk) => chunk.text));
+            if (params.shouldContinue?.() === false) return params.sessionIds;
             if (Array.isArray(vectors) && vectors.length === chunksToEmbed.length) {
               for (let i = 0; i < chunksToEmbed.length; i += 1) {
                 const chunk = chunksToEmbed[i]!;
@@ -179,6 +186,8 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         }
       }
 
+      if (params.shouldContinue?.() === false) return params.sessionIds;
+      if (rows.length >= pageLimit) pending.add(sessionId);
       if (rows.length > 0) {
         params.tier1.markDeepIndexSuccess({ sessionId, seqTo: lastScannedSeq, nowMs });
       }
@@ -203,12 +212,14 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         });
       }
     } catch {
+      if (params.shouldContinue?.() === false) return params.sessionIds;
       params.tier1.markDeepIndexFailure({
         sessionId,
         nowMs,
         backoffBaseMs: params.settings.deep.failureBackoffBaseMs,
         backoffMaxMs: params.settings.deep.failureBackoffMaxMs,
       });
+      pending.add(sessionId);
       run.sessionsFailed += 1;
     }
   }
@@ -227,4 +238,5 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
     semanticRowsFound: run.semanticRowsFound,
     deepChunksCreated: run.deepChunksCreated,
   });
+  return [...pending];
 }

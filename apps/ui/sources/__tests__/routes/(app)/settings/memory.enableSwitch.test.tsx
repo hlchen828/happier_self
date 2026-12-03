@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { installMemoryAccountBoundaryMocks } from '@/dev/testkit/harness/memoryAccountHarness';
+let account: ReturnType<typeof installMemoryAccountBoundaryMocks>;
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -30,6 +32,8 @@ function installMemorySettingsEntryMocks() {
         storageModule: async () => {
             const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
             return createStorageModuleStub({
+                storage: account.store,
+                getStorage: () => account.store,
                 // Boundary fixture: only the machine fields exercised by this screen matter here.
                 useAllMachines: (() => ([
                     {
@@ -63,6 +67,7 @@ afterEach(() => {
 
 describe('Memory settings (enable switch)', () => {
     beforeEach(() => {
+        account = installMemoryAccountBoundaryMocks();
         installMemorySettingsEntryMocks();
     });
 

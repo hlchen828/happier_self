@@ -67,8 +67,6 @@ export type UpdateItem = Readonly<{
     title: string;
     currentVersion: string | null;
     latestVersion: string | null;
-    /** A cached release lookup is not refreshed by the Updates capability request. */
-    cachedRelease?: Readonly<{ channel: string | null }>;
     /** The remote runtime reports the update target running; independent of release-check freshness. */
     updateCompleted?: boolean;
     state: UpdateItemState;
@@ -89,7 +87,8 @@ export type UpdateItem = Readonly<{
 
 /** Counted by the pill and included in "Update all": a supported, authorized update for a newer version. */
 export function isUpdateItemActionable(item: UpdateItem): boolean {
-    return (item.state === 'available' || item.state === 'required')
+    return item.subject.kind !== 'app' && item.subject.kind !== 'happier-cli'
+        && (item.state === 'available' || item.state === 'required')
         && item.action.kind === 'run'
         && !item.skipped;
 }

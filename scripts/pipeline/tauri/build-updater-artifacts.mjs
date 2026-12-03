@@ -6,8 +6,6 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { ensureTauriSigningKeyFile } from './ensure-signing-key-file.mjs';
-import { resolveTauriSigningPrivateKeyPassword } from './resolve-signing-key-password.mjs';
 import { resolveYarnInvocation } from './resolve-yarn-invocation.mjs';
 import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
 import { execFileSyncPortable } from '../lib/exec-file-sync-portable.mjs';
@@ -40,9 +38,9 @@ function parseBool(value, name) {
 }
 
 /**
- * Keep the app's semantic version identical to the updater feed on every platform.
+ * Keep the app's semantic version identical across desktop platforms.
  * WiX needs a numeric fourth component (<= 65535); its dedicated override must not
- * replace the app version, or Windows repeatedly offers its own dev/preview build.
+ * replace the app version; MSI numeric identity remains separate.
  *
  * @param {string} buildVersion
  * @param {NodeJS.Platform} platform
@@ -472,24 +470,14 @@ function main() {
     configs.push('--config', webkitFilesOverridePath);
   }
 
-  const signingKeyValue = noBundle ? '' : String(process.env.TAURI_SIGNING_PRIVATE_KEY ?? '').trim();
-  const signingKeyPassword = resolveTauriSigningPrivateKeyPassword(process.env);
-  const signingKeyPath = signingKeyValue
-    ? ensureTauriSigningKeyFile({ tmpRoot, keyValue: signingKeyValue, dryRun: opts.dryRun })
-    : '';
-  if (signingKeyPath) {
-    const updaterOverridePath = tempFile(tmpRoot, 'tauri.updater.override.json');
-    if (opts.dryRun) {
-      console.log(`[dry-run] write ${updaterOverridePath} (enable updater artifacts)`);
-    } else {
-      const payload = { bundle: { createUpdaterArtifacts: true } };
-      fs.writeFileSync(updaterOverridePath, `${JSON.stringify(payload)}\n`, 'utf8');
-    }
-    configs.push('--config', updaterOverridePath);
+  // This custom build never creates updater artifacts, including with old signing env.
+  const updaterOverridePath = tempFile(tmpRoot, 'tauri.updater.disabled.override.json');
+  if (opts.dryRun) {
+    console.log(`[dry-run] write ${updaterOverridePath} (updater artifacts disabled)`);
+  } else {
+    fs.writeFileSync(updaterOverridePath, `${JSON.stringify({ bundle: { createUpdaterArtifacts: false }, plugins: { updater: null } })}\n`, 'utf8');
   }
-  if (bundleOnly && !signingKeyPath && !opts.dryRun) {
-    fail('TAURI_SIGNING_PRIVATE_KEY is required for --bundle-only updater finalization');
-  }
+  configs.push('--config', updaterOverridePath);
 
   // Tauri `beforeBuildCommand` uses Corepack internally (`corepack yarn -s tauri:prepare:build`) which
   // has proven flaky on Windows runners (Corepack tries to spawn `yarn` and fails). We avoid that
@@ -531,8 +519,11 @@ function main() {
     // Preparation runs outside Tauri's hook, so forward the same target to hsetup.
     ...(tauriTarget ? { TAURI_ENV_TARGET_TRIPLE: tauriTarget } : {}),
     ...(process.platform === 'linux' ? resolveLinuxTauriBundlerEnvOverrides(process.env) : {}),
-    ...(signingKeyPath ? { TAURI_SIGNING_PRIVATE_KEY: signingKeyPath } : {}),
-    ...(signingKeyPassword ? { TAURI_SIGNING_PRIVATE_KEY_PASSWORD: signingKeyPassword } : {}),
+    // Undefined removes the inherited variable from the spawned process environment.
+    // An empty string is not valid JSON for Tauri's configuration merge parser.
+    TAURI_CONFIG: undefined,
+    TAURI_SIGNING_PRIVATE_KEY: '',
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '',
   });
 
   // Build the frontend assets once, outside of Tauri's internal beforeBuild hook.

@@ -6,6 +6,7 @@ import { computeConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/conne
 
 import type { ConnectedServiceQuotaGaugeLabelFormatter, ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 
 import { AgentInputProviderUsageBadge } from './AgentInputProviderUsageBadge';
 
@@ -82,6 +83,31 @@ function viewModel(): ConnectedServiceQuotaGaugeViewModel {
 }
 
 describe('AgentInputProviderUsageBadge', () => {
+    it('ticks only the visible quota details and keeps one timer for two deadlines', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_700_000_000_000);
+        try {
+            const vm = viewModel();
+            const resetAtMs = Date.now() + 10_000;
+            const screen = await renderScreen(<AgentInputProviderUsageBadge viewModel={{
+                ...vm,
+                allMeterRows: [
+                    { ...vm.allMeterRows[0]!, resetAtMs },
+                    { ...vm.allMeterRows[0]!, meterId: 'second', resetAtMs },
+                ],
+            }} />);
+            const closedTimers = vi.getTimerCount();
+            act(() => screen.findByTestId('agent-input-provider-usage-badge')?.props.onPress?.());
+            const firstLabel = screen.getTextContent();
+            const openTimers = vi.getTimerCount();
+            await act(async () => { vi.advanceTimersByTime(2_000); });
+            expect(screen.getTextContent()).not.toBe(firstLabel);
+            expect(openTimers - closedTimers).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('keeps unmeasured usage details without drawing a fabricated empty percentage bar', async () => {
         const vm = computeConnectedServiceQuotaGaugeViewModel({
             snapshot: { v: 1, serviceId: 'openai-codex', profileId: 'work', fetchedAt: 1_000, staleAfterMs: 60_000,
@@ -128,7 +154,8 @@ describe('AgentInputProviderUsageBadge', () => {
         expect(arcs[0].props.r).toBeGreaterThan(arcs[1].props.r);
         for (const [index, remainingFraction] of [0.18, 0.70].entries()) {
             const circumference = 2 * Math.PI * arcs[index].props.r;
-            expect(1 - arcs[index].props.strokeDashoffset / circumference).toBeCloseTo(remainingFraction);
+            // Remaining arcs end at 12 o'clock: the offset skips the used share.
+            expect(1 + arcs[index].props.strokeDashoffset / circumference).toBeCloseTo(remainingFraction);
         }
         const aggregate = String(screen.findByTestId('agent-input-provider-usage-badge')?.props.accessibilityLabel);
         expect(aggregate).toContain('Weekly 18% left');
@@ -136,6 +163,17 @@ describe('AgentInputProviderUsageBadge', () => {
         expect(screen.findByTestId('agent-input-provider-usage-meter-label')).toBeNull();
         act(() => { screen.findByTestId('agent-input-provider-usage-badge')?.props.onPress?.(); });
         expect(screen.findByTestId('agent-input-provider-usage-meter:daily')).toBeTruthy();
+    });
+
+    it('keeps the gauge size steady on hover and shrinks it only while pressed', async () => {
+        const screen = await renderScreen(<AgentInputProviderUsageBadge viewModel={viewModel()} />);
+        const style = screen.findByTestId('agent-input-provider-usage-badge')?.props.style;
+        const resolve = (state: { pressed: boolean; hovered?: boolean }) => {
+            const resolved = typeof style === 'function' ? style(state) : style;
+            return Object.assign({}, ...[resolved].flat(Infinity).filter(Boolean)) as Record<string, unknown>;
+        };
+        expect(resolve({ pressed: false, hovered: true }).transform).toBeUndefined();
+        expect(resolve({ pressed: true, hovered: true }).transform).toEqual([{ scale: 0.96 }]);
     });
 
     it('keeps meter labels off by default and shows them when enabled', async () => {
@@ -167,7 +205,7 @@ describe('AgentInputProviderUsageBadge', () => {
             const arcs = screen.findAll(node => String(node.type) === 'Circle' && typeof node.props.strokeDashoffset === 'number');
             expect(arcs).toHaveLength(1);
             const circumference = 2 * Math.PI * arcs[0].props.r;
-            expect(1 - arcs[0].props.strokeDashoffset / circumference).toBeCloseTo(remainingPct / 100);
+            expect(1 + arcs[0].props.strokeDashoffset / circumference).toBeCloseTo(remainingPct / 100);
             expect(screen.findByTestId('agent-input-provider-usage-value')?.props.children).toBe(String(remainingPct));
         };
         expectRemainingFill();
@@ -184,8 +222,7 @@ describe('AgentInputProviderUsageBadge', () => {
             subscription: {
                 summary: 'Renews 15 September',
                 period: '15 August – 15 September',
-                renewal: 'on' as const,
-                renewalLabel: 'On',
+                status: 'renewing' as const,
                 checkedLabel: 'Checked 1 minute ago',
                 notice: null,
                 accessUntilLabel: null,
@@ -194,12 +231,18 @@ describe('AgentInputProviderUsageBadge', () => {
         };
         const screen = await renderScreen(<AgentInputProviderUsageBadge viewModel={firstViewModel} />);
         act(() => screen.findByTestId('agent-input-provider-usage-badge')?.props.onPress?.());
-        expect(screen.findByTestId('agent-input-provider-usage-subscription:renewal')?.props.children).toContain('On');
+        expect(screen.findByTestId('agent-input-provider-usage-subscription:renewal')?.props.children).toBe(t('connectedServices.subscription.renewalOn'));
         await screen.update(<AgentInputProviderUsageBadge viewModel={{
             ...firstViewModel,
-            subscription: { ...firstViewModel.subscription, renewal: 'off', renewalLabel: 'Off', summary: 'Ends 15 September' },
+            subscription: { ...firstViewModel.subscription, status: 'ending', summary: 'Ends 15 September' },
         }} />);
-        expect(screen.findByTestId('agent-input-provider-usage-subscription:renewal')?.props.children).toContain('Off');
+        expect(screen.findByTestId('agent-input-provider-usage-subscription:renewal')?.props.children).toBe(t('connectedServices.subscription.renewalOff'));
+        await screen.update(<AgentInputProviderUsageBadge viewModel={{
+            ...firstViewModel,
+            subscription: { ...firstViewModel.subscription, status: 'active', summary: null, period: null },
+        }} />);
+        expect(screen.findByTestId('agent-input-provider-usage-subscription:renewal')?.props.children).toBe(t('connectedServices.subscription.active'));
+        expect(screen.findByTestId('agent-input-provider-usage-subscription:summary')).toBeNull();
         await screen.update(<AgentInputProviderUsageBadge viewModel={viewModel()} />);
         expect(screen.findByTestId('agent-input-provider-usage-subscription')).toBeNull();
     });
@@ -210,8 +253,7 @@ describe('AgentInputProviderUsageBadge', () => {
             subscription: {
                 summary: 'Ends 15 September',
                 period: null,
-                renewal: 'off' as const,
-                renewalLabel: 'Off',
+                status: 'ending' as const,
                 checkedLabel: 'Checked 1 minute ago',
                 notice: null,
                 accessUntilLabel: null,

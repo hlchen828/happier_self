@@ -1,3 +1,5 @@
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { reloadApp } from '@/utils/system/reloadApp';
 import 'react-native-quick-base64';
 import '../theme.css';
 import * as React from 'react';
@@ -576,18 +578,7 @@ function RootLayout() {
     }, [background, theme.dark]);
 
     const onRestart = React.useCallback(() => {
-        if (Platform.OS === 'web') {
-            try {
-                (globalThis as any).location?.reload?.();
-            } catch {
-                // ignore
-            }
-            return;
-        }
-
-        void import('expo-updates')
-            .then((Updates) => Updates.reloadAsync())
-            .catch(() => {});
+        fireAndForget(reloadApp(), { tag: 'AppCrashRecoveryBoundary.restart' });
     }, []);
 
     return (
@@ -746,7 +737,9 @@ function AppBoot(props: {
     );
     if (tracking) {
         providers = (
-            <PostHogProvider client={tracking}>
+            // autocapture off: its default navigation tracker sends a second, unsanitized $screen
+            // for every route change; useTrackScreens is the one screen producer.
+            <PostHogProvider client={tracking} autocapture={false}>
                 <SettingsAnalyticsRuntime />
                 {providers}
             </PostHogProvider>

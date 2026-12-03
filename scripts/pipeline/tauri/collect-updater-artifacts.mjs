@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import { readTauriMainBinaryName } from './channel-config.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
@@ -57,71 +56,17 @@ function findMatching(files, predicate) {
   return files.filter(predicate).sort((a, b) => a.localeCompare(b));
 }
 
-/**
- * @param {string} platformKey
- * @param {string[]} matches
- * @returns {string}
- */
-function pickSignature(platformKey, matches) {
-  if (platformKey.startsWith('windows-')) {
-    const preferred =
-      matches.find((m) => m.endsWith('.nsis.zip.sig')) ||
-      matches.find((m) => m.endsWith('.nsis.sig')) ||
-      matches.find((m) => m.endsWith('.exe.zip.sig')) ||
-      matches.find((m) => m.endsWith('.exe.sig')) ||
-      matches.find((m) => m.endsWith('.msi.zip.sig')) ||
-      matches.find((m) => m.endsWith('.msi.sig')) ||
-      matches[0];
-    if (!preferred) fail(`Expected at least one Windows updater signature; found 0`);
-    if (matches.length > 1) {
-      console.error(`Found multiple Windows updater signatures for ${platformKey}; using preferred artifact: ${rel(preferred)}`);
-      console.error('All matches:');
-      for (const match of matches) console.error(`  ${rel(match)}`);
-    }
-    return preferred;
-  }
-
-  if (matches.length !== 1) {
-    fail(`Expected exactly one updater signature for ${platformKey}; found ${matches.length}`);
-  }
-  return matches[0];
-}
-
-/**
- * @param {string} artifactFilename
- */
-function resolveArtifactExt(artifactFilename) {
-  if (artifactFilename.endsWith('.msi.zip')) return '.msi.zip';
-  if (artifactFilename.endsWith('.exe.zip')) return '.exe.zip';
-  if (artifactFilename.endsWith('.nsis.zip')) return '.nsis.zip';
-  if (artifactFilename.endsWith('.app.tar.gz')) return '.app.tar.gz';
-  if (artifactFilename.endsWith('.AppImage.tar.gz')) return '.AppImage.tar.gz';
-  if (artifactFilename.endsWith('.appimage.tar.gz')) return '.appimage.tar.gz';
-  if (artifactFilename.includes('.')) return `.${artifactFilename.split('.').pop()}`;
-  return '';
-}
-
-/** @param {string} artifactPath @param {string} platformKey @param {string} mainBinaryName */
-function validateMacosUpdaterArchitecture(artifactPath, platformKey, mainBinaryName) {
+/** @param {string} appDir @param {string} platformKey @param {string} mainBinaryName */
+function validateMacosArchitecture(appDir, platformKey, mainBinaryName) {
   const architecture = platformKey === 'darwin-x86_64' ? 'x86_64'
     : platformKey === 'darwin-aarch64' ? 'arm64' : null;
   if (!architecture) throw new Error(`Unsupported macOS architecture: ${platformKey}`);
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-bundle-architecture-'));
-  try {
-    // Inspect the shipped updater archive, including hsetup, rather than trusting
-    // a target-suffixed filename or the architecture of the build runner.
-    execFileSync('tar', ['-xzf', artifactPath, '-C', scratch], { stdio: 'pipe' });
-    const apps = fs.readdirSync(scratch).filter((name) => name.endsWith('.app'));
-    if (apps.length !== 1) throw new Error('Expected exactly one macOS app in the updater archive');
-    for (const executable of [mainBinaryName, 'hsetup']) {
-      const binary = path.join(scratch, apps[0], 'Contents', 'MacOS', executable);
-      const architectures = execFileSync('lipo', ['-archs', binary], { encoding: 'utf8', stdio: 'pipe' }).trim().split(/\s+/u);
-      if (!architectures.includes(architecture)) {
-        throw new Error(`Bundled ${executable} architecture ${architectures.join(' ')} cannot run on ${platformKey}`);
-      }
+  for (const executable of [mainBinaryName, 'hsetup']) {
+    const binary = path.join(appDir, 'Contents', 'MacOS', executable);
+    const architectures = execFileSync('lipo', ['-archs', binary], { encoding: 'utf8', stdio: 'pipe' }).trim().split(/\s+/u);
+    if (!architectures.includes(architecture)) {
+      throw new Error(`Bundled ${executable} architecture ${architectures.join(' ')} cannot run on ${platformKey}`);
     }
-  } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -181,86 +126,41 @@ function main() {
     console.log(`[dry-run] out_base: ${outBase}`);
   }
 
-  const files = dryRun ? [] : listFilesRecursive(searchDir);
-  const signatureMatches = findMatching(files, (p) => {
-    const normalized = p.replaceAll(path.sep, '/');
-    if (!normalized.includes('/release/bundle/')) return false;
-    const lower = p.toLowerCase();
-
-    if (platformKey.startsWith('windows-')) {
-      return (
-        lower.endsWith('.msi.zip.sig') ||
-        lower.endsWith('.msi.sig') ||
-        lower.endsWith('.exe.zip.sig') ||
-        lower.endsWith('.exe.sig') ||
-        lower.endsWith('.nsis.zip.sig') ||
-        lower.endsWith('.nsis.sig')
-      );
-    }
-    if (platformKey.startsWith('darwin-')) {
-      return lower.endsWith('.app.tar.gz.sig');
-    }
-    return lower.endsWith('.appimage.sig') || lower.endsWith('.appimage.tar.gz.sig');
-  });
-
-  const sigPath = dryRun ? path.join(searchDir, 'DRY_RUN.sig') : pickSignature(platformKey, signatureMatches);
-  const artifactPath = sigPath.endsWith('.sig') ? sigPath.slice(0, -'.sig'.length) : sigPath;
-
-  if (!dryRun) {
-    if (signatureMatches.length < 1) {
-      fail(`Unable to find updater signature under: ${rel(searchDir)}/**/release/bundle`);
-    }
-    if (!fs.existsSync(artifactPath) || !fs.statSync(artifactPath).isFile()) {
-      fail(`Missing updater artifact for signature: ${rel(sigPath)}`);
-    }
-    if (platformKey.startsWith('darwin-')) {
-      validateMacosUpdaterArchitecture(artifactPath, platformKey,
-        readTauriMainBinaryName({ environment, tauriDir: path.join(absUiDir, 'src-tauri') }));
-    }
-  }
-
-  const ext = resolveArtifactExt(path.basename(artifactPath));
-  const outArtifact = path.join(outDir, `${outBase}${ext}`);
-  const outSig = `${outArtifact}.sig`;
-
   if (dryRun) {
-    console.log(`[dry-run] cp ${rel(artifactPath)} -> ${rel(outArtifact)}`);
-    console.log(`[dry-run] cp ${rel(sigPath)} -> ${rel(outSig)}`);
-  } else {
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.copyFileSync(artifactPath, outArtifact);
-    fs.copyFileSync(sigPath, outSig);
-
-    // Linux native packages are release downloads, not Tauri updater payloads. Keep the
-    // updater selection above AppImage-only while publishing the packages beside it.
-    if (platformKey.startsWith('linux-')) {
-      const packageCandidates = findMatching(files, (p) => {
-        const normalized = p.replaceAll(path.sep, '/');
-        return normalized.includes('/release/bundle/') && isLinuxDesktopPackage(path.basename(p));
-      });
-      for (const packagePath of packageCandidates) {
-        const packageExt = path.extname(packagePath).toLowerCase();
-        const outPackage = path.join(outDir, `${outBase}${packageExt}`);
-        fs.copyFileSync(packagePath, outPackage);
-        const digest = crypto.createHash('sha256').update(fs.readFileSync(outPackage)).digest('hex');
-        fs.writeFileSync(`${outPackage}.sha256`, `${digest}  ${path.basename(outPackage)}\n`);
-      }
-    }
+    console.log(`[dry-run] collect ordinary desktop installers (no updater artifacts or signatures)`);
+    return;
   }
-
+  const files = listFilesRecursive(searchDir);
+  const installers = findMatching(files, (file) => {
+    if (!file.replaceAll(path.sep, '/').includes('/release/bundle/')) return false;
+    const name = path.basename(file).toLowerCase();
+    if (platformKey.startsWith('windows-')) return name.endsWith('.msi') || name.endsWith('.exe');
+    if (platformKey.startsWith('darwin-')) return name.endsWith('.dmg');
+    return name.endsWith('.appimage') || isLinuxDesktopPackage(name);
+  });
+  if (!installers.length) fail(`No desktop installers found under ${rel(searchDir)}/**/release/bundle`);
   if (platformKey.startsWith('darwin-')) {
-    if (dryRun) {
-      console.log(`[dry-run] maybe copy *.dmg -> ${rel(path.join(outDir, `${outBase}.dmg`))}`);
-      return;
-    }
-    const dmgCandidates = findMatching(files, (p) => {
-      const normalized = p.replaceAll(path.sep, '/');
-      return normalized.includes('/release/bundle/') && p.toLowerCase().endsWith('.dmg');
-    });
-    if (dmgCandidates.length > 0) {
-      fs.copyFileSync(dmgCandidates[0], path.join(outDir, `${outBase}.dmg`));
-    }
+    const mainBinaryName = readTauriMainBinaryName({ environment, tauriDir: path.join(absUiDir, 'src-tauri') });
+    const appBinaries = files.filter((file) => file.replaceAll(path.sep, '/').includes('/release/bundle/')
+      && file.endsWith(path.join('Contents', 'MacOS', mainBinaryName)));
+    if (appBinaries.length !== 1) fail(`Expected exactly one macOS app binary for architecture validation; found ${appBinaries.length}`);
+    validateMacosArchitecture(path.resolve(path.dirname(appBinaries[0]), '..', '..'), platformKey, mainBinaryName);
   }
+  const outputs = installers.map((file) => ({ file, name: `${outBase}${path.extname(file)}` }));
+  if (new Set(outputs.map(({ name }) => name)).size !== outputs.length) {
+    fail(`Ambiguous desktop installers under ${rel(searchDir)}; select a build target containing one installer per format.`);
+  }
+  if (fs.existsSync(outDir) && fs.readdirSync(outDir).length > 0) {
+    fail(`Refusing to reuse a non-empty desktop installer output directory: ${rel(outDir)}. Use an empty output directory to avoid carrying historical updater assets.`);
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const { file, name } of outputs) {
+    const output = path.join(outDir, name);
+    fs.copyFileSync(file, output);
+    const digest = crypto.createHash('sha256').update(fs.readFileSync(output)).digest('hex');
+    fs.writeFileSync(`${output}.sha256`, `${digest}  ${name}\n`);
+  }
+
 }
 
 main();

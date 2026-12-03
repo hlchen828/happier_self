@@ -892,6 +892,18 @@ needs neither predecessor patch nor its source-build overrides.
 
 ### Inline question replies and notification presentation (development)
 
+Android remote action notifications in development use Expo data-only delivery
+when the existing push-token registration advertises the native
+`androidActionPresentationV1` capability. The CLI bounds the actual wire
+payload and preserves the selected category, channel, and request routing data.
+The native Expo presenter attaches the registered actions and applies the
+existing foreground policy. Firebase's automatic display bypasses that
+presenter for standard notification messages delivered in the background.
+This path requires the updated Android binary, relay, and CLI. Registrations
+without the capability continue to receive standard messages. Re-registering
+the same token without the capability clears it, including after an Android
+binary downgrade. iOS and non-action notifications use standard delivery.
+
 The existing structured-question descriptor normalizer projects supported single
 questions into optional `questionAnswerV1` notification data. Static native
 categories offer up to three numbered choices, whose complete mapping remains in
@@ -909,6 +921,13 @@ require their captured Account and occurrence, share the existing action lifetim
 and coordinator, and require an explicit success acknowledgement. Cached replies
 never replay. No second question store, permission-response fallback, or answer
 journal is added.
+
+Confirmed notification actions reconcile OS presentation immediately, including
+background execution without a loaded Session. Cleanup matches the saved Home,
+Account, request and occurrence against the current native inventory, preserving
+newer occurrences. Cleanup failure retains the confirmed decision and does not
+replay it. An RPC approval without answer fields cannot settle an
+`AskUserQuestion`; the question remains pending for a valid answer or denial.
 
 Released CLI `cli-v0.2.17` and `cli-v0.2.17-preview.1` at
 `a2c45c86804b24e60ac0b76146a3ef36dfcaa15b` use a strict structured-question request
@@ -945,6 +964,46 @@ delivery retains partial acceptance without automatically resending successful
 siblings. A transport timeout leaves the diagnostic unconfirmed and does not
 automatically resubmit it. Expo acceptance is service evidence only; phone
 receipt and display require separate observation.
+
+### Distributed memory (custom development)
+
+The integration basis is official UI 0.2.24 and CLI/server 0.2.23 at
+`584d0637ae121ac3f48b7284a65d1b3e7cb104e3`, merged into custom source from
+`ce159342a5f2f9e8f6316dfa53a0649b79e79221`. This names inspected source baselines,
+not installed or published custom artifacts.
+
+Updated clients require the canonical `memory.search` server bit and the human
+account's default-off consent API. Missing support disables the new operation;
+clients must not borrow host credentials or fall back to an older unrestricted
+search. Updated memory RPC registrations carry `memoryAuthorizationVersion: 1`.
+The relay rejects unsupported memory registration with method-unavailable while
+preserving the connection and core methods. The updated daemon requires the
+relay's exact target-machine admission context, so a predecessor relay without
+that context cannot serve new memory operations. Personal clients additionally
+require response `sourceMachineId` to match the requested machine. These guards
+are operation-scoped; they do not broaden or remove the exact released
+server-v0.2.1 Stop adapter. Current daemons send `null` in the existing nullable
+V1 status path fields and withhold custom model identifiers in the existing nullable
+model field; readers still accept the historical string shape. Preset model IDs,
+index readiness and byte counts remain available.
+
+Conversation light-v3/deep-v1 indexes lack trusted per-row machine provenance.
+Their rows are preserved but excluded from the new light-v4/deep-v2 query path.
+Rebuilding uses the server's persisted Session machine binding; encrypted metadata
+cannot repair unknown ownership. Do not run an old daemon over the new derived
+indexes and assume source isolation survives rollback. Original files and
+transcripts remain authoritative and are not rewritten by this transition.
+
+Account consent uses additive default-false migrations for PostgreSQL, SQLite and
+MySQL, with a default-zero consent revision for existing and new accounts. Relays
+capture and recheck this revision internally; the account consent API remains
+`{ enabled: boolean }`. Reenabling consent requires a fresh request and cannot
+restore an admission made before consent was disabled.
+SQLite populated-upgrade tests and all-provider client generation are
+separate evidence from live PostgreSQL/MySQL upgrades; those engine-specific
+upgrade gates must pass before a corresponding deployment. Disabling the
+experiment precedes rollback; retained databases require an authorized backup and
+schema-compatible recovery procedure, not an automatic migration-ledger rewrite.
 
 ## Migration history
 

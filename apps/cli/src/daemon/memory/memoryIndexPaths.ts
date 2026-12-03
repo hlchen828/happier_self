@@ -6,6 +6,7 @@ export type MemoryIndexPaths = Readonly<{
   memoryDir: string;
   tier1DbPath: string;
   deepDbPath: string;
+  nativeDbPath: string;
   modelsDir: string;
 }>;
 
@@ -15,6 +16,7 @@ export function resolveMemoryIndexPaths(): MemoryIndexPaths {
     memoryDir,
     tier1DbPath: join(memoryDir, 'memory.sqlite'),
     deepDbPath: join(memoryDir, 'deep.sqlite'),
+    nativeDbPath: join(memoryDir, 'native.sqlite'),
     modelsDir: join(memoryDir, 'models'),
   };
 }

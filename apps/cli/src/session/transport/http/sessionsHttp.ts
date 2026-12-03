@@ -393,10 +393,12 @@ export async function getOrCreateSessionByTag(params: Readonly<{
   tag: string;
   metadata: Record<string, unknown>;
   agentState: Record<string, unknown> | null;
+  sourceCreatedAtMs?: number;
+  sourceUpdatedAtMs?: number;
 }>): Promise<{ session: RawSessionRecord; created: boolean }> {
   const serverUrl = resolveServerHttpBaseUrl();
 
-  const { desiredSessionEncryptionMode, serverSupportsFeatureSnapshot, managedMachineId } = await resolveSessionCreateEncryptionMode({
+  const { desiredSessionEncryptionMode, serverSupportsFeatureSnapshot, machineId } = await resolveSessionCreateEncryptionMode({
     token: params.credentials.token,
     serverBaseUrl: serverUrl,
     machineId: params.metadata.machineId,
@@ -425,8 +427,10 @@ export async function getOrCreateSessionByTag(params: Readonly<{
     metadata: metadataPayload,
     agentState: agentStatePayload,
     dataEncryptionKey: dataEncryptionKeyPayload,
+    ...(params.sourceCreatedAtMs !== undefined ? { sourceCreatedAtMs: params.sourceCreatedAtMs } : {}),
+    ...(params.sourceUpdatedAtMs !== undefined ? { sourceUpdatedAtMs: params.sourceUpdatedAtMs } : {}),
     ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
-    ...(managedMachineId ? { machineId: managedMachineId } : {}),
+    ...(machineId ? { machineId: machineId } : {}),
   }, {
     headers: {
       Authorization: `Bearer ${params.credentials.token}`,

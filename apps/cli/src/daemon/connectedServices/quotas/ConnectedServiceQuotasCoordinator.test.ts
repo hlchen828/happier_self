@@ -973,6 +973,24 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }
   });
 
+  it('does not read account encryption without a quota or subscription consumer', async () => {
+    let now = 1_000_000;
+    const readMode = vi.fn(async () => 'plain' as const);
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api: {
+        getAccountEncryptionMode: readMode,
+        getConnectedServiceQuotaSnapshotSealed: async () => null,
+        getConnectedServiceCredentialSealed: async () => null,
+      } satisfies QuotaApi,
+      credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
+      quotaFetchers: [], subscriptionFetchers: [], now: () => now, randomBytes,
+    });
+    await coordinator.tickOnce();
+    now += 65_000;
+    await coordinator.tickOnce();
+    expect(readMode, 'No binding/provider consumer needs the account encryption state').not.toHaveBeenCalled();
+  });
+
   it('reuses verified current-token local usage with unknown organization and refreshes after token replacement', async () => {
     let now = 1_000_000;
     let currentAccessToken = 'access-a';

@@ -47,7 +47,8 @@ async function resolveCommandOnPath(command: string, pathEnv: string | null | un
 
 export const executionRunsCapability: Capability = {
   descriptor: { id: 'tool.executionRuns', kind: 'tool', title: 'Execution runs' },
-  detect: async ({ context }) => {
+  detect: async ({ context, request }) => {
+    if (request.params?.protocolOnly === true) return { supportsStartAndWait: true };
     const gate = resolveCliFeatureDecision({ featureId: 'execution.runs', env: process.env });
     if (gate.state !== 'enabled') {
       return {

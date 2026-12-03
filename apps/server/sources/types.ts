@@ -8,6 +8,7 @@ export type AccountProfile = {
     username: string | null;
     avatar: ImageRef | null;
     linkedProviders: LinkedProvider[];
+    memorySearchEnabled?: boolean;
     settings: {
         value: string | null;
         version: number;

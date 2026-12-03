@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { AppState, View } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
@@ -14,7 +15,9 @@ import { t } from '@/text';
 
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { fetchDaemonMemorySettings, writeDaemonMemorySettings } from '@/sync/domains/memory/fetchDaemonMemorySettings';
-import { useAllMachines } from '@/sync/domains/state/storage';
+import { storage, useAllMachines } from '@/sync/domains/state/storage';
+import { getCurrentAuth, useAuth } from '@/auth/context/AuthContext';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { fetchDaemonMemoryStatus } from '@/sync/domains/memory/fetchDaemonMemoryStatus';
 import { getDaemonMemoryStatusStateTranslationKey } from '@/sync/domains/memory/getDaemonMemoryStatusStateTranslationKey';
 import { getDaemonMemoryEmbeddingsStatusTranslationKey } from '@/sync/domains/memory/getDaemonMemoryEmbeddingsStatusTranslationKey';
@@ -32,7 +35,9 @@ import { MemorySettingsContentPolicySection } from './MemorySettingsContentPolic
 import { MemorySettingsCoverageSection } from './MemorySettingsCoverageSection';
 import { MemorySettingsEmbeddingsSection } from './MemorySettingsEmbeddingsSection';
 import { MemorySettingsIndexTelemetrySection } from './MemorySettingsIndexTelemetrySection';
+import { useMemoryAccountConsent } from '@/hooks/server/useMemoryAccountConsent';
 import { MemorySettingsPrivacySection } from './MemorySettingsPrivacySection';
+import { MemorySettingsSourcesSection } from './MemorySettingsSourcesSection';
 import { Icon } from '@/components/ui/icons/Icon';
 
 type IndexMode = MemorySettingsV1['indexMode'];
@@ -40,74 +45,102 @@ type IndexMode = MemorySettingsV1['indexMode'];
 export const MemorySettingsView = React.memo(function MemorySettingsView() {
     const { theme } = useUnistyles();
     const memorySearchEnabled = useFeatureEnabled('memory.search');
+    const account = useMemoryAccountConsent(memorySearchEnabled);
     const machines = useAllMachines();
-    const activeServerSnapshot = getActiveServerSnapshot();
+    const activeServerSnapshot = useActiveServerSnapshot();
+    const auth = useAuth();
+    const accountId = storage((state) => state.profile.id);
     const serverId = activeServerSnapshot.serverId;
 
     const [selectedMachineId, setSelectedMachineId] = React.useState<string>(() => machines[0]?.id ?? '');
     const [settings, setSettings] = React.useState<MemorySettingsV1>(() => DEFAULT_MEMORY_SETTINGS);
     const [settingsRpcSupported, setSettingsRpcSupported] = React.useState(true);
-    const [memoryStatus, setMemoryStatus] = React.useState<MemoryStatusV1 | null>(null);
+    const [loadedMemoryStatus, setMemoryStatus] = React.useState<MemoryStatusV1 | null>(null);
     const [loading, setLoading] = React.useState(false);
     const [machineMenuOpen, setMachineMenuOpen] = React.useState(false);
     const [indexModeMenuOpen, setIndexModeMenuOpen] = React.useState(false);
     const [backfillMenuOpen, setBackfillMenuOpen] = React.useState(false);
     const [summarizerPermissionMenuOpen, setSummarizerPermissionMenuOpen] = React.useState(false);
 
+    const selectedMachine = machines.find((machine) => machine.id === selectedMachineId);
+    const hasSelectedMachine = selectedMachine !== undefined;
     React.useEffect(() => {
-        if (!machines.find((m) => m.id === selectedMachineId)) {
-            setSelectedMachineId(machines[0]?.id ?? '');
-        }
-    }, [machines, selectedMachineId]);
+        if (!hasSelectedMachine) setSelectedMachineId(machines[0]?.id ?? '');
+    }, [hasSelectedMachine, machines]);
+
+    const authority = JSON.stringify([serverId, activeServerSnapshot.generation, auth.credentials?.token, accountId, selectedMachineId, hasSelectedMachine, account.enabled, account.canManageMachines, memorySearchEnabled]);
+    const currentAuthority = React.useRef(authority);
+    currentAuthority.current = authority;
+    const machinesRef = React.useRef(machines);
+    machinesRef.current = machines;
+    const mounted = React.useRef(true);
+    React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    const [loadedAuthority, setLoadedAuthority] = React.useState<string | null>(null);
+    const loadedAuthorityRef = React.useRef(loadedAuthority);
+    loadedAuthorityRef.current = loadedAuthority;
+    const [readFailed, setReadFailed] = React.useState(false);
+    const requestId = React.useRef(0);
+    const isCurrent = React.useCallback(() => {
+        const currentAuth = getCurrentAuth();
+        const server = getActiveServerSnapshot();
+        return mounted.current && currentAuthority.current === authority && memorySearchEnabled && account.enabled
+            && storage.getState().profile.id === accountId && storage.getState().profile.memorySearchEnabled === true
+            && currentAuth?.credentials?.token === auth.credentials?.token
+            && currentAuth?.credentialsScope?.generation === activeServerSnapshot.generation
+            && server.serverId === serverId && server.generation === activeServerSnapshot.generation
+            && machinesRef.current.some((machine) => machine.id === selectedMachineId);
+    }, [account.enabled, accountId, activeServerSnapshot.generation, auth.credentials?.token, authority, memorySearchEnabled, selectedMachineId, serverId]);
 
     const fetchSettings = React.useCallback(async () => {
-        if (!memorySearchEnabled) return;
-        if (!serverId || !selectedMachineId) return;
-        setLoading(true);
-        setMemoryStatus(null);
-        try {
-            const [settingsResult, status] = await Promise.all([
-                fetchDaemonMemorySettings({
-                    machineId: selectedMachineId,
-                    serverId,
-                }),
-                fetchDaemonMemoryStatus({
-                    machineId: selectedMachineId,
-                    serverId,
-                }).catch(() => null),
-            ]);
-            setSettings(settingsResult.settings);
-            setSettingsRpcSupported(settingsResult.supported);
-            setMemoryStatus(status);
-        } finally {
+        const id = ++requestId.current;
+        if (!isCurrent() || !serverId || !selectedMachineId) {
             setLoading(false);
-        }
-    }, [memorySearchEnabled, selectedMachineId, serverId]);
-
-    React.useEffect(() => {
-        if (!memorySearchEnabled) return;
-        void fetchSettings();
-    }, [fetchSettings, memorySearchEnabled]);
-
-    const writeSettings = React.useCallback(async (next: MemorySettingsV1) => {
-        if (!memorySearchEnabled) return;
-        if (!serverId || !selectedMachineId) return;
-        const result = await writeDaemonMemorySettings({
-            machineId: selectedMachineId,
-            serverId,
-            settings: next,
-        });
-        setSettings(result.settings);
-        setSettingsRpcSupported(result.supported);
-        if (!result.supported) {
+            setMemoryStatus(null);
+            setLoadedAuthority(null);
             return;
         }
-        const status = await fetchDaemonMemoryStatus({
-            machineId: selectedMachineId,
-            serverId,
-        }).catch(() => null);
-        setMemoryStatus(status);
-    }, [memorySearchEnabled, selectedMachineId, serverId]);
+        setLoading(true);
+        setReadFailed(false);
+        if (loadedAuthorityRef.current !== authority) setMemoryStatus(null);
+        try {
+            const [settingsResult, status] = await Promise.all([
+                account.canManageMachines ? fetchDaemonMemorySettings({ machineId: selectedMachineId, serverId, isCurrent }) : null,
+                fetchDaemonMemoryStatus({ machineId: selectedMachineId, serverId }).catch(() => null),
+            ]);
+            if (!isCurrent() || id !== requestId.current) return;
+            setSettings(settingsResult?.settings ?? DEFAULT_MEMORY_SETTINGS);
+            setSettingsRpcSupported(settingsResult?.supported === true);
+            setMemoryStatus(status);
+            setLoadedAuthority(authority);
+        } catch {
+            if (isCurrent() && id === requestId.current) {
+                setReadFailed(true);
+                setLoadedAuthority(null);
+            }
+        } finally {
+            if (isCurrent() && id === requestId.current) setLoading(false);
+        }
+    }, [account.canManageMachines, authority, isCurrent, selectedMachineId, serverId]);
+
+    React.useEffect(() => {
+        void fetchSettings();
+        return () => { requestId.current += 1; };
+    }, [fetchSettings]);
+
+    const writeSettings = React.useCallback(async (next: MemorySettingsV1) => {
+        if (!isCurrent() || !account.canManageMachines || loadedAuthorityRef.current !== authority) throw new Error('Current machine settings must be loaded before editing');
+        const id = ++requestId.current;
+        const result = await writeDaemonMemorySettings({
+            machineId: selectedMachineId, serverId, isCurrent,
+            settings: { ...next, deleteOnDisable: false },
+        });
+        if (!isCurrent() || id !== requestId.current) return;
+        setSettings(result.settings);
+        setSettingsRpcSupported(result.supported);
+        if (!result.supported) return;
+        const status = await fetchDaemonMemoryStatus({ machineId: selectedMachineId, serverId }).catch(() => null);
+        if (isCurrent() && id === requestId.current) setMemoryStatus(status);
+    }, [account.canManageMachines, authority, isCurrent, selectedMachineId, serverId]);
 
     const machineItems = React.useMemo(() => {
         return machines.map((m) => ({
@@ -134,11 +167,11 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
         { id: 'read_only', title: t('memorySearchSettings.hints.permissions.options.readOnlyTitle'), subtitle: t('memorySearchSettings.hints.permissions.options.readOnlySubtitle') },
     ] as const;
 
-    const selectedMachineTitle = React.useMemo(() => {
-        const machine = machines.find((m) => m.id === selectedMachineId);
-        const label = machine?.metadata?.displayName || machine?.metadata?.host || selectedMachineId;
-        return label && label.trim().length > 0 ? label : t('memorySearchSettings.machine.noMachine');
-    }, [machines, selectedMachineId]);
+    const selectedMachineLabel = selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host || selectedMachine?.id;
+    const selectedMachineTitle = selectedMachineLabel?.trim() ? selectedMachineLabel : t('memorySearchSettings.machine.noMachine');
+    const hasCurrentMachineRead = hasSelectedMachine && account.enabled && loadedAuthority === authority;
+    const showReadOnlySettings = !hasCurrentMachineRead || !account.canManageMachines || !settingsRpcSupported;
+    const memoryStatus = hasCurrentMachineRead ? loadedMemoryStatus : null;
 
     const statusPresentation = React.useMemo(() => presentDaemonMemoryStatus(memoryStatus), [memoryStatus]);
     const embeddingsStatusPresentation = React.useMemo(
@@ -160,7 +193,7 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
             deep: statusPresentation.deepSize ?? t('common.unavailable'),
         });
     }, [statusPresentation]);
-    const showEmbeddingsStatus = (memoryStatus?.indexMode ?? settings.indexMode) === 'deep';
+    const showEmbeddingsStatus = (memoryStatus?.indexMode ?? (!showReadOnlySettings ? settings.indexMode : null)) === 'deep';
     const embeddingsProviderSubtitle = React.useMemo(() => {
         const providerKind = embeddingsStatusPresentation?.providerKind;
         if (providerKind === 'local_transformers') {
@@ -171,10 +204,12 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
         }
         return t('common.unavailable');
     }, [embeddingsStatusPresentation?.providerKind]);
-    const embeddingsModelSubtitle = React.useMemo(() => {
-        return embeddingsStatusPresentation?.modelId ?? t('common.unavailable');
-    }, [embeddingsStatusPresentation?.modelId]);
-    const showReadOnlySettings = settingsRpcSupported !== true;
+    const customEmbeddings = !showReadOnlySettings && settings.embeddings.mode === 'custom' ? settings.embeddings.custom : null;
+    const embeddingsModelSubtitle = memoryStatus?.embeddingsMode === 'custom'
+        ? customEmbeddings?.kind === memoryStatus.embeddingsProviderKind && customEmbeddings
+            ? (customEmbeddings.kind === 'local_transformers' ? customEmbeddings.modelId : customEmbeddings.model)
+            : t('common.unavailable')
+        : embeddingsStatusPresentation?.modelId ?? t('common.unavailable');
 
     if (!memorySearchEnabled) {
         return (
@@ -196,6 +231,16 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
 
     return (
         <ItemList style={{ paddingTop: 0 }}>
+            <ItemGroup title={t('memorySearchSettings.account.title')} footer={t('memorySearchSettings.account.toolRestriction')}>
+                <Item
+                    title={t('memorySearchSettings.account.enabledTitle')}
+                    subtitle={account.error ? t('errors.operationFailed') : account.loading ? t('common.loading') : !account.supported ? t('common.unavailable') : t('memorySearchSettings.account.enabledSubtitle')}
+                    onPress={account.error ? account.retry : undefined}
+                    rightElement={account.supported ? <Switch testID="memory-account-consent" value={account.enabled} disabled={account.saving} onValueChange={account.setEnabled} /> : null}
+                    showChevron={false}
+                />
+            </ItemGroup>
+            {readFailed ? <Item testID="memory-settings-retry" title={t('common.retry')} subtitle={t('errors.operationFailed')} onPress={fetchSettings} /> : null}
             <ItemGroup
                 title={t('settings.memorySearch')}
                 footer={showReadOnlySettings ? t('common.unavailable') : t('memorySearchSettings.enabled.footer')}
@@ -204,7 +249,7 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                     title={t('memorySearchSettings.machine.title')}
                     subtitle={selectedMachineTitle}
                     icon={<Icon name="desktop" size={29} color={theme.colors.accent.blue} />}
-                    rightElement={loading ? <Text>{t('common.loading')}</Text> : null}
+                    rightElement={loading ? <Text style={{ color: theme.colors.text.secondary }}>{t('common.loading')}</Text> : null}
                     showChevron={false}
                 />
                 <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
@@ -325,6 +370,8 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                 />
             </ItemGroup>
 
+            <MemorySettingsSourcesSection settings={settings} writeSettings={writeSettings} />
+
             <MemorySettingsCoverageSection settings={settings} writeSettings={writeSettings} />
 
             <MemorySettingsBudgetsSection settings={settings} writeSettings={writeSettings} />
@@ -405,7 +452,7 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                 />
             </ItemGroup>
 
-            <MemorySettingsPrivacySection settings={settings} writeSettings={writeSettings} />
+            {serverId && selectedMachineId ? <MemorySettingsPrivacySection serverId={serverId} machineId={selectedMachineId} onCleared={fetchSettings} isCurrent={isCurrent} /> : null}
 
             <MemorySettingsEmbeddingsSection settings={settings} writeSettings={writeSettings} />
                 </>

@@ -54,9 +54,8 @@ describe('filterFindingsForTargetServer', () => {
     expect(result).toEqual([]);
   });
 
-  it('always preserves cli_self_update_available, no_servers_configured, server_profile_missing, foreign_home', () => {
+  it('always preserves no_servers_configured, server_profile_missing, foreign_home', () => {
     const findings: RepairFinding[] = [
-      { kind: 'cli_self_update_available', severity: 'info', autoApplyWithoutPrompt: false, releaseChannel: 'dev', currentVersion: '0.12.0', latestVersion: '0.12.3' },
       { kind: 'no_servers_configured', severity: 'warning', autoApplyWithoutPrompt: false },
       { kind: 'server_profile_missing', severity: 'warning', autoApplyWithoutPrompt: false, serverId: 'target-id' },
       { kind: 'automatic_startup_foreign_home', severity: 'warning', autoApplyWithoutPrompt: false, entries: [], messages: [] },
@@ -67,7 +66,6 @@ describe('filterFindingsForTargetServer', () => {
       currentlyRunning: [],
     });
     expect(result.map((f) => f.kind)).toEqual([
-      'cli_self_update_available',
       'no_servers_configured',
       'server_profile_missing',
       'automatic_startup_foreign_home',
@@ -141,7 +139,7 @@ describe('filterFindingsForTargetServer', () => {
 
   it('drops local-relay findings (orthogonal to single-server scope)', () => {
     const findings: RepairFinding[] = [
-      { kind: 'local_relay_lane_missing', severity: 'info', autoApplyWithoutPrompt: false, targetReleaseChannel: 'dev', installed: [] },
+      { kind: 'local_relay_off_channel_leftovers', severity: 'info', autoApplyWithoutPrompt: false, currentChannelEntry: { releaseChannel: 'dev', ringId: 'publicdev', mode: 'user', version: null, serviceActive: false, serviceEnabled: false, healthy: null, relayUrl: null, port: null, installRoot: null }, leftovers: [] },
     ];
     const result = filterFindingsForTargetServer(findings, {
       targetServerId: 'target-id',

@@ -4,6 +4,7 @@ import {
   ensureMemoryIndexQueueSchema,
 } from './queue/memoryIndexQueueDb';
 import type { MemoryIndexQueueDbHandle } from './queue/memoryIndexQueueTypes';
+import { createSessionSourceDb, ensureSessionSourceSchema, type SessionSourceDbHandle } from './sessionSource';
 
 export type MemorySearchScope =
   | Readonly<{ type: 'global' }>
@@ -41,14 +42,15 @@ export type SummaryShardIndexDbHandle = Readonly<{
     entities: ReadonlyArray<string>;
     decisions: ReadonlyArray<string>;
   }>) => void;
-  search: (args: Readonly<{ query: string; scope: MemorySearchScope; maxResults: number }>) => SummaryShardSearchHit[];
-  getSummaryIndexStats: () => SummaryIndexStats;
+  search: (args: Readonly<{ query: string; scope: MemorySearchScope; maxResults: number; sourceMachineId?: string }>) => SummaryShardSearchHit[];
+  getSummaryIndexStats: (sourceMachineId?: string) => SummaryIndexStats;
   getLatestShardSeqTo: (args: Readonly<{ sessionId: string }>) => number;
   getSessionCursors: (args: Readonly<{ sessionId: string; nowMs: number }>) => Readonly<{
     lastObservedSeq: number;
     lastHintedSeq: number;
     lastDeepIndexedSeq: number;
     consecutiveDeepFailures: number;
+    nextHintEligibleAtMs: number;
     nextDeepEligibleAtMs: number;
   }>;
   trySeedSessionCursorsIfMissing: (args: Readonly<{
@@ -66,7 +68,7 @@ export type SummaryShardIndexDbHandle = Readonly<{
   deleteOldestSummaryShards: (args: Readonly<{ limit: number }>) => number;
   checkpointAndVacuum: () => void;
   close: () => void;
-}> & MemoryIndexQueueDbHandle;
+}> & MemoryIndexQueueDbHandle & SessionSourceDbHandle;
 
 function normalizeQuery(raw: string): string {
   return String(raw ?? '')
@@ -174,26 +176,14 @@ function migrateV1ToV2(db: SqliteDatabaseSync): void {
 function ensureSchema(db: SqliteDatabaseSync): void {
   const versionRow = db.prepare('PRAGMA user_version').get() as any;
   const userVersion = typeof versionRow?.user_version === 'number' ? versionRow.user_version : 0;
-  if (userVersion === 0) {
+  if (userVersion >= 0 && userVersion <= 4) {
+    if (userVersion === 1) migrateV1ToV2(db);
     ensureSchemaV2(db);
     ensureMemoryIndexQueueSchema(db);
-    db.exec('PRAGMA user_version=3');
-    return;
-  }
-  if (userVersion === 1) {
-    migrateV1ToV2(db);
-    ensureMemoryIndexQueueSchema(db);
-    db.exec('PRAGMA user_version=3');
-    return;
-  }
-  if (userVersion === 2) {
-    ensureMemoryIndexQueueSchema(db);
-    db.exec('PRAGMA user_version=3');
-    return;
-  }
-  if (userVersion === 3) {
-    ensureSchemaV2(db);
-    ensureMemoryIndexQueueSchema(db);
+    // Existing rows stay intact and unsearchable by machine until their source is verified.
+    // A predecessor daemon rejects version 4 rather than serving mixed rows after rollback.
+    ensureSessionSourceSchema(db);
+    db.exec('PRAGMA user_version=4');
     return;
   }
   throw new Error(`Unsupported memory DB schema version: ${userVersion}`);
@@ -235,10 +225,17 @@ export function openSummaryShardIndexDb(args: Readonly<{ dbPath: string }>): Sum
       COUNT(*) AS lightShardCount,
       COUNT(DISTINCT sessionId) AS searchableSessionCount,
       MAX(createdAtToMs) AS latestIndexedMessageAtMs
-    FROM summary_shards;
+    FROM summary_shards
+    WHERE (? IS NULL OR sessionId IN (SELECT sessionId FROM memory_session_sources WHERE sourceMachineId = ?));
   `);
-  const summaryTermCountStmt = db.prepare(`SELECT COUNT(*) AS lightTermCount FROM summary_terms;`);
-  const summaryLastIndexedAtStmt = db.prepare(`SELECT MAX(updatedAtMs) AS lastIndexedAtMs FROM session_cursors;`);
+  const summaryTermCountStmt = db.prepare(`
+    SELECT COUNT(*) AS lightTermCount FROM summary_terms t JOIN summary_shards s ON s.shardId = t.shardId
+    WHERE (? IS NULL OR s.sessionId IN (SELECT sessionId FROM memory_session_sources WHERE sourceMachineId = ?));
+  `);
+  const summaryLastIndexedAtStmt = db.prepare(`
+    SELECT MAX(updatedAtMs) AS lastIndexedAtMs FROM session_cursors
+    WHERE (? IS NULL OR sessionId IN (SELECT sessionId FROM memory_session_sources WHERE sourceMachineId = ?));
+  `);
 
   const ensureCursorStmt = db.prepare(`INSERT OR IGNORE INTO session_cursors (sessionId, updatedAtMs) VALUES (?, ?);`);
   const getCursorStmt = db.prepare(`
@@ -363,6 +360,7 @@ export function openSummaryShardIndexDb(args: Readonly<{ dbPath: string }>): Sum
   const queueDb = createMemoryIndexQueueDb(db);
 
   return {
+    ...createSessionSourceDb(db, 'summary_shards'),
     init: () => {
       // Schema is ensured at open time; keep init() for call-site symmetry.
     },
@@ -390,7 +388,7 @@ export function openSummaryShardIndexDb(args: Readonly<{ dbPath: string }>): Sum
         insertTermStmt.run(term, shardId);
       }
     },
-    search: ({ query, scope, maxResults }) => {
+    search: ({ query, scope, maxResults, sourceMachineId }) => {
       const normalized = normalizeQuery(query);
       if (!normalized) return [];
 
@@ -412,6 +410,7 @@ export function openSummaryShardIndexDb(args: Readonly<{ dbPath: string }>): Sum
           JOIN summary_shards s ON s.shardId = t.shardId
         WHERE t.term IN (${placeholders})
           ${scope.type === 'session' ? 'AND s.sessionId = ?' : ''}
+          ${sourceMachineId !== undefined ? 'AND s.sessionId IN (SELECT sessionId FROM memory_session_sources WHERE sourceMachineId = ?)' : ''}
         GROUP BY s.shardId
         ORDER BY hitCount DESC, s.createdAtToMs DESC
         LIMIT ?;
@@ -419,6 +418,7 @@ export function openSummaryShardIndexDb(args: Readonly<{ dbPath: string }>): Sum
       const stmt = db.prepare(sql);
       const params: any[] = [...terms];
       if (scope.type === 'session') params.push(scope.sessionId);
+      if (sourceMachineId !== undefined) params.push(sourceMachineId);
       params.push(limit);
       const rows = stmt.all(...params) as any[];
 
@@ -441,10 +441,11 @@ export function openSummaryShardIndexDb(args: Readonly<{ dbPath: string }>): Sum
         } satisfies SummaryShardSearchHit];
       });
     },
-    getSummaryIndexStats: () => {
-      const stats = summaryIndexStatsStmt.get() as any;
-      const termStats = summaryTermCountStmt.get() as any;
-      const cursorStats = summaryLastIndexedAtStmt.get() as any;
+    getSummaryIndexStats: (sourceMachineId) => {
+      const source = sourceMachineId ?? null;
+      const stats = summaryIndexStatsStmt.get(source, source) as any;
+      const termStats = summaryTermCountStmt.get(source, source) as any;
+      const cursorStats = summaryLastIndexedAtStmt.get(source, source) as any;
       return {
         lightShardCount: intOrZero(stats?.lightShardCount),
         lightTermCount: intOrZero(termStats?.lightTermCount),
@@ -467,6 +468,7 @@ export function openSummaryShardIndexDb(args: Readonly<{ dbPath: string }>): Sum
           lastHintedSeq: 0,
           lastDeepIndexedSeq: 0,
           consecutiveDeepFailures: 0,
+          nextHintEligibleAtMs: 0,
           nextDeepEligibleAtMs: 0,
         };
       }
@@ -478,6 +480,8 @@ export function openSummaryShardIndexDb(args: Readonly<{ dbPath: string }>): Sum
         lastDeepIndexedSeq: typeof row?.lastDeepIndexedSeq === 'number' ? Math.max(0, Math.trunc(row.lastDeepIndexedSeq)) : 0,
         consecutiveDeepFailures:
           typeof row?.consecutiveDeepFailures === 'number' ? Math.max(0, Math.trunc(row.consecutiveDeepFailures)) : 0,
+        nextHintEligibleAtMs:
+          typeof row?.nextHintEligibleAtMs === 'number' ? Math.max(0, Math.trunc(row.nextHintEligibleAtMs)) : 0,
         nextDeepEligibleAtMs:
           typeof row?.nextDeepEligibleAtMs === 'number' ? Math.max(0, Math.trunc(row.nextDeepEligibleAtMs)) : 0,
       };

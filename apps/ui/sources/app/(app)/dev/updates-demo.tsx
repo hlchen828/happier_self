@@ -6,13 +6,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import { UpdatesContent } from '@/components/updates/UpdatesContent';
 import { UpdatesPopoverButton } from '@/components/updates/UpdatesPopoverButton';
 import { Text } from '@/components/ui/text/Text';
-import type { DesktopUpdaterSnapshot } from '@/desktop/updates/desktopUpdater';
-import { buildAppUpdateItem } from '@/updates/items/buildAppUpdateItem';
 import {
     buildAgentCliUpdateItem,
     buildInstallableUpdateItem,
-    buildRemoteCliUpdateItem,
-    buildThisComputerCliUpdateItem,
 } from '@/updates/items/buildMachineUpdateItems';
 import { buildUpdatesSummary, type UpdatesSummary } from '@/updates/items/buildUpdatesSummary';
 import type { UpdatesContentModel, UpdatesGroup } from '@/updates/useUpdatesContentModel';
@@ -26,39 +22,7 @@ type DemoState = 'available' | 'downloading' | 'ready' | 'failed' | 'checking';
 
 const IDLE = { running: false, step: null, errorMessage: null } as const;
 
-function desktopSnapshot(state: DemoState): DesktopUpdaterSnapshot {
-    const base: DesktopUpdaterSnapshot = {
-        phase: 'available',
-        version: '0.2.14',
-        currentVersion: '0.2.13',
-        downloadPercent: null,
-        failure: null,
-        skipped: false,
-        refreshing: false,
-        checkedAt: Date.now() - 2 * 60 * 60 * 1000,
-    };
-    if (state === 'downloading') return { ...base, phase: 'downloading', downloadPercent: 42 };
-    if (state === 'ready') return { ...base, phase: 'ready' };
-    if (state === 'failed') return { ...base, phase: 'failed', failure: 'download' };
-    return base;
-}
-
 function buildDemoGroups(state: DemoState): UpdatesGroup[] {
-    const app = buildAppUpdateItem({
-        platformOs: 'web',
-        desktopHost: true,
-        title: 'Happier',
-        native: { updateUrl: null, required: false },
-        webUiUpdateAvailable: false,
-        desktop: desktopSnapshot(state),
-        ota: { isDownloading: false, downloadProgress: null, isUpdatePending: false },
-    }).item;
-    const thisCli = buildThisComputerCliUpdateItem({
-        machineId: 'laptop',
-        title: 'Happier CLI',
-        facts: { currentVersion: '0.2.13', latestVersion: '0.2.14', managed: true, updateCommand: null },
-        task: IDLE,
-    });
     const claude = buildAgentCliUpdateItem({
         machineId: 'laptop',
         agentId: 'claude',
@@ -88,48 +52,11 @@ function buildDemoGroups(state: DemoState): UpdatesGroup[] {
         },
         task: IDLE,
     });
-    const remote = buildRemoteCliUpdateItem({
-        machineId: 'studio',
-        title: 'Happier CLI',
-        online: true,
-        platform: 'darwin',
-        happyCliVersion: '0.2.12',
-        facts: {
-            currentVersion: '0.2.12',
-            latestVersion: '0.2.14',
-            channel: 'stable',
-            installSource: 'managed',
-            updateCommand: 'happier self update',
-            canUpdateRemotely: true,
-            lastUpdate: { targetVersion: '0.2.14', outcome: 'pendingReconnect', at: Date.now(), message: null },
-        },
-        remoteUpdateAdvertised: true,
-        task: IDLE,
-    });
-    const offline = buildRemoteCliUpdateItem({
-        machineId: 'nas', title: 'Happier CLI', online: false, platform: 'linux', happyCliVersion: '0.2.11',
-        facts: { currentVersion: '0.2.11', latestVersion: '0.2.14', channel: 'stable', installSource: 'managed', updateCommand: 'happier self update', canUpdateRemotely: true, lastUpdate: null },
-        remoteUpdateAdvertised: null,
-        task: IDLE,
-    });
-    const windows = buildRemoteCliUpdateItem({
-        machineId: 'windows', title: 'Happier CLI', online: true, platform: 'win32', happyCliVersion: '0.2.16-dev.9',
-        facts: {
-            currentVersion: '0.2.16-dev.9', latestVersion: '0.2.16-dev.9', channel: 'dev',
-            installSource: 'managed', updateCommand: 'hdev self update', canUpdateRemotely: false, lastUpdate: null,
-        },
-        remoteUpdateAdvertised: false,
-        task: IDLE,
-    });
     return [
-        { id: 'app', kind: 'app', machineName: null, machineId: null, online: true, items: [app] },
         {
             id: 'thisComputer', kind: 'thisComputer', machineName: 'MacBook-Pro', machineId: 'laptop', online: true,
-            items: [thisCli, claude, codex, gh].filter((item): item is NonNullable<typeof item> => item != null),
+            items: [claude, codex, gh].filter((item): item is NonNullable<typeof item> => item != null),
         },
-        { id: 'machine:studio', kind: 'machine', machineName: 'Studio-Mac-mini', machineId: 'studio', online: true, items: [remote] },
-        { id: 'machine:windows', kind: 'machine', machineName: 'Windows', machineId: 'windows', online: true, items: [windows] },
-        { id: 'machine:nas', kind: 'machine', machineName: 'nas.local', machineId: 'nas', online: false, items: [offline] },
     ];
 }
 
@@ -157,14 +84,12 @@ export default function UpdatesDemoScreen() {
             groups,
             checkedAt: Date.now() - 2 * 60 * 60 * 1000,
             uncheckedMachineCount: 0,
-            sessionsRunningOn: new Set(),
             runItem: asyncNoop,
             updateAll: asyncNoop,
             stopAfterCurrent: noop,
             batch: null,
             checking: state === 'checking',
             checkNow: noop,
-            skipAppVersion: null,
             openWhatsNew: noop,
             whatsNewUnread: false,
         };

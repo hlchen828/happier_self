@@ -155,7 +155,7 @@ posixOnly('a happier this app did not install (R12)', () => {
         }
     });
 
-    it('names an npm global install by its real package name, with the commands that remove and update it', async () => {
+    it('names an npm global install by its real package name without advertising an upgrade', async () => {
         const homeDir = await createHome();
         const prefix = join(homeDir, 'npm-global');
         const packageRoot = join(prefix, 'lib', 'node_modules', '@happier-dev', 'cli');
@@ -169,7 +169,7 @@ posixOnly('a happier this app did not install (R12)', () => {
             kind: 'npm',
             packageName: '@happier-dev/cli',
             removalCommand: 'npm uninstall -g @happier-dev/cli',
-            updateCommand: 'npm install -g @happier-dev/cli@latest',
+            updateCommand: null,
         });
     });
 
@@ -189,6 +189,7 @@ posixOnly('a happier this app did not install (R12)', () => {
             kind: 'npm',
             packageName: '@happier-dev/cli',
             removalCommand: 'npm uninstall -g @happier-dev/cli',
+            updateCommand: null,
         });
     });
 
@@ -205,7 +206,7 @@ posixOnly('a happier this app did not install (R12)', () => {
             kind: 'brew',
             formula: 'happier',
             removalCommand: 'brew uninstall happier',
-            updateCommand: 'brew upgrade happier',
+            updateCommand: null,
             // The origin reads the resolved path, so macOS temp dirs appear under /private.
             optPath: join(realpathSync(homeDir), 'homebrew', 'opt', 'happier', 'bin', 'happier'),
         });

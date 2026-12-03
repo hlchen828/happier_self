@@ -28,7 +28,15 @@ vi.mock('expo-clipboard', () => ({
 const crashRuntime = vi.hoisted(() => ({ version: '0.2.crashing-frontend' }));
 vi.mock('expo-constants', () => ({ default: { get expoConfig() { return { version: crashRuntime.version }; } } }));
 vi.mock('expo-application', () => ({ nativeApplicationVersion: null, nativeBuildVersion: null, applicationId: null }));
-vi.mock('expo-updates', () => ({ updateId: 'crashing-update', runtimeVersion: 'crashing-runtime', createdAt: null, channel: null, isEmbeddedLaunch: false }));
+const reloadBoundary = vi.hoisted(() => ({
+  nativeReload: vi.fn(async () => {}),
+  otaCheck: vi.fn(), otaFetch: vi.fn(), otaReload: vi.fn(),
+}));
+vi.mock('expo', () => ({ reloadAppAsync: reloadBoundary.nativeReload }));
+vi.mock('expo-updates', () => ({
+  updateId: 'crashing-update', runtimeVersion: 'crashing-runtime', createdAt: null, channel: null, isEmbeddedLaunch: false,
+  checkForUpdateAsync: reloadBoundary.otaCheck, fetchUpdateAsync: reloadBoundary.otaFetch, reloadAsync: reloadBoundary.otaReload,
+}));
 
 const saved = new Map<string, string>();
 beforeEach(() => {
@@ -47,6 +55,29 @@ async function flushPromises(): Promise<void> {
 }
 
 describe('AppCrashRecoveryBoundary', () => {
+  it.each(['web', 'ios', 'android'])('refreshes the current %s app after a crash without checking or activating OTA', async (os) => {
+    const { Platform } = await import('react-native');
+    const platform = Platform as { OS: string };
+    const originalOs = platform.OS;
+    const webReload = vi.fn();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    reloadBoundary.nativeReload.mockClear();
+    reloadBoundary.otaCheck.mockClear(); reloadBoundary.otaFetch.mockClear(); reloadBoundary.otaReload.mockClear();
+    vi.stubGlobal('window', { location: { reload: webReload } });
+    platform.OS = os;
+    try {
+      const { reloadApp } = await import('@/utils/system/reloadApp');
+      const { AppCrashRecoveryBoundary } = await import('@/components/appShell/AppCrashRecoveryBoundary');
+      const Thrower = () => { throw new Error('restart current bundle'); };
+      const screen = await renderScreen(<AppCrashRecoveryBoundary onRestart={reloadApp}><Thrower /></AppCrashRecoveryBoundary>);
+      await screen.pressByTestIdAsync('app-crash-restart');
+      expect(webReload).toHaveBeenCalledTimes(os === 'web' ? 1 : 0);
+      expect(reloadBoundary.nativeReload).toHaveBeenCalledTimes(os === 'web' ? 0 : 1);
+      expect(reloadBoundary.otaCheck).not.toHaveBeenCalled();
+      expect(reloadBoundary.otaFetch).not.toHaveBeenCalled();
+      expect(reloadBoundary.otaReload).not.toHaveBeenCalled();
+    } finally { platform.OS = originalOs; consoleError.mockRestore(); }
+  });
   it('renders children when no error is thrown', async () => {
     const { AppCrashRecoveryBoundary } = await import('@/components/appShell/AppCrashRecoveryBoundary');
     const screen = await renderScreen(<AppCrashRecoveryBoundary onRestart={() => {}}>

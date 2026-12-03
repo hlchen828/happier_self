@@ -20,17 +20,17 @@ const TAURI_RELEASE_ENVIRONMENTS = formatPublicReleaseChannelChoices({
 
 export const COMMAND_HELP_TAURI = {
   'tauri-validate-updater-pubkey': {
-    summary: 'Validate that the Tauri updater public key matches the configured signing key.',
+    summary: 'Validate that desktop updater configuration is absent.',
     usage: 'node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path <path> [--dry-run]',
     options: ['--config-path <path>            Required.', '--dry-run'],
-    bullets: ['Run this when rotating signing keys or updating the updater config.'],
+    bullets: ['Custom desktop builds prohibit updater configuration and require no updater key.'],
     examples: [
       'node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path apps/ui/src-tauri/tauri.conf.json',
     ],
   },
 
   'tauri-prepare-assets': {
-    summary: 'Prepare Tauri publish assets (merge UI web + updater artifacts into publish dir).',
+    summary: 'Prepare manual desktop deployment assets without updater feeds.',
     usage:
       `node scripts/pipeline/run.mjs tauri-prepare-assets --environment <${TAURI_RELEASE_ENVIRONMENTS}> --repo <owner/repo> --ui-version <semver> [--artifacts-dir <dir>] [--publish-dir <dir>]`,
     options: [
@@ -44,12 +44,12 @@ export const COMMAND_HELP_TAURI = {
       '--keychain-service <name>          (default: happier/pipeline).',
       '--keychain-account <name>',
     ],
-    bullets: ['Used by desktop release workflows before publishing updater releases.'],
+    bullets: ['Used by desktop release workflows to collect manual installer downloads.'],
     examples: ['node scripts/pipeline/run.mjs tauri-prepare-assets --environment dev --repo happier-dev/happier --ui-version 0.1.0'],
   },
 
   'tauri-build-updater-artifacts': {
-    summary: 'Build Tauri updater artifacts (desktop binaries + signatures).',
+    summary: 'Build desktop binaries and ordinary installers without updater artifacts.',
     usage:
       `node scripts/pipeline/run.mjs tauri-build-updater-artifacts --environment <${TAURI_RELEASE_ENVIRONMENTS}> [--build-version <semver>] [--tauri-target <target>] [--ui-dir <dir>]`,
     options: [
@@ -64,7 +64,7 @@ export const COMMAND_HELP_TAURI = {
       '--keychain-service <name>          (default: happier/pipeline).',
       '--keychain-account <name>',
     ],
-    bullets: ['Requires TAURI_SIGNING_PRIVATE_KEY (and Apple signing/notarization secrets for macOS).'],
+    bullets: ['No Tauri updater signing key is required. Apple signing/notarization credentials remain applicable to macOS.'],
     examples: ['node scripts/pipeline/run.mjs tauri-build-updater-artifacts --environment dev --build-version 0.1.0-dev.123 --ui-dir apps/ui'],
   },
 
@@ -109,19 +109,8 @@ export const COMMAND_HELP_TAURI = {
     examples: ['node scripts/pipeline/run.mjs tauri-notarize-macos-artifacts --ui-dir apps/ui'],
   },
 
-  'tauri-sign-updater-artifacts': {
-    summary: 'Replace updater signature files using the configured Tauri private key.',
-    usage: 'node scripts/pipeline/run.mjs tauri-sign-updater-artifacts [--ui-dir <dir>] [--tauri-target <target>]',
-    options: [
-      '--ui-dir <dir>                    (default: apps/ui).',
-      '--tauri-target <target>           Optional.',
-    ],
-    bullets: ['Requires TAURI_SIGNING_PRIVATE_KEY and rewrites signatures for existing updater bundles.'],
-    examples: ['node scripts/pipeline/run.mjs tauri-sign-updater-artifacts --ui-dir apps/ui'],
-  },
-
   'tauri-collect-updater-artifacts': {
-    summary: 'Collect/normalize updater artifacts into a directory for publishing.',
+    summary: 'Collect ordinary desktop installers without updater signatures.',
     usage:
       `node scripts/pipeline/run.mjs tauri-collect-updater-artifacts --environment <${TAURI_RELEASE_ENVIRONMENTS}> --platform-key <key> --ui-version <semver> [--tauri-target <target>] [--ui-dir <dir>]`,
     options: [

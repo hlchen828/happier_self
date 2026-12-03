@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 
 import { SystemTaskSpecSchema } from '@happier-dev/protocol';
 import {
-  createRelayRuntimeInstallOrUpdateTaskKind,
   createRelayRuntimeStartTaskKind,
   createRelayRuntimeStatusTaskKind,
   createRelayRuntimeStopTaskKind,
@@ -10,16 +9,11 @@ import {
   type RelayRuntimeTaskParams,
 } from '@happier-dev/cli-common/systemTasks';
 import {
-  installOrUpdateLiveRelayRuntime,
   readLiveRelayRuntimeStatus,
   startLiveRelayRuntime,
   stopLiveRelayRuntime,
 } from './relayRuntime/liveRelayRuntime';
 import { createLiveRemoteSshBootstrapTaskKind } from './ssh/liveRemoteSshBootstrap';
-import { CLI_UPDATE_SYSTEM_TASK_KIND, createCliUpdateRemoteTaskKind } from './kinds/cliUpdateRemote';
-import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
-import { configuration } from '@/configuration';
-import { projectPath } from '@/projectPath';
 import { createSystemTasksRunner } from './systemTasksRunner';
 
 function requireLocalRelayRuntimeParams(params: RelayRuntimeTaskParams): Readonly<{
@@ -75,24 +69,6 @@ export function getLiveSystemTasksRunnerAdapter(): SystemTasksRunnerAdapter {
   const runner = createSystemTasksRunner({
     kinds: {
       'remote.ssh.bootstrapMachine.v1': createLiveRemoteSshBootstrapTaskKind(),
-      [CLI_UPDATE_SYSTEM_TASK_KIND]: createCliUpdateRemoteTaskKind({
-        readFacts: readCliUpdateFactsForThisCli,
-        publicReleaseRing: configuration.publicReleaseRing,
-        script: process.argv[1] ?? process.execPath,
-        cwd: projectPath(),
-        logsDir: configuration.logsDir,
-      }),
-      'relay.runtime.installOrUpdate.v1': createRelayRuntimeInstallOrUpdateTaskKind({
-        installOrUpdate: async (params) => {
-          const localParams = requireLocalRelayRuntimeParams(params);
-          await installOrUpdateLiveRelayRuntime(localParams);
-          const status = await readLiveRelayRuntimeSnapshot(params);
-          return {
-            relayUrl: status.baseUrl,
-            mode: params.mode === 'system' ? 'system' : 'user',
-          };
-        },
-      }),
       'relay.runtime.start.v1': createRelayRuntimeStartTaskKind({
         control: async (params) => {
           const localParams = requireLocalRelayRuntimeParams(params);

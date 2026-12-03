@@ -597,6 +597,32 @@ describe('startExecutionRun', () => {
         }));
     });
 
+    it('negotiates wait fields before admitting a correlated start and does not downgrade failed probes', async () => {
+        const request = { intent: 'delegate', startRequestId: 'same-start' };
+        const context = { token: 'synthetic-token', sessionId: 'sess-1', ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const } };
+        const starts: unknown[] = [];
+        let capability: unknown = { protocolVersion: 1, results: { 'tool.executionRuns': { ok: true, checkedAt: 1, data: {} } } };
+        callSessionRpc.mockImplementation(async (args) => {
+            if (args.method === 'sess-1:capabilities.detect') return capability;
+            starts.push(args.request);
+            return { runId: 'same-run', callId: 'same-call', sidechainId: 'same-side' };
+        });
+        for (const observation of [{}, { waitForCompletion: true, waitTimeoutSeconds: 1 }, { waitForCompletion: true, waitTimeoutSeconds: 12 }]) {
+            expect(await startExecutionRun({ ...context, request: { ...request, ...observation } })).toMatchObject({ ok: true, data: { runId: 'same-run' } });
+        }
+        expect(starts).toEqual([request, request, request]);
+        capability = { protocolVersion: 1, results: { 'tool.executionRuns': { ok: true, checkedAt: 1, data: { supportsStartAndWait: true } } } };
+        await startExecutionRun({ ...context, request: { ...request, waitForCompletion: true, waitTimeoutSeconds: 12 } });
+        expect(starts[3]).toMatchObject({ ...request, waitForCompletion: true, waitTimeoutSeconds: 12 });
+        capability = { protocolVersion: 1, results: { 'tool.executionRuns': { ok: false, checkedAt: 1, error: { code: 'detect-failed', message: 'synthetic detect failure' } } } };
+        await expect(startExecutionRun({ ...context, request: { ...request, waitForCompletion: true } })).rejects.toThrow('synthetic detect failure');
+        expect(starts).toHaveLength(4);
+        callSessionRpc.mockImplementation(async () => { throw new Error('probe transport unavailable'); });
+        await expect(startExecutionRun({ ...context, request: { ...request, waitForCompletion: true } })).rejects.toThrow('probe transport unavailable');
+        expect(starts).toHaveLength(4);
+        expect(listExecutionRunMarkers).not.toHaveBeenCalled();
+    });
+
     it('reports protocol unsupported when a live runtime lacks the start method', async () => {
         callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
 

@@ -3,6 +3,7 @@ import { db } from "@/storage/db";
 import { z } from "zod";
 import { logPublicShareAccess, getUserAgent } from "@/app/share/accessLogger";
 import { PROFILE_SELECT, toShareUserProfile } from "@/app/share/types";
+import { isSessionSharingEnabled } from "@/app/account/managedAccounts/policy";
 import { createHash } from "crypto";
 import { auth } from "@/app/auth/auth";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -119,7 +120,8 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                 }
             });
 
-            if (!publicShare) {
+            // Re-evaluate current policy for persisted links, before consent, keys or transcript disclosure.
+            if (!isSessionSharingEnabled() || !publicShare) {
                 return { error: 'Public share not found or expired' };
             }
 
@@ -302,7 +304,8 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                 }
             });
 
-            if (!publicShare) {
+            // Re-evaluate current policy for persisted links, before consent, keys or transcript disclosure.
+            if (!isSessionSharingEnabled() || !publicShare) {
                 return { error: 'Public share not found or expired' };
             }
 

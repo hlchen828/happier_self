@@ -1,13 +1,51 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_MEMORY_SETTINGS } from '@/settings/memorySettings';
 import type { SessionSummaryShardV1, SessionSynopsisV1 } from '@happier-dev/protocol';
 
 import { openSummaryShardIndexDb } from './summaryShardIndexDb';
 import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
 
 describe('syncMemoryHintsForSessionsOnce', () => {
+  it.each(['committed', 'transcript'] as const)('requeues a failed %s read and honors existing hint backoff', async (failedBoundary) => {
+    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
+    const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-read-retry-'));
+    const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
+    tier1.init();
+    let now = 5000;
+    let unavailable = true;
+    const fetchCommittedSummaryShards = vi.fn(async () => {
+      if (unavailable && failedBoundary === 'committed') throw new Error('synthetic unavailable');
+      return [];
+    });
+    const fetchRecentDecryptedRows = vi.fn(async () => {
+      if (unavailable && failedBoundary === 'transcript') throw new Error('synthetic unavailable');
+      return [{ seq: 1, createdAtMs: 1000, role: 'user', content: { type: 'text', text: 'sentinel recovered' } }] satisfies DecryptedTranscriptRow[];
+    });
+    const sync = () => syncMemoryHintsForSessionsOnce({
+      sessionIds: ['local'], tier1,
+      settings: { ...DEFAULT_MEMORY_SETTINGS, enabled: true, indexMode: 'hints', backfillPolicy: 'all_history',
+        hints: { ...DEFAULT_MEMORY_SETTINGS.hints, updateMode: 'continuous', failureBackoffBaseMs: 100, failureBackoffMaxMs: 100 } },
+      now: () => now, fetchCommittedSummaryShards, fetchRecentDecryptedRows,
+      runSummarizer: async () => JSON.stringify({ shard: { v: 1, seqFrom: 1, seqTo: 1,
+        createdAtFromMs: 1000, createdAtToMs: 1000, summary: 'sentinel recovered', keywords: ['sentinel'], entities: [], decisions: [] }, synopsis: null }),
+      commitArtifacts: async () => {},
+    });
+    try {
+      expect(await sync()).toEqual(['local']);
+      unavailable = false;
+      const beforeBackoff = fetchCommittedSummaryShards.mock.calls.length + fetchRecentDecryptedRows.mock.calls.length;
+      now += 50;
+      expect(await sync()).toEqual(['local']);
+      expect(fetchCommittedSummaryShards.mock.calls.length + fetchRecentDecryptedRows.mock.calls.length).toBe(beforeBackoff);
+      now += 50;
+      expect(await sync()).toEqual([]);
+      expect(tier1.search({ query: 'sentinel', scope: { type: 'global' }, maxResults: 10 })).toHaveLength(1);
+    } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('keeps committed summary system records ahead of same-range legacy transcript artifacts', async () => {
     const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
 

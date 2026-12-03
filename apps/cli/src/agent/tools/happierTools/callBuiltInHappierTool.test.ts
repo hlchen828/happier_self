@@ -4,8 +4,9 @@ const resolveSessionTransportContext = vi.fn();
 const updateSessionMetadataWithRetry = vi.fn();
 const startExecutionRun = vi.fn();
 const callMachineRpc = vi.fn();
-const createCliActionExecutor = vi.fn((..._args: unknown[]) => ({
+const createCliActionExecutor = vi.fn<typeof import('@/session/actions/createCliActionExecutor').createCliActionExecutor>(() => ({
   execute,
+  prepare: vi.fn(),
 }));
 const execute = vi.fn();
 
@@ -82,7 +83,7 @@ describe('callBuiltInHappierTool', () => {
     );
   });
 
-  it('dispatches trusted session-agent bridge calls on the agent surface with session machine context', async () => {
+  it('dispatches session-agent bridge calls on the agent surface with session machine context', async () => {
     resolveSessionTransportContext.mockResolvedValueOnce({
       ok: true,
       sessionId: 'sess-1',
@@ -102,8 +103,8 @@ describe('callBuiltInHappierTool', () => {
       sessionId: 'sess-1',
       toolName: 'action_execute',
       args: {
-        actionId: 'memory.search',
-        input: { query: { v: 1, query: 'bridge', scope: { type: 'global' }, mode: 'hints' } },
+        actionId: 'session.status.get',
+        input: {},
       },
       invocation: 'session_agent_bridge',
       toolCallId: 'pi-tool-call-1',
@@ -111,8 +112,8 @@ describe('callBuiltInHappierTool', () => {
 
     expect(result).toEqual({ ok: true, result: { matches: [] } });
     expect(execute).toHaveBeenCalledWith(
-      'memory.search',
-      expect.objectContaining({ machineId: 'machine-1' }),
+      'session.status.get',
+      expect.objectContaining({ sessionId: 'sess-1' }),
       expect.objectContaining({
         defaultSessionId: 'sess-1',
         defaultSessionMachineId: 'machine-1',
@@ -128,20 +129,28 @@ describe('callBuiltInHappierTool', () => {
       }),
     );
 
-    callMachineRpc.mockResolvedValueOnce({ v: 1, ok: true, hits: [] });
-    const memoryDeps = createCliActionExecutor.mock.calls.at(-1)?.[1] as {
-      daemonMemorySearch: (args: unknown) => Promise<unknown>;
-    };
-    await expect(memoryDeps.daemonMemorySearch({
-      machineId: 'machine-1',
-      query: { v: 1, query: 'bridge', scope: { type: 'global' }, mode: 'hints' },
-    })).resolves.toEqual({ v: 1, ok: true, hits: [] });
-    expect(callMachineRpc).toHaveBeenCalledWith({
-      credentials: expect.objectContaining({ token: 'token' }),
-      machineId: 'machine-1',
-      method: 'daemon.memory.search',
-      request: { v: 1, query: 'bridge', scope: { type: 'global' }, mode: 'hints' },
-    });
+  });
+
+  it.each([
+    ['memory.search', { machineId: 'machine-B', query: { v: 1, query: 'private', scope: { type: 'global' }, mode: 'hints' } }],
+    ['memory.get_window', { machineId: 'machine-B', sessionId: 'private-session', seqFrom: 1, seqTo: 2 }],
+    ['memory.ensure_up_to_date', { machineId: 'machine-B' }],
+  ] as const)('refuses %s through the real tool action executor without trusted human binding', async (actionId, input) => {
+    const actual = await vi.importActual<typeof import('@/session/actions/createCliActionExecutor')>('@/session/actions/createCliActionExecutor');
+    const { callBuiltInHappierTool } = await import('./callBuiltInHappierTool');
+    callMachineRpc.mockResolvedValue({ v: 1, ok: true, hits: [], messages: [] });
+    for (const invocation of ['session_agent_bridge', 'cli'] as const) {
+      createCliActionExecutor.mockImplementationOnce(actual.createCliActionExecutor);
+      const result = await callBuiltInHappierTool({
+        credentials: { token: 'host-credential', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
+        sessionId: 'sess-1',
+        toolName: 'action_execute',
+        args: { actionId, input },
+        invocation,
+      });
+      expect(result.ok).toBe(false);
+      expect(callMachineRpc).not.toHaveBeenCalled();
+    }
   });
 
   it('rejects session-agent bridge calls when session permission metadata cannot be decrypted', async () => {
@@ -210,11 +219,6 @@ describe('callBuiltInHappierTool', () => {
           id: 'sess-1',
           metadata: { summary: { text: 'Old title' } },
         },
-      }),
-      expect.objectContaining({
-        daemonMemorySearch: expect.any(Function),
-        daemonMemoryGetWindow: expect.any(Function),
-        daemonMemoryEnsureUpToDate: expect.any(Function),
       }),
     );
   });

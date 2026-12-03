@@ -78,6 +78,9 @@ export async function handleUpdateAccountSocketUpdate(params: {
             accountUpdate.connectedServicesV2 !== undefined
                 ? accountUpdate.connectedServicesV2
                 : currentProfile.connectedServicesV2,
+        memorySearchEnabled: typeof accountUpdate.memorySearchEnabled === 'boolean'
+            ? accountUpdate.memorySearchEnabled
+            : currentProfile.memorySearchEnabled,
         timestamp: updateCreatedAt, // Update timestamp to latest
     };
 

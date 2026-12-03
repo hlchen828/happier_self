@@ -1,10 +1,16 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash } from "crypto";
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { publicShareRoutes } from "./publicShareRoutes";
+import { canManageSharing, isSessionOwner } from "@/app/share/accessControl";
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { auth } from "@/app/auth/auth";
+import { disableAccount } from "@/app/auth/accountDisable";
+import { enableAuthentication } from "../../utils/enableAuthentication";
 
 function currentPublicShareEncryptedDataKey(): Uint8Array<ArrayBuffer> {
     const serializedPayload = JSON.stringify({
@@ -21,6 +27,7 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-public-share-plain-",
+            env: { HAPPIER_ADMIN_PUBLIC_KEY: "" },
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
@@ -29,6 +36,167 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
+    async function seedMachineSession(tag: string, encryptionMode: "plain" | "e2ee" = "plain") {
+        const owner = await db.account.create({ data: { publicKey: `pk_${tag}`, managedRole: "machine" } });
+        const machine = await db.machine.create({ data: {
+            id: `machine_${tag}`, accountId: owner.id, managedIdentityAccountId: owner.id, metadata: "synthetic-machine",
+        } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, machineId: machine.id, tag, encryptionMode,
+            metadata: "synthetic-private-metadata", agentState: "synthetic-private-agent-state",
+        } });
+        await db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: 1, messageRole: "user",
+            content: encryptionMode === "plain"
+                ? { t: "plain", v: { role: "user", content: { type: "text", text: "synthetic-private-message" } } }
+                : { t: "encrypted", c: "synthetic-private-ciphertext" },
+        } });
+        return { owner, session };
+    }
+
+    it("denies public-share creation by a managed machine session owner", async () => {
+        const { owner, session } = await seedMachineSession("managed_create");
+        vi.stubEnv("HAPPIER_ADMIN_PUBLIC_KEY", "AB".repeat(32));
+        await expect(isSessionOwner(owner.id, session.id)).resolves.toBe(true);
+        await expect(canManageSharing(owner.id, session.id)).resolves.toBe(false);
+        const app = createAuthenticatedTestApp();
+        publicShareRoutes(app);
+        await app.ready();
+        try {
+            const response = await app.inject({ method: "POST", url: `/v1/sessions/${session.id}/public-share`,
+                headers: { "x-test-user-id": owner.id }, payload: { token: "managed-create-token" } });
+            expect(response.statusCode).toBe(403);
+            await expect(db.publicSessionShare.findUnique({ where: { sessionId: session.id } })).resolves.toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each([
+        { encryptionMode: "plain" as const, isConsentRequired: false },
+        { encryptionMode: "plain" as const, isConsentRequired: true },
+        { encryptionMode: "e2ee" as const, isConsentRequired: false },
+        { encryptionMode: "e2ee" as const, isConsentRequired: true },
+    ])("blocks existing $encryptionMode public shares (consent=$isConsentRequired) while managed mode is enabled", async ({ encryptionMode, isConsentRequired }) => {
+        const tag = `managed_transition_${encryptionMode}_${isConsentRequired}`;
+        const { owner, session } = await seedMachineSession(tag, encryptionMode);
+        const sharedAdmin = await db.account.create({ data: { publicKey: `pk_admin_${tag}` } });
+        await db.sessionShare.create({ data: {
+            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: sharedAdmin.id, accessLevel: "admin",
+        } });
+        const token = `token_${tag}`;
+        const payload = { token, maxUses: 3, isConsentRequired,
+            ...(encryptionMode === "e2ee" ? { encryptedDataKey: Buffer.from(currentPublicShareEncryptedDataKey()).toString("base64") } : {}),
+        };
+        const app = createAuthenticatedTestApp();
+        publicShareRoutes(app);
+        await app.ready();
+        try {
+            const ownerUrl = `/v1/sessions/${session.id}/public-share`;
+            const readerUrl = `/v1/public-share/${token}`;
+            // A shared admin can manage ordinary shares but public links remain owner-only.
+            await expect(canManageSharing(sharedAdmin.id, session.id)).resolves.toBe(true);
+            expect((await app.inject({ method: "POST", url: ownerUrl,
+                headers: { "x-test-user-id": sharedAdmin.id }, payload })).statusCode).toBe(403);
+            expect((await app.inject({ method: "POST", url: ownerUrl,
+                headers: { "x-test-user-id": owner.id }, payload })).statusCode).toBe(200);
+            const opened = await app.inject({ method: "GET", url: `${readerUrl}?consent=true` });
+            expect(opened.statusCode).toBe(200);
+            expect(opened.json().session.metadata).toBe(session.metadata);
+            expect(opened.json().encryptedDataKey).toEqual(encryptionMode === "plain" ? null : payload.encryptedDataKey);
+            const headers = { "x-public-share-messages-access-token": opened.json().messagesAccessToken };
+            const messages = await app.inject({ method: "GET", url: `${readerUrl}/messages?consent=true`, headers });
+            expect(messages.statusCode).toBe(200);
+            expect(messages.json().messages).toHaveLength(1);
+            const before = await db.publicSessionShare.findUniqueOrThrow({ where: { sessionId: session.id } });
+            const logCount = await db.publicShareAccessLog.count({ where: { publicShareId: before.id } });
+
+            vi.stubEnv("HAPPIER_ADMIN_PUBLIC_KEY", "AB".repeat(32));
+            await expect(isSessionOwner(owner.id, session.id)).resolves.toBe(true);
+            await expect(canManageSharing(owner.id, session.id)).resolves.toBe(false);
+            for (const suffix of ["", "?consent=true", "/messages", "/messages?consent=true"]) {
+                const response = await app.inject({ method: "GET", url: `${readerUrl}${suffix}`, headers });
+                expect.soft(response.statusCode).toBe(404);
+                expect.soft(response.json()).toEqual({ error: "Public share not found or expired" });
+            }
+            expect((await app.inject({ method: "POST", url: ownerUrl, headers: { "x-test-user-id": owner.id },
+                payload: { ...payload, token: `${token}_rotated` } })).statusCode).toBe(403);
+            await expect(db.publicSessionShare.findUnique({ where: { sessionId: session.id } })).resolves.toEqual(before);
+            await expect(db.publicShareAccessLog.count({ where: { publicShareId: before.id } })).resolves.toBe(logCount);
+
+            vi.stubEnv("HAPPIER_ADMIN_PUBLIC_KEY", "");
+            expect((await app.inject({ method: "GET", url: `${readerUrl}?consent=true` })).statusCode).toBe(200);
+            expect((await app.inject({ method: "GET", url: `${readerUrl}/messages?consent=true`, headers })).statusCode).toBe(200);
+            expect((await app.inject({ method: "DELETE", url: ownerUrl, headers: { "x-test-user-id": owner.id } })).statusCode).toBe(200);
+            expect((await app.inject({ method: "GET", url: `${readerUrl}?consent=true` })).statusCode).toBe(404);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("enforces managed sharing on localhost HTTP with real bearer authentication and disabled accounts", async () => {
+        const { owner, session } = await seedMachineSession("managed_live_http");
+        await auth.init();
+        const bearer = await auth.createToken(owner.id);
+        const headers = { authorization: `Bearer ${bearer}` };
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app as unknown as Parameters<typeof enableAuthentication>[0];
+        enableAuthentication(typed);
+        publicShareRoutes(typed);
+        try {
+            const address = await app.listen({ host: "127.0.0.1", port: 0 });
+            const ownerUrl = `${address}/v1/sessions/${session.id}/public-share`;
+            const readerUrl = `${address}/v1/public-share/live-synthetic-token`;
+            expect((await fetch(ownerUrl, { method: "POST", headers: { ...headers, "content-type": "application/json" },
+                body: JSON.stringify({ token: "live-synthetic-token" }) })).status).toBe(200);
+            expect((await fetch(readerUrl)).status).toBe(200);
+            expect((await fetch(`${readerUrl}/messages`)).status).toBe(200);
+            const before = await db.publicSessionShare.findUniqueOrThrow({ where: { sessionId: session.id } });
+            const logCount = await db.publicShareAccessLog.count({ where: { publicShareId: before.id } });
+
+            vi.stubEnv("HAPPIER_ADMIN_PUBLIC_KEY", "AB".repeat(32));
+            // The real authentication boundary already denied every owner-management surface.
+            for (const [method, suffix] of [["POST", ""], ["GET", ""], ["GET", "/access-logs"], ["DELETE", ""]]) {
+                const response = await fetch(`${ownerUrl}${suffix}`, { method,
+                    headers: method === "POST" ? { ...headers, "content-type": "application/json" } : headers,
+                    ...(method === "POST" ? { body: JSON.stringify({ token: "must-not-rotate" }) } : {}),
+                });
+                expect(response.status).toBe(403);
+                expect(await response.json()).toEqual({ error: "machine-grant-required" });
+            }
+            for (const suffix of ["", "?consent=true", "/messages", "/messages?consent=true"]) {
+                for (const requestHeaders of [{}, headers]) {
+                    const response = await fetch(`${readerUrl}${suffix}`, { headers: requestHeaders });
+                    expect(response.status).toBe(404);
+                    expect(await response.json()).toEqual({ error: "Public share not found or expired" });
+                }
+            }
+            await expect(db.publicSessionShare.findUnique({ where: { sessionId: session.id } })).resolves.toEqual(before);
+            await expect(db.publicShareAccessLog.count({ where: { publicShareId: before.id } })).resolves.toBe(logCount);
+            // Disabling a real account must not turn its bearer into a public-read bypass.
+            await disableAccount({ accountId: owner.id, reason: "synthetic-test", env: process.env });
+            const disabled = await fetch(ownerUrl, { headers });
+            expect(disabled.status).toBe(403);
+            expect(await disabled.json()).toEqual({ error: "account-disabled" });
+            const publicRead = await fetch(readerUrl, { headers });
+            expect(publicRead.status).toBe(404);
+            expect(await publicRead.json()).toEqual({ error: "Public share not found or expired" });
+
+            vi.stubEnv("HAPPIER_ADMIN_PUBLIC_KEY", "");
+            expect((await fetch(readerUrl)).status).toBe(200);
+            expect((await fetch(`${readerUrl}/messages`)).status).toBe(200);
+            console.info("LIVE PASS: current-source localhost HTTP, real bearer auth, SQLite, managed owner 403, anonymous/bearer/disabled public 404, unmanaged recovery 200");
+        } finally {
+            await app.close();
+        }
     });
 
     it("creates and accesses a public share for a plaintext session without encryptedDataKey", async () => {

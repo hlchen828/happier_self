@@ -10,21 +10,6 @@ import { captureConsoleLogAndMuteStdout } from '../../testkit/logger/captureOutp
 let mockedPreparedPayloadRoot = '';
 let mockedRelayUrl = 'http://127.0.0.1:3005';
 
-vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime')>();
-    return {
-        ...actual,
-        prepareFirstPartyComponentPayloadFromGitHubRelease: async () => ({
-            componentId: 'happier-server',
-            channel: 'preview',
-            versionId: 'preview-release-0.2.1',
-            payloadRoot: mockedPreparedPayloadRoot,
-            source: null,
-            cleanup: async () => undefined,
-        }),
-    };
-});
-
 vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@happier-dev/cli-common/relayHost')>();
     return {
@@ -77,7 +62,7 @@ async function runInstall(extraArgs: readonly string[] = []): Promise<string[]> 
     process.exitCode = undefined;
     try {
         const { commandRegistry } = await import('../commandRegistry');
-        const args = ['relay', 'host', 'install', ...extraArgs];
+        const args = ['relay', 'host', 'install', '--server-binary', join(mockedPreparedPayloadRoot, 'happier-server'), ...extraArgs];
         await commandRegistry.relay({
             args,
             rawArgv: ['node', 'happier', ...args],
@@ -134,8 +119,7 @@ describe('happier relay host install open-signup notice', () => {
     it('stays quiet for the loopback default', { timeout: 120_000 }, async () => {
         const logs = (await runInstall()).join('\n');
 
-        // The download and install are steps, so a long install never looks like a hang.
-        expect(logs).toContain('- [✓] Downloading relay');
+        expect(logs).not.toContain('Downloading relay');
         expect(logs).toContain('- [✓] Relay host installed');
         expect(logs).not.toContain('create an account on it');
     });

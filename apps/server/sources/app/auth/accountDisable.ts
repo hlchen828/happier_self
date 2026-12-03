@@ -25,11 +25,11 @@ export async function disableAccount(params: { accountId: string; reason: string
     });
 }
 
-export async function isAccountDisabled(params: { accountId: string }): Promise<boolean> {
+export async function isAccountDisabled(params: { accountId: string; tx?: Tx }): Promise<boolean> {
     const key = accountDisabledKey(params.accountId);
     if (!key || key === "auth_disabled_") return false;
 
-    const row = await db.repeatKey.findUnique({
+    const row = await (params.tx ?? db).repeatKey.findUnique({
         where: { key },
         select: { expiresAt: true },
     });

@@ -5,12 +5,16 @@ description: Install, authenticate, control sessions, and run the external MCP s
 
 The Happier CLI is the power-user client for:
 
-- installing and updating Happier
+- operating an already installed Happier runtime
 - authenticating to one or more servers
 - selecting a default server profile or targeting one command
 - creating, listing, resuming, attaching to, and managing sessions
 - running the external Happier MCP server
 - inspecting Happier tools and action-driven workflows
+
+<Callout type="warn" title="Custom development branch — not released">
+This branch has no built-in Happier download, update, check or reminder. Deploy a fixed custom CLI externally under separate authorization; desktop setup cannot acquire a missing CLI. The upstream installer examples below are historical distribution reference, not approved custom packages or fallback commands. Existing installations are unchanged. See the [custom update policy](/releases/updates).
+</Callout>
 
 ## Install
 
@@ -60,43 +64,17 @@ still set up by the CLI itself (`happier setup`, or `happier service install`).
 
 ## Updates
 
-How you update depends on how you installed the CLI:
+In this unreleased custom branch, `self check`, `self update` and the `self-update` alias are removed. Startup does not run a detached checker, consult a release cache for reminders, or reexecute an older CLI from the legacy home runtime cache. Setting `HAPPIER_CLI_UPDATE_CHECK=1` does not restore these behaviors.
 
-- **Installer install**: run the lane-specific command (`happier`, `hprev`, or `hdev`) with `self check` / `self update` (or rerun the matching installer endpoint). Installer installs keep the full CLI payload under `~/.happier/cli/current` and refresh the selected lane shim for you.
-- Stable is `~/.happier/cli/current`; preview/dev use `~/.happier/cli-preview/current` and `~/.happier/cli-dev/current`.
-- **npm install**: `npm install -g @happier-dev/cli@latest` (or `@next` for preview and `@dev` for nightly dev).
-- **Homebrew install** (once published): `brew upgrade happier`. `happier self update` recognises a Homebrew install and prints that command instead of replacing Homebrew's copy.
+Replacement uses a separately authorized fixed custom package, not an upstream npm dist-tag, installer endpoint or Homebrew upgrade suggestion. The app still identifies externally installed CLIs and their removal commands, but does not advertise an upgrade command.
 
 ### Using the desktop app with a CLI you installed yourself
 
-In the current development build (unreleased), when the desktop app sets up this computer and finds
-a `happier` it did not install (npm, Homebrew or a manual copy), it asks once, naming that CLI's
-version and path:
+Desktop setup uses an already installed compatible CLI. Existing managed/default-channel and kept-own choices remain authoritative; explicit selection can choose another usable installed CLI without downloading one. Setup's minimum version check remains: a missing or below-floor CLI fails and must be repaired externally before retrying.
 
-- **Let Happier manage it** — the app installs its own CLI, puts it first on your `PATH` for new
-  terminals, and moves the background service to it. Your old copy is left in place; Settings ›
-  This computer › Command line shows the command that removes it (for example
-  `npm uninstall -g @happier-dev/cli` or `brew uninstall <formula>`). The app never runs it for you.
-- **Keep my own** — the app installs nothing and adds nothing to your `PATH`; the app, the
-  background service and your terminal all use your CLI. Updating it stays with you (for example
-  `npm install -g @happier-dev/cli@latest`). If it is too old for setup, the app says so and names
-  that command instead of replacing it.
+Selection applies to the computer, not just the app that asked. It does not silently change the terminal default, acquire a missing channel, or replace a kept-own CLI. Removal and service ownership remain distinct from product replacement. On Windows, a system-wide `Path` entry can still take precedence over the user's `Path`; inspect the installed command and removal diagnostics before making external changes.
 
-The answer applies to every Happier app on this computer. Change it any time in Settings › This
-computer › Command line. You are asked again only if the CLI you kept disappears or becomes too old
-for setup; if it disappears, the app asks before installing anything in its place.
-
-On Windows, a `happier` on the system-wide `Path` (for example from a machine-wide Node.js install)
-still runs first in new terminals after **Let Happier manage it**, because Windows puts the system
-`Path` ahead of yours. Remove that copy with the command Settings shows.
-
-The CLI can also show periodic update notices in TTY sessions; disable with:
-
-```bash
-HAPPIER_CLI_UPDATE_CHECK=0
-```
-
-Full matrix (all apps/assets): [Updates](/releases/updates).
+See [Custom update policy](/releases/updates) for all clients, pinned optional dependencies, external deployment and store/OS updater limits.
 
 ## Uninstall
 

@@ -37,6 +37,7 @@ import {
     type ExactSessionTurnEndMutationV1,
 } from '@happier-dev/protocol';
 import { fetchChanges, fetchChangesAccountId } from './changes';
+import { SessionBroadcastBodySchema } from '@happier-dev/protocol/updates';
 import { readAccountChangesCursor, writeAccountChangesCursor } from '@/persistence';
 import { createAuthenticationHttpStatusError, isAuthenticationError, isAuthenticationStatus } from './client/httpStatusError';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
@@ -77,6 +78,7 @@ import type { RpcHandlerActiveExecution } from '@/api/rpc/types';
 import { PushNotificationClient } from './pushNotifications';
 
 export type ApiMachineClientDeps = Readonly<{
+    initialKeptDueAtMs?: number | null;
     connectedAccounts?: ScmConnectedAccountCredentialResolver;
     connectedServiceImportAccount?: import('@/cloud/connectedServices/connectedServiceImport').ConnectedServiceImportAccount;
 }>;
@@ -186,6 +188,7 @@ export class ApiMachineClient {
     private readonly connectedServicesProjectionRetry = createConnectedServicesProjectionRetryScheduler();
     private projectionSchedulingClosed = false;
     private updateListeners = new Set<(update: Update) => boolean | void>();
+    private sessionChangeListeners = new Set<(sessionId: string | null, signal?: AbortSignal) => Promise<void>>();
     private accountSettingsVersionHintListeners = new Set<(hint: AccountSettingsVersionHintNotification) => void | Promise<void>>();
     private pendingSessionActivationHintListeners = new Set<(
         hint: PendingSessionActivationHintNotification,
@@ -209,6 +212,7 @@ export class ApiMachineClient {
         serviceLabel?: string;
     }>;
     private activeTransportGeneration = 0;
+    private keptDueAtMs: number | null | undefined;
     private machineControlRunningGeneration: number | null = null;
     private machineControlReadinessPublication: Readonly<{
         generation: number;
@@ -295,6 +299,7 @@ export class ApiMachineClient {
 
         const promise = this.updateDaemonState((state) => ({
             ...state,
+            ...(this.keptDueAtMs === undefined ? {} : { keptDueAtMs: this.keptDueAtMs }),
             status: 'running',
             pid: process.pid,
             httpPort: this.machine.daemonState?.httpPort,
@@ -337,6 +342,7 @@ export class ApiMachineClient {
         deps?: ApiMachineClientDeps,
     ) {
         this.ownershipMetadata = ownershipMetadata ?? {};
+        this.keptDueAtMs = deps?.initialKeptDueAtMs;
         this.connectedServiceImportAccount = deps?.connectedServiceImportAccount;
         this.managedKeyDelivery = machine.managed && deps?.connectedServiceImportAccount
             ? startManagedMachineKeyDelivery({ client: this, machine, credentials: deps.connectedServiceImportAccount.credentials })
@@ -454,6 +460,12 @@ export class ApiMachineClient {
                 emitDirectSessionTranscriptUpdate:
                     deps?.emitDirectSessionTranscriptUpdate
                     ?? ((payload) => this.emitDirectSessionTranscriptUpdate(payload)),
+                publishKeptDueAtMs: async (dueAtMs) => {
+                    this.keptDueAtMs = dueAtMs;
+                    await this.updateDaemonState((state) => state && state.keptDueAtMs === this.keptDueAtMs
+                        ? state
+                        : { ...(state ?? { status: 'running' }), keptDueAtMs: this.keptDueAtMs });
+                },
                 emitActionOperationRevision: (snapshot) => this.emitActionOperationRevision(snapshot),
                 getActionOperationScope: async () => {
                     const accountId = await this.getAccountId();
@@ -479,6 +491,16 @@ export class ApiMachineClient {
         return () => {
             this.updateListeners.delete(listener);
         };
+    }
+
+    onSessionChange(listener: (sessionId: string | null, signal?: AbortSignal) => Promise<void>): () => void {
+        this.sessionChangeListeners.add(listener);
+        return () => this.sessionChangeListeners.delete(listener);
+    }
+
+    private async notifySessionChange(sessionId: string | null, signal?: AbortSignal): Promise<void> {
+        signal?.throwIfAborted();
+        await Promise.all([...this.sessionChangeListeners].map((listener) => listener(sessionId, signal)));
     }
 
     onAccountSettingsVersionHint(listener: (hint: AccountSettingsVersionHintNotification) => void | Promise<void>): () => void {
@@ -998,6 +1020,16 @@ export class ApiMachineClient {
                 }
             }
 
+            const sessionChange = SessionBroadcastBodySchema.safeParse(data.body);
+            if (sessionChange.success) {
+                void this.notifySessionChange(sessionChange.data.sessionId).catch((error: unknown) => {
+                    logger.warn('[API MACHINE] Session source reconciliation failed; changes recovery scheduled', {
+                        message: error instanceof Error ? error.message : String(error),
+                    });
+                    this.startChangesSyncWithRetry({ reason: 'live' });
+                });
+                return;
+            }
             const handled = this.dispatchUpdate(data);
             if (!handled && process.env.DEBUG) {
                 logger.debug(`[API MACHINE] Ignored update type: ${(data.body as any).t}`);
@@ -1264,6 +1296,8 @@ export class ApiMachineClient {
             if (result.status === 'cursor-gone') {
                 await this.refreshMachineFromServer(signal);
                 signal.throwIfAborted();
+                await this.notifySessionChange(null, signal);
+                signal.throwIfAborted();
                 await this.notifyAccountSettingsVersionHint({ settingsVersion: null, source: 'cursor-gone' });
                 signal.throwIfAborted();
                 await this.notifyConnectedServicesProjectionChange({
@@ -1292,12 +1326,25 @@ export class ApiMachineClient {
                 // On reconnect, fall back to a snapshot refresh.
                 if (opts.reason === 'reconnect' || opts.reason === 'live') {
                     await this.refreshMachineFromServer(signal);
+                    signal.throwIfAborted();
+                    await this.notifySessionChange(null, signal);
                 }
                 return;
             }
 
             const changes = result.response.changes;
             const nextCursor = result.response.nextCursor;
+            if (changes.length >= CHANGES_PAGE_LIMIT || opts.reason === 'reconnect') {
+                await this.notifySessionChange(null, signal);
+            } else {
+                for (const change of changes) {
+                    if (change.kind === 'session') {
+                        signal.throwIfAborted();
+                        await this.notifySessionChange(change.entityId, signal);
+                    }
+                }
+            }
+            signal.throwIfAborted();
 
             const hasRelevantMachineChange = changes.some(
                 (c) => c.kind === 'machine' && c.entityId === this.machine.id,

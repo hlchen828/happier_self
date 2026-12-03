@@ -1,7 +1,6 @@
 import {
     CLI_ACQUISITION_PROGRESS_EVENT,
     parseCliAcquisitionProgress,
-    parseSetupCliChoicePromptData,
     readCliAcquisitionFailurePhase,
     type CliAcquisitionPhase,
 } from '@happier-dev/protocol';
@@ -62,27 +61,10 @@ export type SetupLocalFacts = Readonly<{
      */
     verification?: 'pending' | 'runtime_not_converged' | 'machine_unreachable';
     /**
-     * R17 — why the Update this surface offered for a too-old command line did not finish, from
-     * the update's own owner (`useCliUpdateTask`). While it stands it is the surface's sentence,
-     * so a failed Update is never just a button that stopped spinning.
-     */
-    cliUpdateFailure?: string | null;
-    /**
      * RV-9 — the channel of the command line this computer runs (the ambient facts'
      * `acquisition.channel`), so a floor failure on an adopted default channel can name it.
      */
     cliChannel?: DesktopCliChannel | null;
-    /**
-     * RV-9 — that channel's newest CLI version, from the CLI's own cached update check
-     * (`cli.update.latestVersion`); `null` when no check has answered. The exact floor stays in
-     * Details.
-     */
-    cliLatestVersion?: string | null;
-    /**
-     * R12 — the exact command that updates the command line this computer kept as the person's
-     * own (npm/Homebrew), from the ambient facts; `null` when where it came from is unknown.
-     */
-    ownCliUpdateCommand?: string | null;
 }>;
 
 export type SetupStartFailure = Readonly<{ code: string; message: string | null }>;
@@ -178,10 +160,10 @@ const BLOCKED_STATUS_KEY: Readonly<Record<string, TranslationKeyNoParams>> = {
     account_changed_during_setup: 'setupSurface.blockedAccountChangedStatus',
     pairing_declined: 'setupSurface.blockedPairingDeclinedStatus',
     machine_id_unavailable: 'setupSurface.blockedPairingIncompleteStatus',
-    cli_below_setup_floor: 'setupSurface.blockedCliOutdatedStatus',
-    cli_override_below_setup_floor: 'setupSurface.blockedCliOutdatedStatus',
-    cli_default_channel_below_setup_floor: 'setupSurface.blockedCliOutdatedStatus',
-    cli_own_below_setup_floor: 'setupSurface.blockedCliOwnOutdatedUnknownStatus',
+    cli_below_setup_floor: 'setupSurface.blockedStatusFallback',
+    cli_override_below_setup_floor: 'setupSurface.blockedStatusFallback',
+    cli_default_channel_below_setup_floor: 'setupSurface.blockedStatusFallback',
+    cli_own_below_setup_floor: 'setupSurface.blockedStatusFallback',
     cli_own_missing: 'setupSurface.blockedCliOwnMissingStatus',
     cli_choice_unanswered: 'setupSurface.blockedCliChoiceStatus',
     cli_command_timeout: 'setupSurface.blockedCliUnresponsiveStatus',
@@ -223,33 +205,12 @@ export function cliAcquisitionFailureStatus(code: string): string | null {
     return phase ? t(ACQUISITION_FAILURE_KEY[phase]) : null;
 }
 
-/**
- * R12 — the update command for the kept CLI: from the ambient facts, or — when that CLI never
- * answered a read, so there are none — from the one-CLI question this run asked about it.
- */
-function resolveOwnCliUpdateCommand(run: SystemTaskRunState | null, facts: SetupLocalFacts): string | null {
-    if (facts.ownCliUpdateCommand) return facts.ownCliUpdateCommand;
-    for (const event of run?.events ?? []) {
-        const prompt = event.type === 'prompt' ? parseSetupCliChoicePromptData(event.data) : null;
-        if (prompt?.updateCommand) return prompt.updateCommand;
-    }
-    return null;
-}
-
-function blockedStatus(code: string, facts: SetupLocalFacts, ownCliUpdateCommand: string | null, run: SystemTaskRunState | null): string {
-    if (code === 'cli_below_setup_floor' && facts.cliUpdateFailure) return facts.cliUpdateFailure;
+function blockedStatus(code: string, facts: SetupLocalFacts, run: SystemTaskRunState | null): string {
     // RV-9 — this computer follows its default channel (D2), whose newest CLI is still below the
     // floor. No Update can fix that here, so the sentence names the channel it is waiting on.
     if (code === 'cli_default_channel_below_setup_floor' && facts.cliChannel) {
         const channel = formatCliChannelLabel(facts.cliChannel);
-        return facts.cliLatestVersion
-            ? t('setupSurface.blockedCliChannelOutdatedVersionStatus', { channel, version: facts.cliLatestVersion })
-            : t('setupSurface.blockedCliChannelOutdatedStatus', { channel });
-    }
-    // R12 — the person kept their own command line, so updating it is theirs: the sentence names the
-    // exact command, and the surface offers no Update (that path is `cli_below_setup_floor` only).
-    if (code === 'cli_own_below_setup_floor' && ownCliUpdateCommand) {
-        return t('setupSurface.blockedCliOwnOutdatedStatus', { command: ownCliUpdateCommand });
+        return t('setupSurface.blockedCliChannelOutdatedStatus', { channel });
     }
     const acquisitionFailure = cliAcquisitionFailureStatus(code);
     if (acquisitionFailure) return acquisitionFailure;
@@ -320,7 +281,7 @@ export function deriveSetupStageModel(run: SystemTaskRunState | null, facts: Set
             title: blocked.canceled ? t('setupSurface.canceledTitle') : t('setupSurface.blockedTitle'),
             statusSentence: blocked.canceled
                 ? t('setupSurface.canceledStatus')
-                : blockedStatus(blocked.code, facts, resolveOwnCliUpdateCommand(run, facts), run),
+                : blockedStatus(blocked.code, facts, run),
             stepAnnouncement,
         };
     }

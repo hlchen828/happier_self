@@ -19,19 +19,16 @@ const ORTHOGONAL_KINDS: ReadonlySet<RepairFindingKind> = new Set([
   'no_active_stack_yet',
   'dev_on_hosted_cloud_informational',
   'multi_stack_detected_informational',
-  'local_relay_lane_missing',
-  'local_relay_version_stale',
   'local_relay_off_channel_leftovers',
 ]);
 
 /**
  * Finding kinds that are always-relevant regardless of scope — even for a
- * single-server scoped report we want CLI self-update to surface, and we
+ * single-server scoped report we
  * always want `server_profile_missing` / `no_servers_configured` to show
  * because they answer "is this server configured at all?".
  */
 const ALWAYS_RELEVANT_KINDS: ReadonlySet<RepairFindingKind> = new Set([
-  'cli_self_update_available',
   'no_servers_configured',
   'server_profile_missing',
   'automatic_startup_foreign_home',
@@ -52,7 +49,7 @@ const ALWAYS_RELEVANT_KINDS: ReadonlySet<RepairFindingKind> = new Set([
  *   - Background-service health findings are kept when the entry manages
  *     the target server.
  *   - Stack/multi-stack/local-relay/no-active-stack findings are dropped.
- *   - CLI self-update + foreign-home + no-servers-configured + the new
+ *   - Foreign-home + no-servers-configured + the new
  *     `server_profile_missing` are always preserved.
  */
 export function filterFindingsForTargetServer(

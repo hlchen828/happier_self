@@ -1,5 +1,15 @@
 import type { CliAcquisitionPhase, CliAcquisitionProgress } from '@happier-dev/protocol';
 
+/** This custom product has no built-in Happier release acquisition or update channel. */
+export class HappierUpdatesDisabledError extends Error {
+  readonly code = 'happier_updates_disabled';
+
+  constructor() {
+    super('Built-in Happier downloads and updates are disabled in this custom build. Deploy an authorized custom package externally.');
+    this.name = 'HappierUpdatesDisabledError';
+  }
+}
+
 export type FirstPartyAcquisitionOptions = Readonly<{
   signal?: AbortSignal;
   onProgress?: (progress: CliAcquisitionProgress) => void;

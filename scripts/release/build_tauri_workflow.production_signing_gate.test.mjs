@@ -74,19 +74,19 @@ test('Tauri source metadata rejects malicious versions before publishing workflo
     });
     assert.equal(forwarded('a'.repeat(40)).status, 0);
     assert.notEqual(forwarded('c'.repeat(40)).status, 0, 'forwarded admission cannot reuse artifacts for a different candidate source');
-    for (const [environment, retryVersion, expectedVersion] of [['dev', '', '1.2.3-dev.999'], ['production', '1.2.2', '1.2.3']]) {
+    for (const [environment, expectedVersion] of [['dev', '1.2.3-dev.999'], ['production', '1.2.3']]) {
       const output = join(fixtureRoot, `${environment}-output`);
       const fresh = spawnSync('bash', ['-c', renderedRun], {
         cwd: fixtureRoot,
         env: { ...process.env, PATH: `${join(fixtureRoot, 'bin')}:${process.env.PATH ?? ''}`,
           SOURCE_REF: 'a'.repeat(40), RELEASE_ENVIRONMENT: environment, RELEASE_MESSAGE: 'Release',
-          RETRY_VERSION: retryVersion, RESUME_RUN_ID: '', RELEASE_RUN_NUMBER: '999',
+          RESUME_RUN_ID: '', RELEASE_RUN_NUMBER: '999',
           GITHUB_RUN_NUMBER: '999', GITHUB_OUTPUT: output },
         encoding: 'utf8',
       });
       assert.equal(fresh.status, 0, fresh.stderr);
       assert.ok(fs.readFileSync(output, 'utf8').includes(`build_version=${expectedVersion}\n`));
-      assert.ok(fs.readFileSync(output, 'utf8').includes(`retry_version=${retryVersion}\n`));
+      assert.equal(fs.readFileSync(output, 'utf8').includes('retry_version='), false);
     }
   } finally {
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
@@ -143,7 +143,6 @@ test('production macOS tauri workflow hard-fails when signing/notarization secre
     'APPLE_API_KEY_ID',
     'APPLE_API_ISSUER_ID',
     'APPLE_API_PRIVATE_KEY',
-    'TAURI_SIGNING_PRIVATE_KEY',
   ]) {
     assert.match(JSON.stringify(signingCheck?.env), new RegExp(secretName), `trusted signing check should include ${secretName}`);
   }
@@ -197,7 +196,7 @@ test('build-tauri workflow avoids escaped quote JS snippets and captures Apple i
   );
 
   const tauriBuildStep = buildSteps.find(
-    (step) => step?.name === 'Bundle and sign desktop updater artifacts'
+    (step) => step?.name === 'Bundle desktop installers'
   );
   assert.ok(tauriBuildStep, 'workflow should contain the desktop build step');
   const ciEnvValue = String(tauriBuildStep?.env?.CI ?? '');
@@ -217,19 +216,11 @@ test('build-tauri workflow avoids escaped quote JS snippets and captures Apple i
 
   const buildPipelineScript = await loadFile('scripts/pipeline/tauri/build-updater-artifacts.mjs');
   assert.match(buildPipelineScript, /\brustup\b/, 'pipeline build script should install the tauri rust target when provided');
-  assert.match(
-    buildPipelineScript,
-    /createUpdaterArtifacts/,
-    'pipeline build script should enable updater artifacts when TAURI_SIGNING_PRIVATE_KEY is available'
-  );
-  assert.match(
-    buildPipelineScript,
-    /TAURI_SIGNING_PRIVATE_KEY/,
-    'pipeline build script should gate updater artifact generation on TAURI_SIGNING_PRIVATE_KEY'
-  );
+  assert.match(buildPipelineScript, /createUpdaterArtifacts: false/, 'pipeline must always disable updater artifacts');
+  assert.doesNotMatch(JSON.stringify(tauriBuildStep), /TAURI_SIGNING_PRIVATE_KEY/, 'ordinary bundles need no updater signing key');
 
   const collectStep = buildSteps.find(
-    (step) => step?.name === 'Collect updater artifact + signature'
+    (step) => step?.name === 'Collect desktop installers'
   );
   assert.ok(collectStep, 'workflow should contain updater artifact collection step');
   const collectScript = String(collectStep.run ?? '');
@@ -239,10 +230,10 @@ test('build-tauri workflow avoids escaped quote JS snippets and captures Apple i
     'updater collection should delegate to the pipeline command'
   );
   const collectPipelineScript = await loadFile('scripts/pipeline/tauri/collect-updater-artifacts.mjs');
-  assert.match(collectPipelineScript, /\.appimage\.sig/, 'linux updater collection should match appimage signature files');
+  assert.match(collectPipelineScript, /isLinuxDesktopPackage/, 'collection must retain ordinary Linux packages');
 
   const notarizeStep = buildSteps.find(
-    (step) => step?.name === 'Notarize macOS artifacts (updater + DMG) (macOS)'
+    (step) => step?.name === 'Notarize macOS app and DMG (macOS)'
   );
   assert.ok(notarizeStep, 'workflow should contain macOS notarization step');
   const notarizeScript = String(notarizeStep.run ?? '');
@@ -257,68 +248,6 @@ test('build-tauri workflow avoids escaped quote JS snippets and captures Apple i
     notarizePipelineScript,
     /replaceAll\('\\\\n', '\\n'\)|replaceAll\(\"\\\\n\", \"\\n\"\)/,
     'notarization script should normalize escaped newline private key secrets before writing the key file'
-  );
-});
-
-test('build-tauri finalizer generates its ephemeral password without platform UUID utilities', async () => {
-  const parsed = parse(await readFile(workflowPath, 'utf8'));
-  const generateStep = parsed?.jobs?.finalize?.steps?.find(
-    (step) => step?.name === 'Generate ephemeral updater bundle key',
-  );
-  assert.ok(generateStep, 'workflow should generate a temporary updater bundle key');
-
-  const fixtureRoot = fs.mkdtempSync(join(os.tmpdir(), 'happier-tauri-ephemeral-key-'));
-  try {
-    const binDir = join(fixtureRoot, 'bin');
-    fs.mkdirSync(binDir);
-    fs.symlinkSync(process.execPath, join(binDir, 'node'));
-    const fakeYarn = join(binDir, 'yarn');
-    fs.writeFileSync(fakeYarn, '#!/bin/sh\nexit 0\n');
-    fs.chmodSync(fakeYarn, 0o755);
-
-    const githubEnv = join(fixtureRoot, 'github-env');
-    const result = spawnSync('/bin/bash', ['-c', String(generateStep.run ?? '')], {
-      cwd: fixtureRoot,
-      env: {
-        ...process.env,
-        PATH: binDir,
-        RUNNER_TEMP: fixtureRoot,
-        GITHUB_ENV: githubEnv,
-      },
-      encoding: 'utf8',
-    });
-
-    assert.equal(result.status, 0, result.stderr);
-    const emittedEnv = fs.readFileSync(githubEnv, 'utf8');
-    assert.match(emittedEnv, /TAURI_EPHEMERAL_KEY=.*tauri-ephemeral\.key/);
-    assert.match(
-      emittedEnv,
-      /TAURI_EPHEMERAL_PASSWORD=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i,
-    );
-  } finally {
-    fs.rmSync(fixtureRoot, { recursive: true, force: true });
-  }
-});
-
-test('build-tauri workflow validates updater pubkey via pipeline script', async () => {
-  const workflow = await readFile(workflowPath, 'utf8');
-  const parsed = parse(workflow);
-  const buildSteps = parsed?.jobs?.finalize?.steps;
-  assert.ok(Array.isArray(buildSteps), 'build-tauri workflow should define jobs.finalize.steps');
-
-  const step = buildSteps.find((s) => s?.name === 'Validate updater public key (production)');
-  assert.ok(step, 'workflow should contain updater pubkey validation step');
-
-  const runScript = String(step.run ?? '');
-  assert.match(
-    runScript,
-    /node scripts\/pipeline\/run\.mjs tauri-validate-updater-pubkey/,
-    'workflow should delegate updater pubkey validation to the pipeline command (no inline heredoc)',
-  );
-  assert.doesNotMatch(
-    runScript,
-    /<<'NODE'|node - <<'NODE'|node --input-type=module - <<'NODE'/,
-    'workflow should not embed updater pubkey validation as an inline heredoc',
   );
 });
 
@@ -508,17 +437,16 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
   // These job conditions use the shared JavaScript/Actions boolean-expression subset.
   const admits = (job, needs, cancelled = false, inputs = { preparation_only: false, use_prepared: false }) => Function('needs', 'cancelled', 'inputs', `return ${job.if.slice(3, -2)}`)(needs, () => cancelled, inputs);
   for (const [buildNeeded, buildResult] of [['true', 'success'], ['false', 'skipped']]) {
-    const needs = { resolve_source: { result: 'success', outputs: { build_needed: buildNeeded, finalize_needed: 'true', retry_version: '' } }, build: { result: buildResult } };
+    const needs = { resolve_source: { result: 'success', outputs: { build_needed: buildNeeded, finalize_needed: 'true' } }, build: { result: buildResult } };
     assert.equal(admits(build, needs), buildNeeded === 'true');
     assert.equal(admits(finalize, needs), true, 'all reused unsigned candidates still require finalization');
     assert.equal(admits(finalize, needs, false, { preparation_only: true }), false, 'preparation must not sign');
     assert.equal(admits(build, needs, false, { use_prepared: true }), false, 'admitted same-run preparation must not compile twice');
-    assert.equal(admits(finalize, { ...needs, resolve_source: { result: 'success', outputs: { finalize_needed: 'false', retry_version: '' } } }), false,
+    assert.equal(admits(finalize, { ...needs, resolve_source: { result: 'success', outputs: { finalize_needed: 'false' } } }), false,
       'already-finalized candidates must never enter signing again');
     assert.equal(admits(finalize, needs, true), false);
     assert.equal(admits(finalize, { ...needs, build: { result: 'failure' } }), false);
     assert.equal(admits(finalize, { ...needs, resolve_source: { result: 'failure', outputs: {} } }), false);
-    assert.equal(admits(finalize, { ...needs, resolve_source: { result: 'success', outputs: { retry_version: '1.2.2' } } }), false);
   }
   const resume = parsed.jobs.resolve_resume;
   assert.equal(resume.uses, './.github/workflows/resolve-release-resume.yml');
@@ -567,18 +495,12 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
   assert.match(materializeRun, /--expected-ui-version/);
   assert.match(materializeRun, /--expected-build-version/);
 
-  const finalizeStep = finalize.steps.find((step) => step?.name === 'Bundle and sign desktop updater artifacts');
+  const finalizeStep = finalize.steps.find((step) => step?.name === 'Bundle desktop installers');
   assert.match(String(finalizeStep?.run ?? ''), /tauri-build-updater-artifacts/);
   assert.match(String(finalizeStep?.run ?? ''), /--bundle-only/);
-  assert.equal(finalizeStep?.env?.TAURI_SIGNING_PRIVATE_KEY, '${{ env.TAURI_EPHEMERAL_KEY }}');
-  assert.equal(finalizeStep?.env?.TAURI_SIGNING_PRIVATE_KEY_PASSWORD, '${{ env.TAURI_EPHEMERAL_PASSWORD }}');
-  assert.doesNotMatch(JSON.stringify(finalizeStep), /secrets\.TAURI_SIGNING_PRIVATE_KEY/);
-  const nonMacSigner = finalize.steps.find((step) => step?.name === 'Sign non-mac updater artifacts');
-  assert.equal(nonMacSigner?.if, "runner.os != 'macOS'");
-  assert.equal(nonMacSigner?.env?.TAURI_SIGNING_PRIVATE_KEY, '${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}');
-  assert.match(String(nonMacSigner?.run ?? ''), /tauri-sign-updater-artifacts/);
+  assert.doesNotMatch(JSON.stringify(finalize.steps), /TAURI_SIGNING_PRIVATE_KEY|tauri-sign-updater-artifacts|TAURI_EPHEMERAL/, 'no finalizer path can sign updater artifacts');
 
-  const finalizedUpload = finalize.steps.find((step) => step?.name === 'Upload finalized updater assets');
+  const finalizedUpload = finalize.steps.find((step) => step?.name === 'Upload finalized desktop installers');
   assert.equal(finalizedUpload?.with?.name, 'tauri-updates-${{ inputs.environment }}-${{ matrix.platform_key }}');
 
   assert.equal(prepareAssets?.permissions?.contents, 'read');

@@ -23,12 +23,13 @@ describe('getMemoryWindow', () => {
 
     const window = await getMemoryWindow({
       credentials,
+      sourceMachineId: 'machine_1',
       sessionId: 'sess-1',
       seqFrom: 1,
       seqTo: 2,
       paddingMessages: 0,
       deps: {
-        fetchSessionById: async () => createSessionRecordFixture({ id: 'sess-1', active: true, activeAt: 1, metadata: 'b64' }),
+        fetchSessionById: async () => createSessionRecordFixture({ machineId: 'machine_1', id: 'sess-1', active: true, activeAt: 1, metadata: 'b64' }),
         fetchEncryptedTranscriptMessagesPage: async () => ({
           hasMore: false,
           nextBeforeSeq: null,
@@ -56,12 +57,13 @@ describe('getMemoryWindow', () => {
 
     const window = await getMemoryWindow({
       credentials,
+      sourceMachineId: 'machine_1',
       sessionId: 'sess-plain',
       seqFrom: 1,
       seqTo: 2,
       paddingMessages: 0,
       deps: {
-        fetchSessionById: async () => createSessionRecordFixture({ id: 'sess-plain', active: true, activeAt: 1, metadata: '{}' }),
+        fetchSessionById: async () => createSessionRecordFixture({ machineId: 'machine_1', id: 'sess-plain', active: true, activeAt: 1, metadata: '{}' }),
         fetchEncryptedTranscriptMessagesPage: async () => ({
           hasMore: false,
           nextBeforeSeq: null,
@@ -96,12 +98,13 @@ describe('getMemoryWindow', () => {
 
     const window = await getMemoryWindow({
       credentials,
+      sourceMachineId: 'machine_1',
       sessionId: 'sess-provider',
       seqFrom: 1,
       seqTo: 2,
       paddingMessages: 0,
       deps: {
-        fetchSessionById: async () => createSessionRecordFixture({ id: 'sess-provider', active: true, activeAt: 1, metadata: '{}' }),
+        fetchSessionById: async () => createSessionRecordFixture({ machineId: 'machine_1', id: 'sess-provider', active: true, activeAt: 1, metadata: '{}' }),
         fetchEncryptedTranscriptMessagesPage: async () => ({
           hasMore: false,
           nextBeforeSeq: null,
@@ -137,6 +140,7 @@ describe('getMemoryWindow', () => {
 
     const params = {
       credentials,
+      sourceMachineId: 'machine_1',
       sessionId: 'sess-reasoning',
       seqFrom: 1,
       seqTo: 1,
@@ -149,7 +153,7 @@ describe('getMemoryWindow', () => {
         includeToolOutputs: false,
       },
       deps: {
-        fetchSessionById: async () => createSessionRecordFixture({ id: 'sess-reasoning', active: true, activeAt: 1, metadata: '{}' }),
+        fetchSessionById: async () => createSessionRecordFixture({ machineId: 'machine_1', id: 'sess-reasoning', active: true, activeAt: 1, metadata: '{}' }),
         fetchEncryptedTranscriptMessagesPage: async () => ({
           hasMore: false,
           nextBeforeSeq: null,
@@ -186,12 +190,13 @@ describe('getMemoryWindow', () => {
 
     const window = await getMemoryWindow({
       credentials,
+      sourceMachineId: 'machine_1',
       sessionId: 'sess-events',
       seqFrom: 1,
       seqTo: 2,
       paddingMessages: 0,
       deps: {
-        fetchSessionById: async () => createSessionRecordFixture({ id: 'sess-events', active: true, activeAt: 1, metadata: '{}' }),
+        fetchSessionById: async () => createSessionRecordFixture({ machineId: 'machine_1', id: 'sess-events', active: true, activeAt: 1, metadata: '{}' }),
         fetchEncryptedTranscriptMessagesPage: async () => ({
           hasMore: false,
           nextBeforeSeq: null,

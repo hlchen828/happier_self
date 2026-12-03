@@ -45,7 +45,6 @@ impl MainWindowDestination {
 pub struct MenuBarState {
     active: AtomicBool,
     inner: Mutex<MenuBarInner>,
-    update_relaunch: AtomicBool,
 }
 
 impl Default for MenuBarState {
@@ -53,7 +52,6 @@ impl Default for MenuBarState {
         Self {
             active: AtomicBool::new(false),
             inner: Mutex::new(MenuBarInner::default()),
-            update_relaunch: AtomicBool::new(false),
         }
     }
 }
@@ -70,38 +68,8 @@ struct MenuBarInner {
     timer_running: bool,
 }
 
-/// Runs before window registration so a successful update overrides the inherited login args.
-pub fn prepare_launch(app: &AppHandle) {
-    let relaunch = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())
-        .and_then(|dir| {
-            crate::app_updates::relaunch::consume_update_relaunch_marker(
-                &dir,
-                &app.package_info().version.to_string(),
-            )
-            .map_err(|error| error.to_string())
-        });
-    let update_relaunch = match relaunch {
-        Ok(relaunch) => relaunch,
-        Err(error) => {
-            log::warn!("could not consume updater relaunch intent: {error}");
-            false
-        }
-    };
-    if let Some(state) = app.try_state::<MenuBarState>() {
-        state
-            .update_relaunch
-            .store(update_relaunch, Ordering::SeqCst);
-    }
-}
-
-pub fn launched_in_menu_bar_mode(app: &AppHandle) -> bool {
-    let update_relaunch = app
-        .try_state::<MenuBarState>()
-        .is_some_and(|state| state.update_relaunch.load(Ordering::SeqCst));
-    launched_with_args(std::env::args(), update_relaunch)
+pub fn launched_in_menu_bar_mode(_app: &AppHandle) -> bool {
+    launched_with_args(std::env::args())
 }
 
 pub fn is_active(app: &AppHandle) -> bool {
@@ -171,7 +139,7 @@ pub fn leave(app: &AppHandle) {
             if let Err(error) = handle.set_activation_policy(tauri::ActivationPolicy::Regular) {
                 log::warn!("failed to restore the Dock icon: {error}");
             }
-            crate::dock_icon::apply();
+            crate::app_icon::reapply(&handle);
         }) {
             log::warn!("failed to schedule Dock restoration: {error}");
         }

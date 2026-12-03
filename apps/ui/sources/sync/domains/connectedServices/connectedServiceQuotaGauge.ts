@@ -20,6 +20,7 @@ import {
 import { formatResetCountdown, isResetCountdownOutdated } from './formatResetCountdown';
 import { resolveQuotaTone } from './resolveQuotaTone';
 import { resolveSubscriptionEndTime } from './resolveSubscriptionEndTime';
+import { resolveConnectedServiceSubscriptionStatus, type ConnectedServiceSubscriptionStatus } from './subscriptionStatus';
 
 import { resolveQuotaGaugeWindowModes, type ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
 import { projectConnectedServiceQuotaSnapshotForLimitSelection } from './projectConnectedServiceQuotaSnapshotForLimitSelection';
@@ -51,6 +52,7 @@ export type ConnectedServiceQuotaGaugeMeterRow = Readonly<{
     usedLimitSemantics: 'used' | null;
     usedLimitLabel: string | null;
     resetLabel: string | null;
+    resetAtMs?: number | null;
     tone: ConnectedServiceQuotaGaugeTone;
 }>;
 
@@ -73,10 +75,10 @@ export type ConnectedServiceQuotaGaugeLabelFormatter = Readonly<{
 
 export type ConnectedServiceQuotaGaugeViewModel = Readonly<{
     subscription?: Readonly<{
-        summary: string;
+        /** End-date sentence; null when the provider exposes no end date (the status already says it all). */
+        summary: string | null;
         period: string | null;
-        renewal: 'on' | 'off' | 'unknown';
-        renewalLabel: string;
+        status: ConnectedServiceSubscriptionStatus;
         checkedLabel: string;
         notice: string | null;
         accessUntilLabel: string | null;
@@ -328,29 +330,36 @@ function resolveTone(remainingPct: number | null): ConnectedServiceQuotaGaugeTon
     return mapMeterToneToGaugeTone(resolveQuotaTone(remainingPct));
 }
 
+export function formatQuotaMeterRemaining(
+    remainingPct: number | null,
+    resetLabel: string | null,
+    formatter: Pick<ConnectedServiceQuotaGaugeLabelFormatter, 'unavailable' | 'remaining' | 'remainingWithReset'>,
+): string {
+    const percent = remainingPct === null ? '—' : `${Math.round(remainingPct)}%`;
+    if (resetLabel) return formatter.remainingWithReset({ percent, reset: resetLabel });
+    return remainingPct === null ? formatter.unavailable() : formatter.remaining({ percent });
+}
+
 function buildMeterRow(
     meter: ConnectedServiceQuotaMeterV1,
     nowMs: number,
     formatter: ConnectedServiceQuotaGaugeLabelFormatter,
 ): ConnectedServiceQuotaGaugeMeterRow {
     const { usedPct, remainingPct, used, limit } = deriveQuotaMeterValues(meter);
-    const remainingLabel = remainingPct === null ? '—' : `${Math.round(remainingPct)}%`;
+    const resetAtMs = meter.resetAtMs ?? meter.resetsAt;
     // An elapsed reset boundary means the snapshot predates its own reset — fall back to the plain
     // remaining label instead of composing the nonsense phrase "resets in outdated".
-    const resetLabel = isResetCountdownOutdated(nowMs, meter.resetAtMs ?? meter.resetsAt)
+    const resetLabel = isResetCountdownOutdated(nowMs, resetAtMs)
         ? null
-        : formatResetCountdown(nowMs, meter.resetAtMs ?? meter.resetsAt, formatter);
+        : formatResetCountdown(nowMs, resetAtMs, formatter);
     return {
         meterId: meter.meterId,
         label: meter.label,
         remainingPct,
         usedPct,
         detailRightSemantics: 'remaining',
-        detailRightLabel: remainingPct === null && resetLabel === null
-            ? formatter.unavailable()
-            : resetLabel
-            ? formatter.remainingWithReset({ percent: remainingLabel, reset: resetLabel })
-            : formatter.remaining({ percent: remainingLabel }),
+        resetAtMs,
+        detailRightLabel: formatQuotaMeterRemaining(remainingPct, resetLabel, formatter),
         usedLimitSemantics: typeof used === 'number' && typeof limit === 'number'
             ? 'used'
             : null,
@@ -477,21 +486,17 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
         })
         : null;
     const subscription = sourceSubscription ? {
-        summary: sourceSubscription.status === 'none' ? 'No subscription'
-            : sourceSubscription.status === 'unavailable' ? 'Subscription details unavailable'
-                : subscriptionEndTime
-                    ? sourceSubscription.renewal === 'on'
-                        ? subscriptionEndTime.kind === 'relativeDays'
-                            ? params.formatter.subscriptionRenewsInDays({ days: subscriptionEndTime.days })
-                            : params.formatter.subscriptionRenews({ date: subscriptionEndTime.date })
-                        : subscriptionEndTime.kind === 'relativeDays'
-                            ? params.formatter.subscriptionEndsInDays({ days: subscriptionEndTime.days })
-                            : params.formatter.subscriptionEnds({ date: subscriptionEndTime.date })
-                    : 'Subscription active',
+        summary: sourceSubscription.status !== 'subscribed' || !subscriptionEndTime ? null
+            : sourceSubscription.renewal === 'on'
+                ? subscriptionEndTime.kind === 'relativeDays'
+                    ? params.formatter.subscriptionRenewsInDays({ days: subscriptionEndTime.days })
+                    : params.formatter.subscriptionRenews({ date: subscriptionEndTime.date })
+                : subscriptionEndTime.kind === 'relativeDays'
+                    ? params.formatter.subscriptionEndsInDays({ days: subscriptionEndTime.days })
+                    : params.formatter.subscriptionEnds({ date: subscriptionEndTime.date }),
         period: sourceSubscription.currentPeriodStartAtMs && sourceSubscription.currentPeriodEndAtMs
             ? `${new Date(sourceSubscription.currentPeriodStartAtMs).toLocaleDateString()} – ${new Date(sourceSubscription.currentPeriodEndAtMs).toLocaleDateString()}` : null,
-        renewal: sourceSubscription.renewal,
-        renewalLabel: sourceSubscription.renewal === 'on' ? 'On' : sourceSubscription.renewal === 'off' ? 'Off' : 'Unknown',
+        status: resolveConnectedServiceSubscriptionStatus(sourceSubscription),
         checkedLabel: `Checked ${new Date(sourceSubscription.observedAtMs).toLocaleString()}`,
         notice: sourceSubscription.lastRefreshError ? 'Subscription details may be out of date.' : null,
         accessUntilLabel: sourceSubscription.currentPeriodEndAtMs ? `Access continues until ${new Date(sourceSubscription.currentPeriodEndAtMs).toLocaleDateString()}` : null,
@@ -710,9 +715,11 @@ function classifyConnectedServiceGaugeSourceKind(params: Readonly<{
     }
 }
 
+type QuotaProfileIdentity = Readonly<{ serviceId: string; profileId: string }>;
+
 function snapshotsIdentifySameQuotaProfile(
-    left: ConnectedServiceQuotaSnapshotV1,
-    right: ConnectedServiceQuotaSnapshotV1,
+    left: QuotaProfileIdentity,
+    right: QuotaProfileIdentity,
 ): boolean {
     return left.serviceId === right.serviceId && left.profileId === right.profileId;
 }
@@ -729,17 +736,6 @@ function quotaSnapshotFetchedAtMs(snapshot: ConnectedServiceQuotaSnapshotV1): nu
     return snapshot.fetchedAtMs ?? snapshot.fetchedAt;
 }
 
-function shouldPreferRuntimeIssueQuotaSnapshot(params: Readonly<{
-    runtimeSnapshot: ConnectedServiceQuotaSnapshotV1;
-    connectedSnapshot: ConnectedServiceQuotaSnapshotV1 | null;
-}>): boolean {
-    if (!params.connectedSnapshot) return true;
-    const runtimeFetchedAtMs = quotaSnapshotFetchedAtMs(params.runtimeSnapshot);
-    const runtimeStaleAtMs = runtimeFetchedAtMs + params.runtimeSnapshot.staleAfterMs;
-    const connectedFetchedAtMs = quotaSnapshotFetchedAtMs(params.connectedSnapshot);
-    return runtimeFetchedAtMs >= connectedFetchedAtMs || runtimeStaleAtMs >= connectedFetchedAtMs;
-}
-
 /**
  * Production owner of the session provider-usage gauge source: routes both the
  * runtime-evidence projection and the polled connected-service snapshot
@@ -749,24 +745,31 @@ function shouldPreferRuntimeIssueQuotaSnapshot(params: Readonly<{
 export function selectConnectedServiceSessionProviderUsageGaugeSource(params: Readonly<{
     providerId: string | null;
     connectedServiceSnapshot: ConnectedServiceQuotaSnapshotV1 | null;
+    connectedServiceProfileRef?: QuotaProfileIdentity | null;
     connectedServiceRefProvenance: ConnectedServiceQuotaProfileRefProvenance | null | undefined;
     sessionCheckNowSupported?: boolean;
     recoveryCredits?: ConnectedServiceQuotaRecoveryCreditsV1 | null;
     runtimeIssue: SessionRuntimeIssueV1 | null | undefined;
 }>): ConnectedServiceQuotaGaugeSource | null {
-    const runtimeIssueQuotaSnapshot = deriveConnectedServiceQuotaSnapshotFromRuntimeIssue(params.runtimeIssue);
-    if (runtimeIssueQuotaSnapshot && shouldPreferRuntimeIssueQuotaSnapshot({
-        runtimeSnapshot: runtimeIssueQuotaSnapshot,
-        connectedSnapshot: params.connectedServiceSnapshot,
-    })) {
-        const recoveryCredits = params.connectedServiceSnapshot
-            && snapshotsIdentifySameQuotaProfile(runtimeIssueQuotaSnapshot, params.connectedServiceSnapshot)
-            ? params.connectedServiceSnapshot.recoveryCredits ?? null
-            : params.recoveryCredits ?? null;
+    const runtimeIssue = params.runtimeIssue;
+    const issueAgentId = resolveAgentIdFromFlavor(runtimeIssue?.provider);
+    const runtimeSnapshot = issueAgentId === resolveAgentIdFromFlavor(params.providerId)
+        ? deriveConnectedServiceQuotaSnapshotFromRuntimeIssue(runtimeIssue)
+        : null;
+    const selectedProfile = params.connectedServiceProfileRef ?? params.connectedServiceSnapshot;
+    const issueProfileId = (runtimeIssue?.usageLimit?.quotaSnapshotRef
+        ?? runtimeIssue?.usageLimit?.connectedService)?.profileId?.trim();
+    const issueMatchesSelectedProfile = !selectedProfile || (runtimeSnapshot
+        && issueProfileId === runtimeSnapshot.profileId
+        && snapshotsIdentifySameQuotaProfile(runtimeSnapshot, selectedProfile));
+    const currentSnapshot = params.connectedServiceSnapshot;
+    if (runtimeSnapshot && issueMatchesSelectedProfile
+        && (!currentSnapshot || quotaSnapshotFetchedAtMs(runtimeSnapshot) >= quotaSnapshotFetchedAtMs(currentSnapshot))) {
+        const recoveryCredits = currentSnapshot ? currentSnapshot.recoveryCredits : params.recoveryCredits;
         return resolveConnectedServiceQuotaGaugeSource({
-            providerId: params.providerId ?? runtimeIssueQuotaSnapshot.providerId ?? runtimeIssueQuotaSnapshot.serviceId,
+            providerId: params.providerId ?? runtimeSnapshot.providerId ?? runtimeSnapshot.serviceId,
             sourceKind: 'native_runtime_evidence',
-            snapshot: withRecoveryCredits(runtimeIssueQuotaSnapshot, recoveryCredits),
+            snapshot: withRecoveryCredits(runtimeSnapshot, recoveryCredits),
         });
     }
     if (!params.connectedServiceSnapshot) return null;

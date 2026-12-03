@@ -5,6 +5,10 @@ description: Deploy Happier Server on Proxmox VE using community-scripts helper 
 
 This guide explains how to deploy Happier on **Proxmox VE** using the community-maintained Proxmox VE Helper-Scripts project (LXC-based “one command” installs).
 
+<Callout type="warn">
+The helper-script and installer recipes below are upstream deployment references, not a deployment recipe for the unreleased custom branch. For a custom installation, prepare the authorized custom runtime/source externally and use existing local binaries or source; do not run an upstream installer as a missing-runtime fallback. See [Custom update policy](/releases/updates) and [hstack setup](/hstack/setup).
+</Callout>
+
 ## What you get
 
 - A dedicated **Debian LXC container** running Happier Server with PGlite embedded database.
@@ -320,13 +324,10 @@ If you enabled Tailscale but skipped the key, enroll later:
 
 ## Updating
 
-Recommended installers:
+The unreleased custom branch has no built-in Happier updater. Do not use the Proxmox helper script’s “Update” action to replace a custom installation: that external script is not controlled by the application’s update ban and may install an upstream distribution.
 
-- Use the Proxmox helper script “Update” action (it runs `happier relay host install` and also updates the Happier CLI if installed).
-- Or update from inside the container:
-  - `happier relay host install --mode system --channel stable|preview|dev`
-  - `happier self update --channel stable|preview|dev` (Dev box only)
+Prepare an authorized custom package or source checkout outside Happier, then deploy it manually in a separately approved maintenance window. Register a supplied fixed server binary with `happier relay host install --server-binary /absolute/path/to/custom-server --mode system`; a missing companion CLI must also be deployed externally, or omitted with `--without-cli`. Built-in self-update commands and implicit channel downloads are disabled.
 
-From-source installs:
+For source-based installations, select the existing custom checkout as described in [hstack setup](/hstack/setup). Bootstrap does not clone missing source or fetch a replacement branch. Normal startup, daemon recovery and page refresh remain available.
 
-- There is no fully supported in-place updater. Re-run the installer in a fresh container, or update the checked-out workspace manually (advanced).
+Before deployment, audit any previously registered updater jobs and external container/package automation separately. Changing application source does not disable those external mechanisms. See [Custom update policy](/releases/updates).

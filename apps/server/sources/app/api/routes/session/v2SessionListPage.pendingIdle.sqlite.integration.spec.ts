@@ -29,6 +29,35 @@ describe("session detail pending idleness evidence (SQLite integration)", () => 
         await harness?.close();
     });
 
+    it("reports database machine provenance on list and detail without trusting metadata", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
+        const metadata = JSON.stringify({ machineId: "untrusted-metadata-machine" });
+        const bound = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), machineId: machine.id, metadata } });
+        const legacy = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata } });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        registerSessionListingRoutes(app);
+        try {
+            const headers = { authorization: `Bearer ${await auth.createToken(account.id)}` };
+            const list = await app.inject({ method: "GET", url: "/v2/sessions", headers });
+            expect(list.statusCode, list.body).toBe(200);
+            expect(list.json().sessions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: bound.id, machineId: machine.id }),
+                expect.objectContaining({ id: legacy.id, machineId: null }),
+            ]));
+            for (const [sessionId, machineId] of [[bound.id, machine.id], [legacy.id, null]]) {
+                const detail = await app.inject({ method: "GET", url: `/v2/sessions/${sessionId}`, headers });
+                expect(detail.statusCode, detail.body).toBe(200);
+                expect(detail.json()).toMatchObject({ session: { id: sessionId, machineId } });
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
     it("separates proven no-effect blocks from uncertain delivery without widening lists", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() }, select: { id: true } });
         const session = await db.session.create({

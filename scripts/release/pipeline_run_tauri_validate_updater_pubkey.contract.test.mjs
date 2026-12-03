@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -17,19 +17,17 @@ function run(args) {
   });
 }
 
-test('pipeline run exposes tauri-validate-updater-pubkey', async () => {
+test('pipeline config validation accepts a desktop build without an updater or signing key', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'happier-tauri-pubkey-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   const configPath = path.join(dir, 'tauri.conf.json');
 
   await writeFile(
     configPath,
     JSON.stringify(
       {
-        plugins: {
-          updater: {
-            pubkey: '-----BEGIN PUBLIC KEY-----\\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr\\n-----END PUBLIC KEY-----',
-          },
-        },
+        bundle: { createUpdaterArtifacts: false },
+        plugins: {},
       },
       null,
       2,

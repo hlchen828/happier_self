@@ -16,7 +16,6 @@ const state = vi.hoisted(() => ({
     snapshotState: 'checking' as 'checking' | 'setup' | 'ready' | 'blocked',
     activeTaskSnapshot: null as SystemTaskRunState | null,
     serverUrl: 'https://relay.example.test',
-    cliUpdateErrorMessage: null as string | null,
 }));
 
 const retrySpy = vi.hoisted(() => vi.fn());
@@ -34,15 +33,6 @@ vi.mock('./useDesktopLocalSetupGate', () => ({
         setupTask: { activeTaskSnapshot: state.activeTaskSnapshot, startError: null },
         retry: retrySpy,
         continueWithoutThisComputer: () => {},
-    }),
-}));
-
-vi.mock('@/components/settings/machines/localControl/useCliUpdateTask', () => ({
-    useCliUpdateTask: () => ({
-        start: async () => {},
-        snapshot: null,
-        running: false,
-        errorMessage: state.cliUpdateErrorMessage,
     }),
 }));
 
@@ -96,7 +86,6 @@ describe('DesktopLocalSetupPanel', () => {
         state.inspection = { status: 'pending' };
         state.activeTaskSnapshot = null;
         state.serverUrl = 'https://relay.example.test';
-        state.cliUpdateErrorMessage = null;
         retrySpy.mockClear();
     });
 
@@ -156,16 +145,6 @@ describe('DesktopLocalSetupPanel', () => {
 
         expect(screen.findByType('SetupSurface' as never).props.facts.relayDisplayName)
             .toBe('relay.example.test:8443');
-    });
-
-    it('carries a failed Update into the panel sentence, from the one update owner (RV-7)', async () => {
-        state.snapshotState = 'blocked';
-        state.inspection = RESOLVED_INSPECTION;
-        state.cliUpdateErrorMessage = 'The update installed, but the background service is still on the old version.';
-        const { screen } = await renderShell();
-
-        expect(screen.findByType('SetupSurface' as never).props.facts.cliUpdateFailure)
-            .toBe('The update installed, but the background service is still on the old version.');
     });
 
     it('reports the panel as showing only while the Home has it on screen (R11)', async () => {

@@ -24,6 +24,18 @@ describe('parseAnthropicModelsResponse', () => {
     ]);
   });
 
+  it.each([
+    { effort: { supported: false }, expected: { supported: false } },
+    { effort: { high: { supported: true } }, expected: { high: { supported: true } } },
+    { effort: {}, expected: {} },
+    { effort: null, expected: undefined },
+  ])('does not replace an explicit standard effort declaration ($effort) with gateway tiers', ({ effort, expected }) => {
+    const rows = parseAnthropicModelsResponse({
+      data: [{ id: 'gateway-model', capabilities: { effort }, reasoning_levels: ['low', 'max'] }],
+    });
+    expect(rows?.[0]?.capabilities?.effort).toEqual(expected);
+  });
+
   it('drops entries without a string id, preserves valid empty success, and rejects malformed envelopes', () => {
     expect(parseAnthropicModelsResponse({ data: [{ display_name: 'no id' }, { id: 'ok' }] }))
       .toEqual([{ id: 'ok' }]);

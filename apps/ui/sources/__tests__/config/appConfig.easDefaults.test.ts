@@ -5,7 +5,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_EAS_PROJECT_ID = '2a550bd7-e4d2-4f59-ab47-dcb778775cee';
-const DEFAULT_UPDATES_URL = `https://u.expo.dev/${DEFAULT_EAS_PROJECT_ID}`;
 
 function getUiDir(): string {
     return join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -97,6 +96,18 @@ function withCleanEnv<T>(fn: () => T): T {
 }
 
 describe('app.config.js', () => {
+    it.each(['production', 'preview', 'publicdev', 'internaldev'])('disables native OTA in %s despite legacy update environment overrides', (appEnv) => {
+        const exp = withCleanEnv(() => {
+            process.env.APP_ENV = appEnv;
+            process.env.EXPO_UPDATES_URL = 'https://updates.example.test/custom';
+            process.env.EXPO_UPDATES_CHANNEL = 'production';
+            process.env.HAPPIER_EXPO_USE_NATIVE_DEBUG = 'true';
+            process.env.EX_UPDATES_NATIVE_DEBUG = '1';
+            return getPublicConfig();
+        });
+        expect(exp.updates).toEqual({ enabled: false, checkAutomatically: 'NEVER' });
+        expect(getPluginOptions(exp, 'expo-updates')).toBeUndefined();
+    });
     it('allows tailnet HTTP only for explicitly configured development clients', () => {
         const regular = withCleanEnv(() => {
             process.env.APP_ENV = 'publicdev';
@@ -122,7 +133,7 @@ describe('app.config.js', () => {
         const exp = withCleanEnv(() => getPublicConfig());
 
         expect(exp.extra?.eas?.projectId).toBe(DEFAULT_EAS_PROJECT_ID);
-        expect(exp.updates?.url).toBe(DEFAULT_UPDATES_URL);
+        expect(exp.updates?.url).toBeUndefined();
         expect(exp.extra?.app?.variant).toBe('development');
         expect(exp.extra?.app?.identityVariant).toBe('internaldev');
         expect(exp.owner).toBe('happier-dev');
@@ -159,7 +170,7 @@ describe('app.config.js', () => {
         expect(exp.android?.package).toBe('dev.happier.app.publicdev');
         expect(exp.scheme).toBe('happier-dev');
         expect(featurePolicyEnv).toBe('preview');
-        expect(exp.updates?.requestHeaders?.['expo-channel-name']).toBe('dev');
+        expect(exp.updates?.requestHeaders).toBeUndefined();
     });
 
     it('does not use iOS bundle id overrides as Android package overrides', () => {
@@ -232,7 +243,7 @@ describe('app.config.js', () => {
         expect(exp.android?.package).toBe('dev.happier.app.internalpreview');
         expect(exp.scheme).toBe('happier-internalpreview');
         expect(featurePolicyEnv).toBe('preview');
-        expect(exp.updates?.requestHeaders?.['expo-channel-name']).toBe('internalpreview');
+        expect(exp.updates?.requestHeaders).toBeUndefined();
     });
 
     it('allows overriding extra.app.variant without changing production identity config', () => {
@@ -365,7 +376,7 @@ describe('app.config.js', () => {
         });
 
         expect(exp.extra?.eas?.projectId).toBe('public-project-id');
-        expect(exp.updates?.url).toBe('https://u.expo.dev/public-project-id');
+        expect(exp.updates?.url).toBeUndefined();
     });
 
     it('forwards sync tuning JSON into extra.app for native release builds', () => {
@@ -389,10 +400,10 @@ describe('app.config.js', () => {
         });
 
         expect(exp.extra?.eas?.projectId).toBe('eas-project-id');
-        expect(exp.updates?.url).toBe('https://u.expo.dev/eas-project-id');
+        expect(exp.updates?.url).toBeUndefined();
     });
 
-    it('allows EXPO_UPDATES_URL override while keeping project id override intact', () => {
+    it('ignores EXPO_UPDATES_URL while keeping project id override intact', () => {
         const exp = withCleanEnv(() => {
             process.env.EXPO_PUBLIC_EAS_PROJECT_ID = 'public-project-id';
             process.env.EXPO_UPDATES_URL = 'https://updates.example.test/custom';
@@ -400,7 +411,7 @@ describe('app.config.js', () => {
         });
 
         expect(exp.extra?.eas?.projectId).toBe('public-project-id');
-        expect(exp.updates?.url).toBe('https://updates.example.test/custom');
+        expect(exp.updates?.url).toBeUndefined();
     });
 
     it('allows owner and slug overrides for local variants', () => {
@@ -458,7 +469,7 @@ describe('app.config.js', () => {
         expect(exp.updates?.useNativeDebug).toBeUndefined();
     });
 
-    it('enables OTA-native debug development-client behavior only when explicitly requested by env', () => {
+    it('retains development-client launch options without enabling OTA-native debug', () => {
         const exp = withCleanEnv(() => {
             process.env.APP_ENV = 'development';
             process.env.HAPPIER_EXPO_DEVCLIENT_LAUNCH_MODE = 'most-recent';
@@ -470,7 +481,7 @@ describe('app.config.js', () => {
         const devClientPlugin = (exp.plugins ?? []).find((entry: any) => Array.isArray(entry) && entry[0] === 'expo-dev-client');
         expect(devClientPlugin).toEqual(['expo-dev-client', expect.objectContaining({ launchMode: 'most-recent' })]);
         expect(exp.developmentClient?.silentLaunch).toBe(true);
-        expect(exp.updates?.useNativeDebug).toBe(true);
+        expect(exp.updates?.useNativeDebug).toBeUndefined();
     });
 
     it('suppresses dev-client config-only behavior for memory profiling runtimes', () => {
@@ -524,6 +535,8 @@ describe('app.config.js', () => {
         });
 
         expect(exp.name).toBe('Happier (local override)');
+        expect(exp.updates).toEqual({ enabled: false, checkAutomatically: 'NEVER' });
+        expect((exp.plugins ?? []).some((entry) => (Array.isArray(entry) ? entry[0] : entry) === 'expo-updates')).toBe(false);
         expect(exp.ios?.infoPlist?.NSPhotoLibraryUsageDescription).toBe(
             'Local override: access photos for sharing.',
         );

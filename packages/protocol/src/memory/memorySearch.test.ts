@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { MemorySearchErrorCodeSchema, MemorySearchQueryV1Schema, MemorySearchResultV1Schema } from './memorySearch.js';
 
 describe('memory_search_result.v1 schema', () => {
+  it('validates native provenance without accepting fabricated session hits', () => {
+    expect(MemorySearchResultV1Schema.safeParse({
+      v: 1, ok: true, hits: [], nativeHits: [{ sourceId: 'source' }],
+    }).success).toBe(false);
+    expect(MemorySearchQueryV1Schema.safeParse({
+      v: 1, query: 'notes', mode: 'auto', scope: { type: 'global' }, source: { kinds: ['credentials'] },
+    }).success).toBe(false);
+  });
+
   it('parses a success result', () => {
     const parsed = MemorySearchResultV1Schema.parse({
       v: 1,

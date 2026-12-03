@@ -3,7 +3,6 @@ import type { DaemonServiceMode } from '@/daemon/service/plan';
 
 import { classifyAuth, type AuthSignalsForProfile } from './classifyAuth';
 import { classifyAutomaticStartup } from './classifyAutomaticStartup';
-import { classifyCurrentCli } from './classifyCurrentCli';
 import { classifyCurrentlyRunning } from './classifyCurrentlyRunning';
 import { classifyLocalRelays } from './classifyLocalRelays';
 import { classifyStacks } from './classifyStacks';
@@ -42,19 +41,12 @@ export async function buildDoctorRepairReport(params: Readonly<{
   plan: BackgroundServiceRepairPlan;
   currentServerId: string;
   preferredMode: DaemonServiceMode;
-  latestRelayVersionForCurrentChannel: string | null;
   activeServerUrl: string | null;
   authSignals: readonly AuthSignalsForProfile[];
   hasAnyServerProfile: boolean;
   platform: NodeJS.Platform;
   uid: number | null;
   onMigration?: boolean;
-  /**
-   * When true (the `doctor repair` path), the CLI classifier starts the background update check
-   * even when the cached one is fresh, so the next report shows the current state. The report
-   * itself always reads the cached check (no network call on this path).
-   */
-  forceRefreshLatestCli?: boolean;
   /**
    * When set, the report is built as if `targetServerId` were the active
    * server. Findings are filtered to those touching that server so the user
@@ -68,15 +60,6 @@ export async function buildDoctorRepairReport(params: Readonly<{
    */
   targetProfileExists?: boolean | null;
 }>): Promise<DoctorRepairReport> {
-  const cliSelfUpdateFindings = await classifyCurrentCli({
-    currentCliReleaseChannel: params.currentCli.releaseChannel,
-    currentCliRingId: params.currentCli.ringId,
-    currentCliVersion: params.currentCli.version,
-    onMigration: params.onMigration,
-    forceRefresh: params.forceRefreshLatestCli,
-  });
-  const cliIsLatest = cliSelfUpdateFindings.length === 0;
-
   const automaticStartupFindings = classifyAutomaticStartup({
     plan: params.plan,
     entries: params.automaticStartup,
@@ -101,8 +84,6 @@ export async function buildDoctorRepairReport(params: Readonly<{
   const localRelayFindings = classifyLocalRelays({
     relays: params.localRelays,
     currentCliReleaseChannel: params.currentCli.releaseChannel,
-    cliIsLatest,
-    latestRelayVersionForCurrentChannel: params.latestRelayVersionForCurrentChannel,
   });
 
   const { findings: stackFindings } = classifyStacks({
@@ -172,7 +153,6 @@ export async function buildDoctorRepairReport(params: Readonly<{
     ...stackFindings,
     ...serverProfileMissingFindings,
     ...authFindings,
-    ...cliSelfUpdateFindings,
     ...(suppressWithinStackDrift ? [] : dedupedAutomaticStartup),
     ...(suppressWithinStackDrift ? [] : currentlyRunningFindings),
     ...(suppressWithinStackDrift ? [] : localRelayFindings),
@@ -180,8 +160,7 @@ export async function buildDoctorRepairReport(params: Readonly<{
 
   // When the report is scoped via `--server <id>`, filter findings to those
   // touching that server profile (auth, automatic startup, running daemon,
-  // service health) and drop orthogonal stack/multi-stack findings. CLI
-  // self-update remains since it's always relevant.
+  // service health) and drop orthogonal stack/multi-stack findings.
   const findings = (targetServerId !== null
     ? filterFindingsForTargetServer(aggregated, {
       targetServerId,

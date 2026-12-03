@@ -19,6 +19,8 @@ import {
     SOCKET_RPC_EVENTS,
     SocketRpcCancellationPayloadSchema,
     SocketRpcRequestIdSchema,
+    SocketRpcMemoryRootSchema,
+    SocketRpcMemoryRootAuthorizationSchema,
     SOCKET_RPC_DEFAULT_RESPONSE_MAX_BYTES,
     SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1,
     type SocketRpcTransportAcknowledgementV1,
@@ -26,9 +28,11 @@ import {
 import {
     RPC_ERROR_CODES,
     RPC_ERROR_MESSAGES,
+    SESSION_RPC_METHODS,
     isDelegatedSessionApprovalRpcMethod,
+    resolveSocketRpcMemoryMethod,
 } from '@happier-dev/protocol/rpc';
-import { isPublicRpcHandlerError, readRpcErrorCode, toSocketRpcTargetFailureV1 } from '@happier-dev/protocol/rpcErrors';
+import { RpcError, isPublicRpcHandlerError, readRpcErrorCode, toSocketRpcTargetFailureV1 } from '@happier-dev/protocol/rpcErrors';
 import { estimateJsonUtf8BytesBounded } from '@/transfers/shared/estimateJsonUtf8BytesBounded';
 
 export type RpcHandlerRegistrationReadiness =
@@ -62,6 +66,7 @@ export class RpcHandlerManager {
     private readonly onRegistrationError: RpcHandlerConfig['onRegistrationError'];
     private readonly onRegistrationAcknowledged: RpcHandlerConfig['onRegistrationAcknowledged'];
     private readonly authorizeRequest: RpcHandlerConfig['authorizeRequest'];
+    private readonly authorizeMemoryRoot: RpcHandlerConfig['authorizeMemoryRoot'];
     private readonly projectTransportAcknowledgement: RpcHandlerConfig['projectTransportAcknowledgement'];
     private readonly nowMs: () => number;
     private socket: Socket | null = null;
@@ -87,8 +92,16 @@ export class RpcHandlerManager {
         this.onRegistrationError = config.onRegistrationError;
         this.onRegistrationAcknowledged = config.onRegistrationAcknowledged;
         this.authorizeRequest = config.authorizeRequest;
+        this.authorizeMemoryRoot = config.authorizeMemoryRoot;
         this.projectTransportAcknowledgement = config.projectTransportAcknowledgement;
         this.nowMs = config.nowMs ?? (() => performance.now());
+    }
+
+    private buildRegistrationPayload(method: string): Readonly<{ method: string; memoryAuthorizationVersion?: 1 }> {
+        return {
+            method,
+            ...(resolveSocketRpcMemoryMethod(method) ? { memoryAuthorizationVersion: 1 as const } : {}),
+        };
     }
 
     private encodeResponse(response: unknown): unknown {
@@ -113,7 +126,7 @@ export class RpcHandlerManager {
 
         if (this.socket) {
             this.acknowledgedRegistrationMethods.delete(prefixedMethod);
-            this.socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: prefixedMethod });
+            this.socket.emit(SOCKET_RPC_EVENTS.REGISTER, this.buildRegistrationPayload(prefixedMethod));
         }
     }
 
@@ -143,6 +156,9 @@ export class RpcHandlerManager {
         }
         this.beginInFlightRequest();
         const controller = new AbortController();
+        let finishOriginalRequest!: () => void;
+        // A normal settlement ends memory authority without changing the caller's AbortSignal contract.
+        const originalRequestEnded = new Promise<void>(resolve => { finishOriginalRequest = resolve; });
         this.activeTransportRequestControllers.add(controller);
         if (requestId) {
             this.activeTransportRequestControllersByRequestId.set(requestId, controller);
@@ -180,6 +196,7 @@ export class RpcHandlerManager {
                 method: request.method,
                 params: decryptedParams,
                 authorization: request.authorization,
+                ...(request.memoryAuthorization ? { memoryAuthorization: request.memoryAuthorization } : {}),
                 transportResponseEnvelopeVersion: request.transportResponseEnvelopeVersion,
               })
               : { ok: true };
@@ -190,12 +207,56 @@ export class RpcHandlerManager {
               });
             }
 
+            const memoryRoot = SocketRpcMemoryRootSchema.safeParse(request.memoryRoot);
+            const originalSocket = this.socket;
+            const requireActive = () => {
+                if (!requestId || controller.signal.aborted || !this.activeTransportRequestControllers.has(controller)
+                    || this.activeTransportRequestControllersByRequestId.get(requestId) !== controller
+                    || (originalSocket && (this.socket !== originalSocket || !originalSocket.connected))) {
+                    throw new RpcError('Original memory RPC is no longer active', RPC_ERROR_CODES.FORBIDDEN);
+                }
+            };
+            const authorizeMemory = memoryRoot.success && memoryRoot.data.requestId === requestId
+                && request.method === `${this.scopePrefix}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`
+                ? async () => {
+                    requireActive();
+                    let onAbort!: () => void;
+                    const cancelled = new Promise<never>((_resolve, reject) => {
+                        onAbort = () => reject(new RpcError('Original memory RPC cancelled', RPC_ERROR_CODES.FORBIDDEN));
+                        controller.signal.addEventListener('abort', onAbort, { once: true });
+                        if (controller.signal.aborted) onAbort();
+                    });
+                    const ended = originalRequestEnded.then(() => {
+                        throw new RpcError('Original memory RPC ended', RPC_ERROR_CODES.FORBIDDEN);
+                    });
+                    try {
+                        const submitted = this.authorizeMemoryRoot
+                            ? this.authorizeMemoryRoot(memoryRoot.data, controller.signal)
+                            : originalSocket
+                                ? originalSocket.emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                                    method: `${this.scopePrefix}:${SESSION_RPC_METHODS.EXECUTION_RUN_MEMORY_AUTHORIZE}`,
+                                    params: null,
+                                    memoryRoot: memoryRoot.data,
+                                })
+                                : Promise.resolve(null);
+                        const result = await Promise.race([submitted, cancelled, ended]);
+                        requireActive();
+                        const parsed = SocketRpcMemoryRootAuthorizationSchema.safeParse(result);
+                        if (!parsed.success) throw new RpcError('Original memory RPC authorization refused', RPC_ERROR_CODES.FORBIDDEN);
+                        return { machineId: parsed.data.machineId, sessionId: this.scopePrefix };
+                    } finally {
+                        controller.signal.removeEventListener('abort', onAbort);
+                    }
+                }
+                : undefined;
+
             // Call the handler
             this.logger('[RPC] Calling handler', { method: request.method });
             handlerExecutionId = this.beginHandlerExecution(this.readUnprefixedMethod(request.method));
             const result = await (handler as TransportAwareRpcHandler)(decryptedParams, undefined, Object.freeze({
                 signal: controller.signal,
                 ...(requestId ? { transportRequestId: requestId } : {}),
+                ...(authorizeMemory ? { authorizeMemory } : {}),
             }));
             this.logger('[RPC] Handler returned', { method: request.method, hasResult: result !== undefined });
 
@@ -237,6 +298,7 @@ export class RpcHandlerManager {
             ) {
                 this.activeTransportRequestControllersByRequestId.delete(requestId);
             }
+            finishOriginalRequest();
             this.finishInFlightRequest();
         }
     }
@@ -252,6 +314,12 @@ export class RpcHandlerManager {
         params: unknown,
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<unknown> {
+        // A local process/session identity cannot attest a human's memory consent
+        // or current machine grant. Only relay-admitted transport requests may
+        // enter these handlers; legacy local fallbacks must fail closed.
+        if (resolveSocketRpcMemoryMethod(method)) {
+            return { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
+        }
         const prefixedMethod = this.getPrefixedMethod(method);
         const handler = this.handlers.get(prefixedMethod);
         if (!handler) {
@@ -311,7 +379,7 @@ export class RpcHandlerManager {
                 ?.abort(new Error('RPC request cancelled by caller'));
         });
         for (const [prefixedMethod] of this.handlers) {
-            socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: prefixedMethod });
+            socket.emit(SOCKET_RPC_EVENTS.REGISTER, this.buildRegistrationPayload(prefixedMethod));
         }
     }
 
@@ -381,7 +449,7 @@ export class RpcHandlerManager {
             ) {
                 continue;
             }
-            socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: prefixedMethod });
+            socket.emit(SOCKET_RPC_EVENTS.REGISTER, this.buildRegistrationPayload(prefixedMethod));
             replayedMethods.push(method);
         }
         return replayedMethods;

@@ -10,12 +10,12 @@ import { buildAgentCliUpdateItem, buildInstallableUpdateItem, buildProbeFailedIt
 import type { UpdateItem } from './items/updateItem';
 import { readCapabilityResultData } from './machineCapabilitySnapshots';
 import { observeMachineUpdateRun, type useMachineUpdateRuns } from './machineUpdateRuns';
-import { buildRemoteMachineUpdateFacts, type RemoteMachineUpdateFacts } from './remoteCliUpdateItems';
+import { getMachineDisplayName, isMachineOnline } from '@/utils/sessions/machineUtils';
 
 export type UpdatesGroup = Readonly<{
     id: string;
-    kind: 'app' | 'thisComputer' | 'machine';
-    /** The machine's display name (case preserved); `null` for this app. */
+    kind: 'thisComputer' | 'machine';
+    /** The machine's display name (case preserved). */
     machineName: string | null;
     machineId: string | null;
     online: boolean;
@@ -94,13 +94,11 @@ function buildMachineRows(params: Readonly<{
 export function buildMachineUpdateGroups(params: Readonly<{
     machines: readonly Machine[];
     thisMachineId: string | null;
-    thisComputerItem: UpdateItem | null;
     runs: ReturnType<typeof useMachineUpdateRuns>;
     snapshots: ReadonlyMap<string, MachineCapabilitiesSnapshot | null>;
     installables?: readonly InstallableEntry[];
 }>): Readonly<{
     groups: UpdatesGroup[];
-    remotes: RemoteMachineUpdateFacts[];
     uncheckedMachineCount: number;
     /** The newest answer to the update-facts request on any machine; `null` when none is cached. */
     checkedAt: number | null;
@@ -108,7 +106,7 @@ export function buildMachineUpdateGroups(params: Readonly<{
     const installables = params.installables ?? readUpdatableInstallables();
     const groups: UpdatesGroup[] = [];
     const machineId = params.thisMachineId;
-    if (machineId || params.thisComputerItem) {
+    if (machineId) {
         const own = params.machines.find((machine) => machine.id === machineId);
         groups.push({
             id: 'thisComputer',
@@ -117,14 +115,15 @@ export function buildMachineUpdateGroups(params: Readonly<{
             machineId,
             online: true,
             items: [
-                ...(params.thisComputerItem ? [params.thisComputerItem] : []),
                 ...(machineId
                     ? buildMachineRows({ machineId, online: true, snapshot: params.snapshots.get(machineId) ?? null, runs: params.runs, installables })
                     : []),
             ],
         });
     }
-    const remotes = buildRemoteMachineUpdateFacts(params.machines, machineId, params.runs, params.snapshots);
+    const remotes = params.machines.filter((machine) => machine.id !== machineId && machine.metadata)
+        .map((machine) => ({ machine, name: getMachineDisplayName(machine) ?? machine.id, online: isMachineOnline(machine) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
     for (const remote of remotes) {
         groups.push({
             id: `machine:${remote.machine.id}`,
@@ -132,16 +131,13 @@ export function buildMachineUpdateGroups(params: Readonly<{
             machineName: remote.name,
             machineId: remote.machine.id,
             online: remote.online,
-            items: [
-                remote.cliItem,
-                ...buildMachineRows({
-                    machineId: remote.machine.id,
-                    online: remote.online,
-                    snapshot: params.snapshots.get(remote.machine.id) ?? null,
-                    runs: params.runs,
-                    installables,
-                }),
-            ],
+            items: buildMachineRows({
+                machineId: remote.machine.id,
+                online: remote.online,
+                snapshot: params.snapshots.get(remote.machine.id) ?? null,
+                runs: params.runs,
+                installables,
+            }),
         });
     }
     // Coverage: an online machine is checked only once it answered every capability the update-facts
@@ -158,7 +154,7 @@ export function buildMachineUpdateGroups(params: Readonly<{
             if (typeof answeredAt === 'number' && answeredAt > (checkedAt ?? 0)) checkedAt = answeredAt;
         }
     }
-    return { groups, remotes, uncheckedMachineCount, checkedAt };
+    return { groups, uncheckedMachineCount, checkedAt };
 }
 
 type SnapshotResults = MachineCapabilitiesSnapshot['response']['results'];

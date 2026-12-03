@@ -1,4 +1,10 @@
+export type GithubStarResult =
+  | Readonly<{ status: 'starred' | 'web' | 'unknown' }>
+  | Readonly<{ status: 'unstarred'; login: string }>;
+
 export const RPC_METHODS = {
+  GITHUB_STAR_STATUS: 'github.star.status',
+  GITHUB_STAR: 'github.star',
   SPAWN_HAPPY_SESSION: 'spawn-happy-session',
   SPAWN_HAPPY_SESSION_PROVIDER_SAFE: 'spawn-happy-session.provider-safe.v1',
   STOP_SESSION: 'stop-session',
@@ -16,6 +22,7 @@ export const RPC_METHODS = {
   DAEMON_MEMORY_GET_WINDOW: 'daemon.memory.getWindow',
   DAEMON_MEMORY_ENSURE_UP_TO_DATE: 'daemon.memory.ensureUpToDate',
   DAEMON_MEMORY_STATUS: 'daemon.memory.status',
+  DAEMON_MEMORY_CLEAR_INDEX: 'daemon.memory.clearIndex',
   DAEMON_SERVER_WORK_STATUS: 'daemon.serverWork.status',
   DAEMON_NOTIFICATIONS_TEST_PUSH: 'daemon.notifications.testPush',
   DAEMON_MEMORY_SETTINGS_GET: 'daemon.memory.settings.get',
@@ -54,6 +61,8 @@ export const RPC_METHODS = {
   DAEMON_PROMPT_REGISTRY_INSTALL: 'daemon.promptRegistry.install',
   DAEMON_DIRECT_SESSIONS_ACP_SESSION_LIST_CAPABILITY_GET: 'daemon.directSessions.acpSessionList.capability.get',
   DAEMON_DIRECT_SESSIONS_CANDIDATES_LIST: 'daemon.directSessions.candidates.list',
+  DAEMON_DIRECT_SESSION_RETENTION: 'daemon.directSessions.retention',
+  DAEMON_LOCAL_HISTORY: 'daemon.directSessions.localHistory',
   DAEMON_DIRECT_SESSION_CANDIDATE_DELETE: 'daemon.directSessions.candidate.delete',
   DAEMON_DIRECT_SESSION_LINK_ENSURE: 'daemon.directSessions.link.ensure',
   DAEMON_DIRECT_SESSION_ATTACH: 'daemon.directSessions.attach',
@@ -186,6 +195,22 @@ export const RPC_METHODS = {
 
 export type RpcMethod = (typeof RPC_METHODS)[keyof typeof RPC_METHODS];
 
+const SOCKET_RPC_MEMORY_METHODS = new Set<string>([
+  RPC_METHODS.DAEMON_MEMORY_SEARCH,
+  RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
+  RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE,
+  RPC_METHODS.DAEMON_MEMORY_STATUS,
+  RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX,
+  RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET,
+  RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+]);
+
+/** Memory authorization is shared by relay routing, daemon admission and local-call refusal. */
+export function resolveSocketRpcMemoryMethod(method: string): string | null {
+  const name = method.slice(method.lastIndexOf(':') + 1);
+  return SOCKET_RPC_MEMORY_METHODS.has(name) ? name : null;
+}
+
 export const SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS = {
   SESSION_WRITE: 'session.write',
 } as const;
@@ -315,6 +340,8 @@ export const SESSION_RPC_METHODS = {
   SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL: 'session.usageLimit.waitResume.cancel',
   SESSION_USAGE_LIMIT_CHECK_NOW: 'session.usageLimit.checkNow',
   EXECUTION_RUN_START: 'execution.run.start',
+  /** Relay-owned revalidation of the original active human START; never a daemon credential. */
+  EXECUTION_RUN_MEMORY_AUTHORIZE: 'execution.run.memory.authorize',
   EXECUTION_RUN_ENSURE: 'execution.run.ensure',
   EXECUTION_RUN_ENSURE_OR_START: 'execution.run.ensureOrStart',
   EXECUTION_RUN_SEND: 'execution.run.send',

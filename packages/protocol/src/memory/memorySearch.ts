@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { lazySchema } from '../lazySchema.js';
+import { MemoryNativeSearchHitV1Schema, MemoryNativeCoverageV1Schema, MemorySourceFilterV1Schema } from './memorySources.js';
 
 export const MemorySearchScopeSchema = lazySchema(() => z.discriminatedUnion('type', [
   z.object({ type: z.literal('global') }).passthrough(),
@@ -17,6 +18,9 @@ export const MemorySearchErrorCodeSchema = lazySchema(() => z.enum([
   'memory_index_missing',
   'memory_invalid_query',
   'memory_failed',
+  'memory_requires_upgrade',
+  'memory_machine_unavailable',
+  'memory_access_denied',
 ]));
 export type MemorySearchErrorCode = z.infer<typeof MemorySearchErrorCodeSchema>;
 
@@ -56,6 +60,7 @@ export const MemorySearchQueryV1Schema = lazySchema(() => z.object({
   mode: MemorySearchModeSchema,
   maxResults: z.number().int().min(1).max(100).optional(),
   minScore: z.number().min(0).max(1).optional(),
+  source: MemorySourceFilterV1Schema.optional(),
 }).passthrough());
 export type MemorySearchQueryV1 = z.infer<typeof MemorySearchQueryV1Schema>;
 
@@ -63,7 +68,10 @@ export const MemorySearchResultV1Schema = lazySchema(() => z.union([
   z.object({
     v: z.literal(1),
     ok: z.literal(true),
+    sourceMachineId: z.string().min(1).optional(),
     hits: z.array(MemorySearchHitV1Schema),
+    nativeHits: z.array(MemoryNativeSearchHitV1Schema).optional(),
+    nativeCoverage: z.array(MemoryNativeCoverageV1Schema).optional(),
   }).passthrough(),
   z.object({
     v: z.literal(1),

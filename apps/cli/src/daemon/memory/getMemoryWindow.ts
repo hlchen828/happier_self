@@ -1,5 +1,7 @@
 import { redactBugReportSensitiveText, type MemoryContentPolicyV1, type MemoryWindowV1 } from '@happier-dev/protocol';
 
+import { isLocalMemorySession } from './sessionSource';
+
 import type { Credentials } from '@/persistence';
 import { resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
@@ -14,6 +16,7 @@ import { configuration } from '@/configuration';
 
 export async function getMemoryWindow(params: Readonly<{
   credentials: Credentials;
+  sourceMachineId: string;
   sessionId: string;
   seqFrom: number;
   seqTo: number;
@@ -47,12 +50,8 @@ export async function getMemoryWindow(params: Readonly<{
   const effectiveTo = requestedMessages > maxMessages ? Math.max(effectiveFrom, effectiveFrom + maxMessages - 1) : paddedTo;
 
   const rawSession = await fetchSession({ token: params.credentials.token, sessionId });
-  if (!rawSession) {
-    return {
-      v: 1,
-      snippets: [],
-      citations: [{ sessionId, seqFrom, seqTo }],
-    };
+  if (!rawSession || rawSession.id !== sessionId || !isLocalMemorySession(rawSession, params.sourceMachineId)) {
+    return { v: 1, snippets: [], citations: [] };
   }
 
   const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, rawSession);
@@ -63,6 +62,11 @@ export async function getMemoryWindow(params: Readonly<{
     limit: Math.max(1, effectiveTo - effectiveFrom + 1),
     scope: 'main',
   });
+  // Source deletion or reassignment while the transcript read was in flight must not deliver content.
+  const currentSession = await fetchSession({ token: params.credentials.token, sessionId });
+  if (!currentSession || currentSession.id !== sessionId || !isLocalMemorySession(currentSession, params.sourceMachineId)) {
+    return { v: 1, snippets: [], citations: [] };
+  }
   const rows = page.messages.filter((row) => {
     const seq = typeof row.seq === 'number' && Number.isFinite(row.seq) ? Math.trunc(row.seq) : null;
     return seq !== null && seq >= effectiveFrom && seq <= effectiveTo;

@@ -22,6 +22,12 @@ describe('fingerprintExecutionRunStartRequest', () => {
       startRequestFingerprint: 'transport-fingerprint-b',
     }));
 
+    expect(fingerprintExecutionRunStartRequest({ ...base, waitForCompletion: true, waitTimeoutSeconds: 1 })).toBe(
+      fingerprintExecutionRunStartRequest({ ...base, waitForCompletion: false, waitTimeoutSeconds: 12 }),
+    );
+    expect(fingerprintExecutionRunStartRequest(base)).not.toBe(
+      fingerprintExecutionRunStartRequest({ ...base, intentInput: { ...base.intentInput, waitForCompletion: true } }),
+    );
     expect(fingerprintExecutionRunStartRequest(base)).not.toBe(
       fingerprintExecutionRunStartRequest({
         ...base,

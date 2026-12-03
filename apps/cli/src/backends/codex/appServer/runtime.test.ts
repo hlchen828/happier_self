@@ -33,6 +33,7 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
 import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
 import { readCodexTurnFailureSettlement } from '@/backends/codex/runtime/sessionTurnLifecycle';
+import { createDeferred } from '@/testkit/async/deferred';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { createApiSessionClientFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -167,6 +168,7 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
     omitTurnCompletedForPrompt?: string;
     failStateRuntimeInitializationOnce?: boolean;
     failLocalDbLogDbLockInitializationOnce?: boolean;
+    memoryRootContract?: boolean;
 }>): Promise<string> {
     const scriptPath = join(params.dir, 'fake-codex-app-server.mjs');
     const script = [
@@ -187,6 +189,11 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '}',
         'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
         'let staleTerminalTurnId = null;',
+        // Genuine native process boundary: IDs come from the wire, not model arguments.
+        `const memoryRootContract = ${JSON.stringify(params.memoryRootContract === true)};`,
+        'let memoryTurnRequest = null;',
+        'let memoryFrames = [];',
+        'const sendMemoryFrame = (id, extra = {}) => process.stdout.write(JSON.stringify({ id, method: "item/tool/call", params: { threadId: memoryTurnRequest.params.threadId, turnId: "turn-memory-root", callId: id, tool: "action_execute", arguments: { actionId: "memory.search", input: { query: { query: "synthetic-A", mode: "hints" } } }, ...extra } }) + "\\n");',
         'let loginStartCount = 0;',
         'let accountReadCount = 0;',
         'let interruptCount = 0;',
@@ -210,6 +217,19 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '    if (!line.trim()) continue;',
         '    const msg = JSON.parse(line);',
         '    await appendFile(requestLogPath, JSON.stringify({ id: msg.id ?? null, method: msg.method, params: msg.params ?? null, result: msg.result ?? null, error: msg.error ?? null }) + "\\n");',
+        '    if (memoryRootContract && !msg.method && String(msg.id).startsWith("memory-")) {',
+        '        if (msg.id === "memory-unacknowledged") {',
+        '            process.stdout.write(JSON.stringify({ id: memoryTurnRequest.id, result: { threadId: memoryTurnRequest.params.threadId, turn: { id: "turn-memory-root" } } }) + "\\n");',
+        '            setImmediate(() => sendMemoryFrame("memory-valid"));',
+        '        } else if (memoryFrames.length) {',
+        '            const frame = memoryFrames.shift(); sendMemoryFrame(frame.id, frame.extra);',
+        '        } else if (msg.id !== "memory-late") {',
+        '            process.stdout.write(JSON.stringify({ method: "item/completed", params: { threadId: memoryTurnRequest.params.threadId, turnId: "turn-memory-root", item: { id: "memory-completion", type: "agentMessage", text: JSON.stringify({ summary: "Synthetic refusal consumed", deliverables: [] }) } } }) + "\\n");',
+        '            process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId: memoryTurnRequest.params.threadId, turn: { id: "turn-memory-root", status: "completed" } } }) + "\\n");',
+        '            setImmediate(() => sendMemoryFrame("memory-late"));',
+        '        }',
+        '        continue;',
+        '    }',
         '    if (msg.method === "initialize") {',
         '        process.stdout.write(JSON.stringify({ id: msg.id, result: { serverInfo: { name: "fake", version: "0.0.0" } } }) + "\\n");',
         '        continue;',
@@ -545,6 +565,21 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '            process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId: msg.params?.threadId ?? null, turn: { id: turnId } } }) + "\\n");',
         '        }, completionDelayMs);',
         '        continue;',
+        '    }',
+        '    if (msg.method === "turn/start" && memoryRootContract) {',
+        '        memoryTurnRequest = msg;',
+        '        memoryFrames = [',
+        '            { id: "memory-wrong-thread", extra: { threadId: "other-thread" } },',
+        '            { id: "memory-wrong-turn", extra: { turnId: "other-turn" } },',
+        '            { id: "memory-missing-thread", extra: { threadId: null } },',
+        '            { id: "memory-missing-turn", extra: { turnId: null } },',
+        '            { id: "memory-missing-call", extra: { callId: null } },',
+        '            { id: "memory-widen", extra: { arguments: { actionId: "memory.search", input: { machineId: "synthetic-B", query: { query: "synthetic-B", mode: "hints" } } } } },',
+        '            { id: "memory-replay", extra: { callId: "memory-valid" } },',
+        '            { id: "memory-expiring", extra: {} },',
+        '            { id: "memory-expired", extra: {} },',
+        '        ];',
+        '        sendMemoryFrame("memory-unacknowledged"); continue;',
         '    }',
         '    if (msg.method === "turn/start") {',
         '        if (msg.params?.permissions != null && typeof msg.params.permissions !== "string") {',
@@ -1802,6 +1837,7 @@ describe('createCodexAppServerRuntime', () => {
             resumeRecoveryTimeoutMs?: number;
             failStateRuntimeInitializationOnce?: boolean;
             failLocalDbLogDbLockInitializationOnce?: boolean;
+            memoryRootContract?: boolean;
         }> = {},
     ): Promise<{
         root: string;
@@ -1867,6 +1903,7 @@ describe('createCodexAppServerRuntime', () => {
             omitTurnCompletedForPrompt: options.omitTurnCompletedForPrompt,
             failStateRuntimeInitializationOnce: options.failStateRuntimeInitializationOnce,
             failLocalDbLogDbLockInitializationOnce: options.failLocalDbLogDbLockInitializationOnce,
+            memoryRootContract: options.memoryRootContract,
         });
         envScope.patch({
             HAPPIER_CODEX_APP_SERVER_BIN: fakeAppServer,
@@ -1885,7 +1922,7 @@ describe('createCodexAppServerRuntime', () => {
     }
 
     async function readRequestLog(requestLogPath: string): Promise<Array<{ id: unknown; method: string; params: unknown; result: unknown; error: unknown }>> {
-        return (await readFile(requestLogPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+        return (await readFile(requestLogPath, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     }
 
     it('allows app-server startup when Codex credentials are missing so the backend can surface auth errors itself', async () => {
@@ -4554,6 +4591,112 @@ describe('createCodexAppServerRuntime', () => {
         expect(materializeNextPendingMessageSafely).toHaveBeenCalledTimes(2);
     });
 
+    it('consumes memory refusal through the original RPC and native occurrence without reauthorizing an expired START', async () => {
+        const { root, requestLogPath } = await createRuntimeFixture('happier-memory-root-consumer-', { memoryRootContract: true });
+        await writeFile(requestLogPath, '');
+        envScope.patch({ HAPPIER_EXECUTION_RUNS_ENABLED: '1', HAPPIER_CODEX_EXECUTION_RUN_TRANSPORT: 'appServer' });
+        const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+        const { registerExecutionRunHandlers } = await import('@/rpc/handlers/executionRuns');
+        const { createExecutionRunBackend } = await import('@/agent/executionRuns/runtime/createExecutionRunBackend');
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        let authorizationCalls = 0;
+        const observedSignals: AbortSignal[] = [];
+        // Relay transport boundary only. Its real authenticated authority is exercised in the SQLite socket test.
+        const rpc = new RpcHandlerManager({ scopePrefix: 'source-session', encryptionKey: null,
+            encryptionVariant: 'plain', encryptionMode: 'plain', logger: () => {},
+            authorizeMemoryRoot: async (_reference, signal) => {
+                observedSignals.push(signal);
+                authorizationCalls += 1;
+                if (authorizationCalls === 4) { entered.resolve(); await release.promise; }
+                return { ok: true, machineId: 'machine-A' };
+            },
+        });
+        const registration = registerExecutionRunHandlers(rpc, { sessionId: 'source-session', cwd: root,
+            parentProvider: 'codex', createBackend: opts => createExecutionRunBackend({ cwd: root, ...opts }),
+            sendAcp: () => {}, resolveAccountSettings: () => ({}),
+        });
+        const startInput = { startRequestId: 'same-start', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            instructions: 'Synthetic native memory refusal only', waitForCompletion: true, waitTimeoutSeconds: 1 };
+        const pending = rpc.handleRequest({ method: 'source-session:execution.run.start', params: startInput,
+            requestId: 'original-relay-root', memoryRoot: { callerSocketId: 'original-human', requestId: 'original-relay-root' } });
+        try {
+            const seen = waitForCondition(async () => (await readRequestLog(requestLogPath)).some(entry => entry.id === 'memory-valid'),
+                { label: 'native consumer response', timeoutMs: 10_000 });
+            await Promise.race([seen, pending.then(result => {
+                if (result.error || result.ok === false) throw new Error(`Native fixture START refused: ${JSON.stringify(result)}`);
+                return seen;
+            })]);
+            const valid = (await readRequestLog(requestLogPath)).find(entry => entry.id === 'memory-valid');
+            expect(valid?.error).toBeNull();
+            expect(valid?.result).toMatchObject({ success: false, contentItems: [{ type: 'inputText', text: expect.stringContaining('action_disabled') }] });
+            await entered.promise;
+            const original = await pending;
+            expect(rpc.getInFlightRequestCount()).toBe(0);
+            expect(observedSignals[0]?.aborted).toBe(false);
+            const retried = await rpc.handleRequest({ method: 'source-session:execution.run.start',
+                params: { ...startInput, waitForCompletion: false }, requestId: 'later-relay-root',
+                memoryRoot: { callerSocketId: 'later-human', requestId: 'later-relay-root' } });
+            expect(retried.runId).toBe(original.runId);
+            release.resolve();
+            await waitForCondition(async () => (await readRequestLog(requestLogPath)).some(entry => entry.id === 'memory-expired'),
+                { label: 'expired original native occurrence refusal', timeoutMs: 10_000 });
+            const log = await readRequestLog(requestLogPath);
+            for (const id of ['memory-unacknowledged', 'memory-wrong-thread', 'memory-wrong-turn', 'memory-missing-thread',
+                'memory-missing-turn', 'memory-missing-call', 'memory-widen', 'memory-replay', 'memory-expiring', 'memory-expired']) {
+                expect(log.find(entry => entry.id === id)?.result, id).toMatchObject({ success: false,
+                    contentItems: [{ type: 'inputText', text: expect.stringContaining('RPC_FORBIDDEN') }] });
+            }
+        } finally {
+            release.resolve();
+            await pending;
+            await registration.dispose();
+        }
+    });
+
+    it.each(['terminal', 'cancelled'] as const)('rejects a %s native memory occurrence even while its human checker still succeeds', async outcome => {
+        const { root, requestLogPath } = await createRuntimeFixture('happier-memory-native-terminal-', { memoryRootContract: true });
+        await writeFile(requestLogPath, '');
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        let checks = 0;
+        const backend = createCodexAppServerExecutionRunBackend({ cwd: root, permissionMode: 'read-only',
+            authorizeMemory: async () => {
+                checks += 1;
+                if (outcome === 'cancelled' && checks === 4) { entered.resolve(); await release.promise; }
+                return { machineId: 'machine-A', sessionId: 'source-session' };
+            },
+        });
+        try {
+            const started = await backend.startSession();
+            await backend.sendPrompt(started.sessionId, 'Synthetic memory native lifecycle');
+            const waitForResponseComplete = backend.waitForResponseComplete;
+            if (!waitForResponseComplete) throw new Error('Native fixture backend has no completion owner');
+            const completed = waitForResponseComplete.call(backend).then(() => null, () => null);
+            if (outcome === 'cancelled') {
+                await entered.promise;
+                await backend.cancel(started.sessionId);
+                release.resolve();
+            }
+            await completed;
+            await waitForCondition(async () => (await readRequestLog(requestLogPath)).some(entry => entry.id === 'memory-late'),
+                { label: 'late native memory refusal', timeoutMs: 10_000 });
+            const log = await readRequestLog(requestLogPath);
+            expect(log.find(entry => entry.id === 'memory-valid')?.result).toMatchObject({ success: false,
+                contentItems: [{ type: 'inputText', text: expect.stringContaining('action_disabled') }] });
+            expect(log.find(entry => entry.id === 'memory-late')?.result).toMatchObject({ success: false,
+                contentItems: [{ type: 'inputText', text: expect.stringContaining('RPC_FORBIDDEN') }] });
+            if (outcome === 'cancelled') {
+                expect(log.find(entry => entry.id === 'memory-expiring')?.result).toMatchObject({ success: false,
+                    contentItems: [{ type: 'inputText', text: expect.stringContaining('RPC_FORBIDDEN') }] });
+            }
+        } finally {
+            release.resolve();
+            await backend.dispose();
+        }
+    });
+
     it('blocks turn/start and turn/steer on unavailable group truth until a valid generation is applied', async () => {
         const { root, requestLogPath } = await createRuntimeFixture('happier-codex-app-server-runtime-group-unavailable-');
         const runtime = createCodexAppServerRuntime({
@@ -7067,6 +7210,52 @@ describe('createCodexAppServerRuntime', () => {
         expect(resumedThreadIndex).toBeGreaterThan(processExitIndex);
         expect(nextTurnIndex).toBeGreaterThan(resumedThreadIndex);
         expect(requestLog.filter((entry) => entry.method === 'thread/resume')).toHaveLength(1);
+    });
+
+    it('disposes the acquired process when reset cancels retained reattach', async () => {
+        const { root, requestLogPath } = await createRuntimeFixture('happier-codex-reattach-abort-');
+        const enteredResume = createDeferred();
+        const releasedResume = createDeferred();
+        let clientCount = 0;
+        let replacementDispose: ReturnType<typeof vi.fn> | undefined;
+        const runtime = createCodexAppServerRuntime({
+            directory: root,
+            onThinkingChange: vi.fn(),
+            session: createMutableApiSessionClientFixture({ metadata: createRuntimeMetadata(root) }),
+            createClient: async () => {
+                const client = await createCodexAppServerClient({ cwd: root });
+                if (++clientCount === 1) return client;
+                replacementDispose = vi.fn(client.dispose);
+                return {
+                    ...client,
+                    dispose: replacementDispose,
+                    readRuntimeSqliteHome: async options => {
+                        enteredResume.resolve();
+                        await Promise.race([releasedResume.promise, new Promise<void>(resolve => {
+                            options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+                        })]);
+                        return null;
+                    },
+                };
+            },
+        });
+        try {
+            await runtime.startOrLoad({});
+            await runtime.sendPrompt('nonterminal-error-then-process-exit').catch(() => undefined);
+            await waitForCondition(async () => (await readRequestLog(requestLogPath))
+                .some(entry => entry.method === 'test/process-exit'), {
+                timeoutMs: 1_000, intervalMs: 2, label: 'provider process exit',
+            });
+            const nextPrompt = runtime.sendPrompt('after-exit').catch(() => undefined);
+            await enteredResume.promise;
+            await expect(runtime.reset()).resolves.toBeUndefined();
+            expect(replacementDispose).toHaveBeenCalledOnce();
+            await nextPrompt;
+        } finally {
+            releasedResume.resolve();
+            await runtime.reset().catch(() => undefined);
+            if (replacementDispose && !replacementDispose.mock.calls.length) await replacementDispose();
+        }
     });
 
     it('does not let an unknown terminal id claim a pending turn before its provider id is observed', async () => {

@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { Metadata } from '@/api/types';
 import { logger } from '@/ui/logger';
+import { createSessionAgentTitleMetadataUpdater, SessionAgentTitleUpdateDenied } from '@/session/services/setSessionTitle';
 
 import { registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -14,7 +15,6 @@ import type { Credentials } from '@/persistence';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createDaemonMemoryActionDeps } from '@/session/actions/createDaemonMemoryActionDeps';
 import { resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
-import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import {
   PromptRegistryInstallRequestV1Schema,
   PromptRegistryInstallResponseV1Schema,
@@ -169,14 +169,14 @@ export function createHappierMcpServer(
         }
 
         try {
-          await Promise.resolve(client.updateMetadata((current) => ({
-            ...current,
-            summary: {
-              text: normalizedTitle,
-              updatedAt: Date.now(),
-            },
+          await Promise.resolve(client.updateMetadata(createSessionAgentTitleMetadataUpdater({
+            title: normalizedTitle,
+            readSettings: () => actionSettingsProvider.getAccountSettings() ?? {},
           })));
         } catch (error) {
+          if (error instanceof SessionAgentTitleUpdateDenied) {
+            return { ok: false as const, errorCode: error.code, error: error.code };
+          }
           logger.debug('[mcp] Failed to update title metadata via session-scoped bridge', {
             sessionId: normalizedSessionId,
             error,
@@ -203,20 +203,11 @@ export function createHappierMcpServer(
           if (sessionMachineId && selectedMachineId === sessionMachineId) {
             return await sessionScopedRpc(method, request);
           }
-          if (credentials) {
-            return await callMachineRpc({
-              credentials,
-              machineId: selectedMachineId,
-              method,
-              request,
-            });
-          }
-          if (sessionMachineId) {
-            throw new Error('Cross-machine memory access requires authenticated machine RPC');
-          }
-          // Compatibility clients that do not expose a session machine and do not
-          // provide credentials can only address their already-bound local daemon.
-          return await sessionScopedRpc(method, request);
+          // Process credentials identify the host account, not the human using
+          // this shared session. They cannot delegate that person's authority.
+          // Local machine handlers still require relay authorization; this path
+          // cannot grant memory access by invoking a handler in-process.
+          throw new Error('Cross-machine session memory requires trusted caller and audience authorization');
         },
       }),
 
@@ -237,7 +228,7 @@ export function createHappierMcpServer(
 
       resetGlobalVoiceAgent: async () => {},
       isActionEnabled: (id) => isActionEnabled(id),
-      isActionApprovalRequired: (id) => isActionApprovalRequired(id),
+      isActionApprovalRequired: (id, _context, defaultRequired) => isActionApprovalRequired(id, defaultRequired),
     },
   );
 
@@ -272,17 +263,6 @@ export function createHappierMcpServer(
       changeTitle: createChangeTitleToolHandler({
         executor,
         surface: toolSurface,
-        afterCommit: async ({ title }) => {
-          // Keep the in-memory session metadata snapshot in sync so the UI / session agent
-          // can reflect the new title immediately (without requiring a full server refresh).
-          await Promise.resolve(client.updateMetadata((current) => ({
-            ...current,
-            summary: {
-              text: title,
-              updatedAt: Date.now(),
-            },
-          })));
-        },
       }),
       startExecutionRun: createStartExecutionRunToolHandler({ executor, surface: toolSurface }),
       executeActionByToolName: actionToolBridge.executeActionByToolName,

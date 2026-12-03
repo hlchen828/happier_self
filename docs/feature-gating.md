@@ -80,6 +80,12 @@ For features intended to be user-opt-in via UI Experimental Features toggles:
 - Prefer `FeatureDecision.state` over raw booleans.
 - UI design/copy for feature-gated surfaces still follows UI token, text-scaling, and translation rules in `apps/ui/AGENTS.md`.
 
+## Memory search (custom development)
+
+`memory.search` is server-represented. Supporting relays advertise the canonical enabled bit; missing or malformed bits fail closed. The existing experimental UI preference remains opt-in and defaults to false. There is no second feature ID for distributed memory.
+
+The human account's `memorySearchEnabled` consent is a separate authorization fact owned by the account API, defaulting to false. Machine collection settings are owned by the daemon and require administrator authority in managed deployments. Neither consent nor a UI preference grants machine access. All memory RPC methods share relay admission, daemon proof checking and return-time authorization. Unsupported components refuse memory operations while retaining core session operations. See [API](api.md#account-memory-consent-custom-development) and [encryption](encryption.md#distributed-memory-authorization-custom-development) for the authority boundaries.
+
 ## Feature-scoped tests
 
 Feature-scoped tests include `.feat.<featureId>.` in the filename, for example:

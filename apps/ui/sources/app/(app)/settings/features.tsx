@@ -10,6 +10,8 @@ import {
     type FeatureId,
 } from '@happier-dev/protocol';
 import { Item } from '@/components/ui/lists/Item';
+import { Modal } from '@/modal';
+import { revokeCurrentAccountMemoryConsent } from '@/hooks/server/useMemoryAccountConsent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
@@ -271,15 +273,25 @@ export default React.memo(function FeaturesSettingsScreen() {
         }
     }, [embeddedTerminalDockLocation]);
 
-    const applyLocalToggleChange = React.useCallback((featureId: FeatureId, next: boolean) => {
+    const revokeMemoryConsent = React.useCallback(async () => {
+        try {
+            await revokeCurrentAccountMemoryConsent();
+            return true;
+        } catch {
+            await Modal.alert(t('common.error'), t('errors.operationFailed'));
+            return false;
+        }
+    }, []);
+
+    const applyLocalToggleChange = React.useCallback(async (featureId: FeatureId, next: boolean) => {
         const nextToggles: Record<string, boolean> = {
             ...(featureToggles ?? {}),
             [featureId]: next,
         };
 
+        const visited = new Set<FeatureId>([featureId]);
         if (!next) {
             const queue: FeatureId[] = [featureId];
-            const visited = new Set<FeatureId>(queue);
             while (queue.length > 0) {
                 const current = queue.shift()!;
                 for (const dependent of dependentsByFeatureId.get(current) ?? []) {
@@ -291,8 +303,9 @@ export default React.memo(function FeaturesSettingsScreen() {
             }
         }
 
+        if (!next && visited.has('memory.search') && !await revokeMemoryConsent()) return;
         setFeatureToggles(nextToggles);
-    }, [dependentsByFeatureId, featureToggles, setFeatureToggles]);
+    }, [dependentsByFeatureId, featureToggles, revokeMemoryConsent, setFeatureToggles]);
 
     return (
         <ItemList style={{ paddingTop: 0 }}>
@@ -359,7 +372,8 @@ export default React.memo(function FeaturesSettingsScreen() {
                         <Switch
                             testID="settings-feature-experiments-toggle"
                             value={experiments}
-                            onValueChange={(next) => {
+                            onValueChange={async (next) => {
+                                if (!next && !await revokeMemoryConsent()) return;
                                 setExperiments(next);
                                 if (next) {
                                     // Requirement: toggling the master switch enables all experimental toggles by default.

@@ -2,21 +2,20 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
 /**
- * Where a `happier` this app did not install came from, with the exact command that removes it
- * and the one that updates it (plan R12). The app shows these commands and never runs them: the
- * CLI belongs to the package manager that installed it.
+ * Where an externally installed `happier` came from, with its removal command and stable path.
+ * Package ownership remains diagnostic; this custom app never advertises a package-manager upgrade.
  *
  * Only what the files prove is named. npm is recognised by the package the command launches (its
  * own `package.json` name, never an assumed one); Homebrew by the `Cellar/<formula>/` directory the
  * command resolves into. Anything else is named by its path alone.
  */
 export type HappierCliOrigin =
-  | Readonly<{ kind: 'npm'; packageName: string; removalCommand: string; updateCommand: string }>
+  | Readonly<{ kind: 'npm'; packageName: string; removalCommand: string; updateCommand: null }>
   | Readonly<{
     kind: 'brew';
     formula: string;
     removalCommand: string;
-    updateCommand: string;
+    updateCommand: null;
     /**
      * The same file through Homebrew's opt prefix (`<prefix>/opt/<formula>/…`, a link to the active
      * keg), which survives `brew upgrade`; `null` when the path is not inside a versioned keg.
@@ -39,13 +38,13 @@ export function describeHappierCliOrigin(command: string): HappierCliOrigin {
       kind: 'npm',
       packageName,
       removalCommand: `npm uninstall -g ${packageName}`,
-      updateCommand: `npm install -g ${packageName}@latest`,
+      updateCommand: null,
     };
   }
   const keg = readHomebrewKeg(realPath);
   if (keg) {
     const { formula, optPath } = keg;
-    return { kind: 'brew', formula, removalCommand: `brew uninstall ${formula}`, updateCommand: `brew upgrade ${formula}`, optPath };
+    return { kind: 'brew', formula, removalCommand: `brew uninstall ${formula}`, updateCommand: null, optPath };
   }
   return UNKNOWN_ORIGIN;
 }

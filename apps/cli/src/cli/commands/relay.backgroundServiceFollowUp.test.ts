@@ -17,21 +17,6 @@ let promptedQuestions: string[] = [];
 let installedServices: readonly DaemonServiceListEntry[] = [];
 let spawnedCliActions: string[][] = [];
 
-vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
-    const actual = await importOriginal<Record<string, unknown>>();
-    return {
-        ...actual,
-        prepareFirstPartyComponentPayloadFromGitHubRelease: async () => ({
-            componentId: 'happier-server',
-            channel: 'preview',
-            versionId: 'preview-release-0.2.1',
-            payloadRoot: mockedPreparedPayloadRoot,
-            source: null,
-            cleanup: async () => undefined,
-        }),
-    };
-});
-
 vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
     return {
@@ -136,7 +121,7 @@ async function runRelay(args: readonly string[]): Promise<string[]> {
 }
 
 async function runInstall(extraArgs: readonly string[] = []): Promise<string[]> {
-    return await runRelay(['host', 'install', ...extraArgs]);
+    return await runRelay(['host', 'install', '--server-binary', join(mockedPreparedPayloadRoot, 'happier-server'), ...extraArgs]);
 }
 
 describe('happier relay background service reconciliation', () => {

@@ -5,9 +5,9 @@ import { resolveReleaseAssetBundle } from '../dist/assets.js';
 
 test('resolveReleaseAssetBundle selects tar.gz + checksums + minisig for linux artifacts', () => {
   const assets = [
-    { name: 'happier-server-v1.2.3-preview.1-linux-x64.tar.gz', browser_download_url: 'https://example/server.tgz' },
-    { name: 'checksums-happier-server-v1.2.3-preview.1.txt', browser_download_url: 'https://example/checksums.txt' },
-    { name: 'checksums-happier-server-v1.2.3-preview.1.txt.minisig', browser_download_url: 'https://example/checksums.txt.minisig' },
+    { name: 'happier-server-v1.2.3-preview.1+custom.fixed-linux-x64.tar.gz', browser_download_url: 'https://example/server.tgz' },
+    { name: 'checksums-happier-server-v1.2.3-preview.1+custom.fixed.txt', browser_download_url: 'https://example/checksums.txt' },
+    { name: 'checksums-happier-server-v1.2.3-preview.1+custom.fixed.txt.minisig', browser_download_url: 'https://example/checksums.txt.minisig' },
   ];
 
   const resolved = resolveReleaseAssetBundle({
@@ -17,10 +17,10 @@ test('resolveReleaseAssetBundle selects tar.gz + checksums + minisig for linux a
     arch: 'x64',
   });
 
-  assert.equal(resolved.version, '1.2.3-preview.1');
-  assert.equal(resolved.archive.name, 'happier-server-v1.2.3-preview.1-linux-x64.tar.gz');
-  assert.equal(resolved.checksums.name, 'checksums-happier-server-v1.2.3-preview.1.txt');
-  assert.equal(resolved.checksumsSig.name, 'checksums-happier-server-v1.2.3-preview.1.txt.minisig');
+  assert.equal(resolved.version, '1.2.3-preview.1+custom.fixed');
+  assert.equal(resolved.archive.name, 'happier-server-v1.2.3-preview.1+custom.fixed-linux-x64.tar.gz');
+  assert.equal(resolved.checksums.name, 'checksums-happier-server-v1.2.3-preview.1+custom.fixed.txt');
+  assert.equal(resolved.checksumsSig.name, 'checksums-happier-server-v1.2.3-preview.1+custom.fixed.txt.minisig');
 });
 
 test('resolveReleaseAssetBundle prefers windows zip when available', () => {

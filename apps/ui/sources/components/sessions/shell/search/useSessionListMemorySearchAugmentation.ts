@@ -1,8 +1,11 @@
 import * as React from 'react';
+import { getCurrentAuth, useAuth } from '@/auth/context/AuthContext';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { useFirstVisibleMachineId } from '@/sync/domains/state/storage';
+import { storage, useFirstVisibleMachineId } from '@/sync/domains/state/storage';
+import { useMemoryAccountEnabled } from '@/hooks/server/useMemoryAccountConsent';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { fetchDaemonMemoryStatus } from '@/sync/domains/memory/fetchDaemonMemoryStatus';
 import { isDaemonMemorySearchUsable } from '@/sync/domains/memory/isDaemonMemorySearchUsable';
 import { searchDaemonMemory } from '@/sync/domains/memory/searchDaemonMemory';
@@ -14,6 +17,8 @@ export const SESSION_LIST_MEMORY_SEARCH_MIN_QUERY_LENGTH = 2;
 const SESSION_LIST_MEMORY_SEARCH_MAX_RESULTS = 50;
 
 const EMPTY_MEMORY_MATCHED_SESSION_KEYS: ReadonlySet<string> = Object.freeze(new Set<string>());
+const subscribeNothing = () => () => {};
+const EMPTY_STATE: SessionListMemorySearchAugmentationState = { memoryMatchedSessionKeys: EMPTY_MEMORY_MATCHED_SESSION_KEYS, isSearchingMemory: false };
 
 function resolveIdleMemorySearchState(
     current: SessionListMemorySearchAugmentationState,
@@ -70,13 +75,18 @@ export function useSessionListMemorySearchAugmentation(input: Readonly<{
     enabled?: boolean;
 }>): SessionListMemorySearchAugmentationState {
     const memorySearchEnabled = useFeatureEnabled('memory.search');
-    const serverId = getActiveServerSnapshot().serverId;
+    const token = useAuth().credentials?.token;
+    const server = useActiveServerSnapshot();
+    const serverId = server.serverId;
     const normalizedQuery = input.searchQuery.trim();
     const searchDemanded = input.enabled !== false
         && memorySearchEnabled
         && normalizedQuery.length >= SESSION_LIST_MEMORY_SEARCH_MIN_QUERY_LENGTH
         && Boolean(serverId);
-    const machineId = useFirstVisibleMachineId(searchDemanded);
+    const consent = useMemoryAccountEnabled(searchDemanded);
+    const accountId = React.useSyncExternalStore(searchDemanded ? storage.subscribe : subscribeNothing,
+        () => searchDemanded ? storage.getState().profile.id : null);
+    const machineId = useFirstVisibleMachineId(searchDemanded && consent);
     const candidateSessionKeys = React.useMemo(
         () => searchDemanded && machineId
             ? input.getCandidateSessionKeys()
@@ -98,11 +108,16 @@ export function useSessionListMemorySearchAugmentation(input: Readonly<{
     React.useEffect(() => {
         const requestId = requestIdRef.current + 1;
         requestIdRef.current = requestId;
-        const isCurrent = () => requestIdRef.current === requestId;
+        const controller = new AbortController();
+        const isCurrent = () => !controller.signal.aborted && requestIdRef.current === requestId
+            && getActiveServerSnapshot().serverId === serverId && getActiveServerSnapshot().generation === server.generation
+            && getCurrentAuth()?.credentials?.token === token
+            && storage.getState().profile.id === accountId && storage.getState().profile.memorySearchEnabled === true;
 
         if (
             input.enabled === false
             || !memorySearchEnabled
+            || !consent
             || normalizedQuery.length < SESSION_LIST_MEMORY_SEARCH_MIN_QUERY_LENGTH
             || !serverId
             || !machineId
@@ -117,6 +132,7 @@ export function useSessionListMemorySearchAugmentation(input: Readonly<{
         const timeout = setTimeout(() => {
             void (async () => {
                 try {
+                    if (!isCurrent()) return;
                     setState((current) => ({
                         ...current,
                         isSearchingMemory: true,
@@ -137,6 +153,8 @@ export function useSessionListMemorySearchAugmentation(input: Readonly<{
                         scope: { type: 'global' },
                         mode: 'auto',
                         maxResults: SESSION_LIST_MEMORY_SEARCH_MAX_RESULTS,
+                        signal: controller.signal,
+                        isCurrent,
                     });
                     if (!isCurrent()) return;
 
@@ -166,9 +184,14 @@ export function useSessionListMemorySearchAugmentation(input: Readonly<{
         }, SESSION_LIST_MEMORY_SEARCH_DEBOUNCE_MS);
 
         return () => {
+            controller.abort();
             clearTimeout(timeout);
         };
     }, [
+        accountId,
+        token,
+        consent,
+        server.generation,
         candidateSignature,
         input.enabled,
         machineId,
@@ -177,5 +200,5 @@ export function useSessionListMemorySearchAugmentation(input: Readonly<{
         serverId,
     ]);
 
-    return state;
+    return searchDemanded && consent ? state : EMPTY_STATE;
 }

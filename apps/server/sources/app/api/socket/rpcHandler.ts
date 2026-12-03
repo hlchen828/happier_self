@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { log } from "@/utils/logging/log";
+import { z } from "zod";
+import { log, warn } from "@/utils/logging/log";
 import { Server, Socket } from "socket.io";
 import {
     parseSocketRpcAuthorizationContext,
     RPC_METHODS,
+    SESSION_RPC_METHODS,
     resolveSocketRpcProviderStartingMethod,
+    resolveSocketRpcMemoryMethod,
     resolveSocketRpcSessionWriteAuthorizationMethod,
     RPC_ERROR_CODES,
     RPC_ERROR_MESSAGES,
@@ -14,6 +17,8 @@ import {
     SOCKET_RPC_EVENTS,
     SocketRpcCancellationPayloadSchema,
     SocketRpcRequestIdSchema,
+    SocketRpcMemoryRootSchema,
+    SocketRpcMemoryRootAuthorizationSchema,
     SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1,
     SocketRpcTransportResponseEnvelopeV1Schema,
 } from "@happier-dev/protocol/socketRpc";
@@ -28,7 +33,9 @@ import {
     formatCurrentMachineSocketError,
     validateCurrentMachineSocket,
 } from "@/app/machines/validateCurrentMachineSocket";
-import { readHappierSocketData } from "./socketData";
+import { readHappierSocketData, type ActiveSocketRpcCancellation } from "./socketData";
+import { db } from '@/storage/db';
+import { readMemorySearchAccount } from '@/app/account/memorySearchConsent';
 import type {
     CaptureExplicitMachineStopResult,
     createSessionPublisherPresence,
@@ -36,13 +43,6 @@ import type {
 import { publishSessionPublisherLifecycleUpdate } from "@/app/session/runtimeActivity/publishPublisherLifecycleUpdate";
 
 const MAX_RPC_METHOD_NAME_LENGTH = 512;
-
-type ActiveSocketRpcCancellation = {
-    controller: AbortController;
-    targetRequestId: string;
-    targetSocketId: string | null;
-    targetCancellationSent: boolean;
-};
 
 function readOptionalSocketRpcRequestId(data: unknown): string | null | undefined {
     if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
@@ -113,43 +113,24 @@ function normalizeRpcMethodName(value: unknown): string | null {
     return trimmed;
 }
 
-async function waitForRpcTargetAvailability(params: Readonly<{
-    method: string;
-    initialTargetSocket: Socket | null;
-    initialTargetSocketId?: string | null;
-    lookupTargetSocket: () => Socket | null;
-    lookupRedisSocketId?: () => Promise<string | null>;
-}>): Promise<Readonly<{ targetSocket: Socket | null; targetSocketId: string | null }>> {
-    const graceMs = resolveRpcMethodAvailabilityGraceMs(params.method);
+async function waitForRpcTargetAvailability<T>(
+    method: string,
+    lookup: () => T | null | Promise<T | null>,
+    canForwardImmediately: (target: T) => boolean = () => true,
+): Promise<T | null> {
+    let target = await lookup();
+    if (target !== null && canForwardImmediately(target)) return target;
+
+    const deadline = Date.now() + resolveRpcMethodAvailabilityGraceMs(method);
     const pollMs = resolveRpcMethodAvailabilityPollMs();
-    const deadline = Date.now() + graceMs;
-
-    const initialTargetSocketId =
-        typeof params.initialTargetSocketId === 'string' && params.initialTargetSocketId.trim().length > 0
-            ? params.initialTargetSocketId
-            : null;
-    let targetSocketId = initialTargetSocketId ?? (params.lookupRedisSocketId ? await params.lookupRedisSocketId() : null);
-    let targetSocket =
-        params.initialTargetSocket && params.initialTargetSocket.connected
-            ? params.initialTargetSocket
-            : params.lookupTargetSocket();
-
-    while (
-        (!targetSocket || !targetSocket.connected)
-        && graceMs > 0
-        && Date.now() < deadline
-        && (!params.lookupRedisSocketId || !targetSocketId || targetSocketId === initialTargetSocketId)
-    ) {
-        const remainingMs = deadline - Date.now();
+    let remainingMs = deadline - Date.now();
+    while (remainingMs > 0) {
         await new Promise<void>((resolve) => setTimeout(resolve, Math.min(pollMs, remainingMs)));
-        targetSocketId = params.lookupRedisSocketId ? await params.lookupRedisSocketId() : null;
-        targetSocket = params.lookupTargetSocket() ?? targetSocket ?? null;
+        target = await lookup();
+        if (target !== null && canForwardImmediately(target)) return target;
+        remainingMs = deadline - Date.now();
     }
-
-    return {
-        targetSocket: targetSocket && targetSocket.connected ? targetSocket : null,
-        targetSocketId,
-    };
+    return target;
 }
 
 function ensureUserRpcListenerMapRegistered(
@@ -172,7 +153,7 @@ function pruneUserRpcListenerMapIfEmpty(
     }
 }
 
-function readMachineScopedSocketMachineId(socket: Socket): string | null {
+function readMachineScopedSocketMachineId(socket: Pick<Socket, "data">): string | null {
     const socketData = readHappierSocketData(socket);
     const clientType = socketData.clientType ?? '';
     const machineId = socketData.machineId ?? '';
@@ -193,14 +174,14 @@ function canRegisterMachineScopedRpcMethod(socket: Socket, method: string): bool
 }
 
 function isExplicitMachineStopTargetSocket(params: Readonly<{
-    socket: Socket;
+    socket: Pick<Socket, "data">;
     request: Readonly<{ machineId: string }>;
 }>): boolean {
     return readMachineScopedSocketMachineId(params.socket) === params.request.machineId;
 }
 
 function readExplicitMachineStopTargetMismatch(params: Readonly<{
-    socket: Socket;
+    socket: Pick<Socket, "data">;
     request: Readonly<{ machineId: string }> | null;
 }>): Readonly<{ ok: false; error: string; errorCode: string }> | null {
     if (!params.request || isExplicitMachineStopTargetSocket({
@@ -240,6 +221,78 @@ function buildForbiddenRpcResponse() {
     };
 }
 
+// Server-to-server adapter traffic only. It locates the existing caller owner, never a grant.
+const MEMORY_ROOT_REVALIDATION_EVENT = "rpc:memory-root-revalidate";
+const MemoryRootRevalidationSchema = z.object({
+    method: z.string().min(1).max(MAX_RPC_METHOD_NAME_LENGTH),
+    memoryRoot: SocketRpcMemoryRootSchema,
+    targetSocketId: z.string().min(1),
+    targetUserId: z.string().min(1),
+}).strict();
+type MemoryRootRevalidation = z.infer<typeof MemoryRootRevalidationSchema>;
+
+async function authorizeOriginalMemoryRootOnOwner(
+    io: Server,
+    allRpcListeners: Map<string, Map<string, Socket>>,
+    request: MemoryRootRevalidation,
+) {
+    const caller = io.sockets.sockets.get(request.memoryRoot.callerSocketId);
+    // Only the worker holding this actual socket may inspect its original live Map.
+    if (!caller) return null;
+    const callerData = readHappierSocketData(caller);
+    const original = callerData.activeRpcCalls;
+    const matched = original ? [...original.entries()].find(([, value]) => value.targetRequestId === request.memoryRoot.requestId) : null;
+    const entry = matched?.[1];
+    const admission = entry?.memoryAdmission;
+    const actorId = callerData.userId;
+    if (callerData.clientType !== 'user-scoped' || !entry || !admission || !actorId
+        || entry.targetSocketId !== request.targetSocketId || admission.targetUserId !== request.targetUserId
+        || request.method !== `${admission.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_MEMORY_AUTHORIZE}`) {
+        return buildForbiddenRpcResponse();
+    }
+    const isActive = () => caller.connected && !entry.controller.signal.aborted && entry.memoryAdmission === admission
+        && matched !== null && matched !== undefined && original?.get(matched[0]) === entry;
+    const hasCurrentTarget = async () => {
+        const local = io.sockets.sockets.get(request.targetSocketId);
+        if (local) return local.connected && readHappierSocketData(local).userId === request.targetUserId;
+        // This is only receiver presence, not a reconstruction of the caller's private authority.
+        const remote = (await io.in(request.targetSocketId).fetchSockets()).find(candidate => candidate.id === request.targetSocketId);
+        return remote !== undefined && readHappierSocketData(remote).userId === request.targetUserId;
+    };
+    if (!isActive() || !await hasCurrentTarget()) return buildForbiddenRpcResponse();
+    // Finish receiver transport observation before reading current authorization facts.
+    // The requesting worker also checks its actual authenticated socket after adapter return;
+    // another remote presence await here would defer an already-read consent decision.
+    const access = await checkSessionAccess(actorId, admission.sessionId);
+    const current = await resolveRpcCallTarget({ callerUserId: actorId,
+        method: `${admission.machineId}:${RPC_METHODS.DAEMON_MEMORY_SEARCH}`, allRpcListeners });
+    const [session, consent] = await Promise.all([
+        db.session.findUnique({ where: { id: admission.sessionId }, select: { machineId: true, accountId: true } }),
+        readMemorySearchAccount(actorId),
+    ]);
+    if (!isActive() || !access || !requireAccessLevel(access, 'edit')
+        || session?.machineId !== admission.machineId || session.accountId !== admission.targetUserId
+        || current.type !== 'target' || current.targetUserId !== admission.targetUserId
+        || current.memorySearchRevision !== admission.memorySearchRevision
+        || !consent?.enabled || consent.revision !== admission.memorySearchRevision) {
+        entry.memoryAdmission = undefined;
+        return buildForbiddenRpcResponse();
+    }
+    return { ok: true as const, machineId: admission.machineId };
+}
+
+/** Register once per real Socket.IO owner; Redis routes queries back to the original caller's owner. */
+export function registerSocketRpcMemoryRootRevalidation(io: Server, allRpcListeners: Map<string, Map<string, Socket>>) {
+    io.on(MEMORY_ROOT_REVALIDATION_EVENT, (payload: unknown, acknowledge: (result: unknown) => void) => {
+        const request = MemoryRootRevalidationSchema.safeParse(payload);
+        if (!request.success) { acknowledge(null); return; }
+        void authorizeOriginalMemoryRootOnOwner(io, allRpcListeners, request.data).then(acknowledge, () => {
+            warn({ module: "websocket", reason: "memory_root_revalidation_failed" }, "Original memory root owner revalidation failed");
+            acknowledge(buildForbiddenRpcResponse());
+        });
+    });
+}
+
 export function rpcHandler(
     userId: string,
     socket: Socket,
@@ -254,16 +307,39 @@ export function rpcHandler(
         >;
     },
 ) {
-    const ownedMethods = new Set<string>();
+    const pendingRegistrations = new Map<string, symbol>();
     const redisRegistry = createRpcRedisRegistryCoordinator({
         config: ctx.redisRegistry,
         userId,
         socketId: socket.id,
-        ownedMethods,
     });
     // Correlations are scoped to this authenticated caller socket. The relay
     // maps each one to a fresh target id before forwarding.
     const activeCancellations = new Map<string, ActiveSocketRpcCancellation>();
+    readHappierSocketData(socket).activeRpcCalls = activeCancellations;
+
+    const authorizeOriginalMemoryRoot = async (method: string, rootValue: unknown) => {
+        const parsedRoot = SocketRpcMemoryRootSchema.safeParse(rootValue);
+        if (!parsedRoot.success || !socket.connected) return buildForbiddenRpcResponse();
+        // Sender identity comes only from this authenticated receiver socket, never RPC params.
+        const request = { method, memoryRoot: parsedRoot.data, targetSocketId: socket.id, targetUserId: userId };
+        const local = await authorizeOriginalMemoryRootOnOwner(ctx.io, allRpcListeners, request);
+        if (local !== null) return socket.connected ? local : buildForbiddenRpcResponse();
+        if (!redisRegistry.enabled) return buildForbiddenRpcResponse();
+        try {
+            // The configured cluster adapter owns request/ACK lifecycle and its existing transport budget.
+            // Every worker answers; only the one holding the original caller socket may authorize.
+            const responses: unknown[] = await ctx.io.serverSideEmitWithAck(MEMORY_ROOT_REVALIDATION_EVENT, request);
+            if (!socket.connected) return buildForbiddenRpcResponse();
+            const owners = responses.filter(response => response !== null);
+            if (owners.length !== 1) return buildForbiddenRpcResponse();
+            const authorization = SocketRpcMemoryRootAuthorizationSchema.safeParse(owners[0]);
+            return authorization.success ? authorization.data : buildForbiddenRpcResponse();
+        } catch {
+            warn({ module: "websocket", reason: "memory_root_revalidation_transport_failed" }, "Original memory root adapter revalidation failed");
+            return buildForbiddenRpcResponse();
+        }
+    };
 
     socket.on(SOCKET_RPC_EVENTS.CANCEL, (data: unknown) => {
         const parsed = SocketRpcCancellationPayloadSchema.safeParse(data);
@@ -282,26 +358,36 @@ export function rpcHandler(
     };
 
     // RPC register - Register this socket as a listener for an RPC method
-    socket.on(SOCKET_RPC_EVENTS.REGISTER, async (data: any) => {
+    socket.on(SOCKET_RPC_EVENTS.REGISTER, async (data: { method?: unknown; memoryAuthorizationVersion?: unknown } | undefined) => {
+        const method = normalizeRpcMethodName(data?.method);
+        if (!method) {
+            socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: 'Invalid method name' });
+            return;
+        }
+        if (resolveSocketRpcMemoryMethod(method) && data?.memoryAuthorizationVersion !== 1) {
+            socket.emit(SOCKET_RPC_EVENTS.ERROR, {
+                type: 'register',
+                error: 'Memory RPC requires an upgraded daemon',
+                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+            });
+            return;
+        }
+        if (
+            !canRegisterSessionScopedRpcMethod({ socket, method })
+            || !canRegisterMachineScopedRpcMethod(socket, method)
+        ) {
+            socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: 'Forbidden' });
+            return;
+        }
+
+        // Machine validation can yield to an unregister, disconnect, or replacement REGISTER.
+        const registration = Symbol();
+        pendingRegistrations.set(method, registration);
         try {
-            const method = normalizeRpcMethodName(data?.method);
-
-            if (!method) {
-                socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: 'Invalid method name' });
-                return;
-            }
-
-            if (
-                !canRegisterSessionScopedRpcMethod({ socket, method })
-                || !canRegisterMachineScopedRpcMethod(socket, method)
-            ) {
-                socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: 'Forbidden' });
-                return;
-            }
-
             const machineId = readMachineScopedSocketMachineId(socket);
             if (machineId) {
                 const currentMachine = await validateCurrentMachineSocket({ accountId: userId, machineId });
+                if (pendingRegistrations.get(method) !== registration) return;
                 if (!currentMachine.ok) {
                     socket.emit(SOCKET_RPC_EVENTS.ERROR, {
                         type: 'register',
@@ -310,18 +396,21 @@ export function rpcHandler(
                     return;
                 }
             }
+            if (!socket.connected) return;
 
-            // Register this socket as the listener for this method
-            const listeners = resolveUserRpcListeners('ensure');
-            listeners.set(method, socket);
-            ownedMethods.add(method);
+            resolveUserRpcListeners('ensure').set(method, socket);
             await redisRegistry.registerMethod(method);
-            redisRegistry.startRefreshLoopIfNeeded();
 
-            socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method });
+            if (pendingRegistrations.get(method) === registration && socket.connected) {
+                socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method });
+            }
         } catch (error) {
             log({ module: 'websocket', level: 'error' }, `Error in rpc-register: ${error}`);
-            socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: 'Internal error' });
+            if (pendingRegistrations.get(method) === registration && socket.connected) {
+                socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: 'Internal error' });
+            }
+        } finally {
+            if (pendingRegistrations.get(method) === registration) pendingRegistrations.delete(method);
         }
     });
 
@@ -335,14 +424,13 @@ export function rpcHandler(
                 return;
             }
 
+            pendingRegistrations.delete(method);
             const listeners = resolveUserRpcListeners('get');
             if (listeners.get(method) === socket) {
                 listeners.delete(method);
-                ownedMethods.delete(method);
-                await redisRegistry.removeSocketRegistration(userId, method, socket.id);
-                await redisRegistry.stopRefreshLoopIfIdle();
                 pruneUserRpcListenerMapIfEmpty(allRpcListeners, userId, listeners);
             }
+            await redisRegistry.unregisterMethod(method);
 
             socket.emit(SOCKET_RPC_EVENTS.UNREGISTERED, { method });
         } catch (error) {
@@ -377,6 +465,7 @@ export function rpcHandler(
             }
             const method = normalizeRpcMethodName(data?.method);
             const callParams = data?.params;
+            const memoryMethod = method ? resolveSocketRpcMemoryMethod(method) : null;
             const requestedTimeoutMs = data?.timeoutMs;
             let rpcAuthorization: SocketRpcAuthorizationContext | null = null;
 
@@ -387,6 +476,17 @@ export function rpcHandler(
                         error: 'Invalid parameters: method is required',
                     });
                 }
+                return;
+            }
+
+            if (method.endsWith(`:${SESSION_RPC_METHODS.EXECUTION_RUN_MEMORY_AUTHORIZE}`)) {
+                callback?.(await authorizeOriginalMemoryRoot(method, data?.memoryRoot));
+                return;
+            }
+
+            // Publisher credentials do not establish a human caller or shared-session audience.
+            if (memoryMethod && readHappierSocketData(socket).clientType !== 'user-scoped') {
+                callback?.(buildForbiddenRpcResponse());
                 return;
             }
 
@@ -425,11 +525,26 @@ export function rpcHandler(
                 return;
             }
 
-            let { targetUserId, targetSocket } = targetResolution;
+            const { targetUserId } = targetResolution;
+            if (cancellation && method.endsWith(`:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`)
+                && readHappierSocketData(socket).clientType === 'user-scoped') {
+                const sessionId = method.slice(0, method.indexOf(':'));
+                const session = await db.session.findUnique({ where: { id: sessionId }, select: { machineId: true, accountId: true } });
+                const sessionAccess = await checkSessionAccess(userId, sessionId);
+                const admission = session?.machineId ? await resolveRpcCallTarget({ callerUserId: userId,
+                    method: `${session.machineId}:${RPC_METHODS.DAEMON_MEMORY_SEARCH}`, allRpcListeners }) : null;
+                if (session?.machineId && session.accountId === targetUserId && sessionAccess && requireAccessLevel(sessionAccess, 'edit')
+                    && admission?.type === 'target' && admission.targetUserId === targetUserId
+                    && typeof admission.memorySearchRevision === 'number' && socket.connected && !cancellation.controller.signal.aborted) {
+                    cancellation.memoryAdmission = { sessionId, machineId: session.machineId, targetUserId,
+                        memorySearchRevision: admission.memorySearchRevision };
+                }
+            }
             const requireCurrentCallerAccess = async (targetSocketId: string, selectedTarget?: Pick<Socket, 'data'>) => {
                 if (!socket.connected) throw new Error('Forbidden');
                 const current = await resolveRpcCallTarget({ callerUserId: userId, method, allRpcListeners, authorization: rpcAuthorization });
                 if (!socket.connected || current.type === 'forbidden' || current.targetUserId !== targetUserId) throw new Error('Forbidden');
+                if (memoryMethod && current.memorySearchRevision !== targetResolution.memorySearchRevision) throw new Error('Forbidden');
                 if (rpcAuthorization) {
                     const access = await checkSessionAccess(userId, rpcAuthorization.sessionId);
                     if (!access || !requireAccessLevel(access, 'edit')) throw new Error('Forbidden');
@@ -453,13 +568,15 @@ export function rpcHandler(
                 return;
             }
             const forwardTimeoutMs = resolveRpcForwardTimeoutMs(method, requestedTimeoutMs);
-            let attemptedTargetSocketId: string | null = null;
             let explicitMachineStopCapture: CaptureExplicitMachineStopResult | null = null;
             const buildForwardedRequest = () => ({
                 method,
                 params: callParams,
                 ...(cancellation ? { requestId: cancellation.targetRequestId } : {}),
+                ...(cancellation?.memoryAdmission ? { memoryRoot: { callerSocketId: socket.id, requestId: cancellation.targetRequestId } } : {}),
                 ...(rpcAuthorization ? { authorization: rpcAuthorization } : {}),
+                // Replaced by relay authority; never copy a client/model-supplied identity.
+                ...(memoryMethod ? { memoryAuthorization: { v: 1 as const, accountId: userId, machineId: readMachineIdPrefix(method)! } } : {}),
                 ...(explicitMachineStopRequest
                     ? {
                         transportResponseEnvelopeVersion:
@@ -570,269 +687,108 @@ export function rpcHandler(
                     }
                 }
 
-                if (redisRegistry.enabled) {
-                    let targetSocketId = await redisRegistry.lookupSocketId(targetUserId, method);
-                    if (!targetSocket?.connected || !targetSocketId) {
-                        const awaited = await waitForRpcTargetAvailability({
-                            method,
-                            initialTargetSocket: targetSocket ?? null,
-                            initialTargetSocketId: typeof targetSocketId === 'string' ? targetSocketId : null,
-                            lookupTargetSocket: lookupInMemoryTargetSocket,
-                            lookupRedisSocketId: async () => {
-                                const lookedUp = await redisRegistry.lookupSocketId(targetUserId, method);
-                                return typeof lookedUp === 'string' && lookedUp.trim().length > 0 ? lookedUp : null;
-                            },
-                        });
-                        targetSocketId = awaited.targetSocketId;
-                        targetSocket = awaited.targetSocket ?? targetSocket;
-                    }
-                    const fallbackCandidate = targetSocket ?? lookupInMemoryTargetSocket();
-                    const fallbackSocket = (
-                        fallbackCandidate
-                        && (
-                            !explicitMachineStopRequest
-                            || !targetSocketId
-                            || fallbackCandidate.id === targetSocketId
-                        )
-                    )
-                        ? fallbackCandidate
-                        : null;
-                    if (fallbackSocket && fallbackSocket.connected) {
-                        if (fallbackSocket === socket) {
-                            if (callback) {
-                                callback({
-                                    ok: false,
-                                    error: 'Cannot call RPC on the same socket',
-                                });
-                            }
-                            return;
+                const lookupConnectedLocalTarget = () => {
+                    const local = lookupInMemoryTargetSocket();
+                    return local?.connected ? local : null;
+                };
+                const needsRemoteMachine = Boolean(
+                    resolveSocketRpcProviderStartingMethod(method) || explicitMachineStopRequest,
+                );
+                let unreachableRemoteId: string | null = null;
+                let initialRedisSocketId: string | null | undefined;
+                const target = redisRegistry.enabled
+                    ? await waitForRpcTargetAvailability(method, async () => {
+                        const id = await redisRegistry.lookupSocketId(targetUserId, method);
+                        if (initialRedisSocketId === undefined) initialRedisSocketId = id;
+                        if (!id) {
+                            unreachableRemoteId = null;
+                            return null;
+                        }
+                        const local = lookupConnectedLocalTarget();
+                        if (local?.id === id) return { id, local, metadata: local, ready: true };
+                        if (!needsRemoteMachine || id === socket.id) {
+                            // For ordinary calls, preserve the existing Redis-only grace when
+                            // the initial remote ID is unchanged. No cluster census is needed.
+                            return { id, local: null, metadata: null, ready: id !== initialRedisSocketId || id === socket.id };
                         }
 
-                        const fallbackMachineId = readMachineScopedSocketMachineId(fallbackSocket);
-                        const fallbackStopTargetMismatch = readExplicitMachineStopTargetMismatch({
-                            socket: fallbackSocket,
-                            request: explicitMachineStopRequest,
-                        });
-                        if (fallbackStopTargetMismatch) {
-                            callback?.(fallbackStopTargetMismatch);
-                            return;
-                        }
-                        if (fallbackMachineId) {
-                            const fallbackMachine = await validateCurrentMachineSocket({
-                                accountId: targetUserId,
-                                machineId: fallbackMachineId,
-                            });
-                            if (!fallbackMachine.ok) {
-                                if (callback) {
-                                    callback({
-                                        ok: false,
-                                        error: formatCurrentMachineSocketError(fallbackMachine.reason),
-                                        errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                                    });
-                                }
-                                return;
-                            }
-                        }
-
-                        const response = await awaitCancellableTargetResponse({
-                            io: ctx.io,
-                            cancellation,
-                            targetSocketId: fallbackSocket.id,
-                            authorize: async () => await requireCurrentCallerAccess(fallbackSocket.id, fallbackSocket),
-                            submit: async () => await fallbackSocket.timeout(forwardTimeoutMs).emitWithAck(
-                                SOCKET_RPC_EVENTS.REQUEST,
-                                buildForwardedRequest(),
-                            ),
-                        });
-                        // Evaluated before the optional call: `callback?.(await ...)` would
-                        // short-circuit its argument and skip the stop lifecycle entirely
-                        // when the caller emitted without an acknowledgement.
-                        const forwardedResponse = await forwardTargetResponse(response);
-                        callback?.(forwardedResponse);
-                        return;
-                    }
-                    if (!targetSocketId) {
-                        // Fallback: Redis registry can briefly miss registrations (e.g. during reconnect or cleanup),
-                        // but the in-process registry may still know the correct socket. Prefer keeping UX stable
-                        // over failing fast with METHOD_NOT_AVAILABLE.
-                        if (callback) {
-                            callback({
-                                ok: false,
-                                error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-                                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                            });
-                        }
-                        return;
-                    }
-                    if (targetSocketId === socket.id) {
-                        if (callback) {
-                            callback({
-                                ok: false,
-                                error: 'Cannot call RPC on the same socket',
-                            });
-                        }
-                        return;
-                    }
-
-                    attemptedTargetSocketId = targetSocketId;
-                    if (resolveSocketRpcProviderStartingMethod(method) || explicitMachineStopRequest) {
-                        const currentTargets = await ctx.io.in(targetSocketId).fetchSockets();
-                        const currentTarget = currentTargets.find((candidate) => candidate.id === targetSocketId);
-                        if (!currentTarget) {
-                            await redisRegistry.removeSocketRegistration(targetUserId, method, targetSocketId);
-                            callback?.({
-                                ok: false,
-                                error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-                                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                            });
-                            return;
-                        }
-                        const currentMachineId = readMachineScopedSocketMachineId(currentTarget as unknown as Socket);
-                        const currentStopTargetMismatch = readExplicitMachineStopTargetMismatch({
-                            socket: currentTarget as unknown as Socket,
-                            request: explicitMachineStopRequest,
-                        });
-                        if (currentStopTargetMismatch) {
-                            callback?.(currentStopTargetMismatch);
-                            return;
-                        }
-                        if (!currentMachineId) {
-                            callback?.({
-                                ok: false,
-                                error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-                                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                            });
-                            return;
-                        }
-                        const currentMachine = await validateCurrentMachineSocket({
-                            accountId: targetUserId,
-                            machineId: currentMachineId,
-                        });
-                        if (!currentMachine.ok) {
-                            callback?.({
-                                ok: false,
-                                error: formatCurrentMachineSocketError(currentMachine.reason),
-                                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                            });
-                            return;
-                        }
-                    }
-                    const responses = await awaitCancellableTargetResponse({
-                        io: ctx.io,
-                        cancellation,
-                        targetSocketId,
-                        authorize: async () => await requireCurrentCallerAccess(targetSocketId),
-                        submit: async () => await ctx.io.timeout(forwardTimeoutMs).to(targetSocketId).emitWithAck(SOCKET_RPC_EVENTS.REQUEST, buildForwardedRequest()),
+                        // Reuse the reconnect window without running a cluster lookup on every poll.
+                        if (id === unreachableRemoteId) return null;
+                        const candidates = await ctx.io.in(id).fetchSockets();
+                        const remote = candidates.find(candidate => candidate.id === id);
+                        unreachableRemoteId = remote ? null : id;
+                        return remote ? { id, local: null, metadata: remote, ready: true } : null;
+                    }, target => target.ready)
+                    : await waitForRpcTargetAvailability(method, () => {
+                        const initial = targetResolution.targetSocket;
+                        const local = initial?.connected ? initial : lookupConnectedLocalTarget();
+                        return local ? { id: local.id, local, metadata: local } : null;
                     });
-                    if (Array.isArray(responses) && responses.length === 0) {
-                        // The socket mapping exists in Redis, but no socket acknowledged the call.
-                        // Treat this as method unavailable and clean up stale mapping.
-                        try {
-                            await redisRegistry.removeSocketRegistration(targetUserId, method, targetSocketId);
-                        } catch {
-                            // best-effort cleanup only
-                        }
-                        if (callback) {
-                            callback({
-                                ok: false,
-                                error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-                                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                            });
-                        }
+                if (!target) {
+                    callback?.({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+                    return;
+                }
+                const { id: targetSocketId, local: localTarget, metadata: targetWithMetadata } = target;
+                if (targetSocketId === socket.id) {
+                    callback?.({ ok: false, error: 'Cannot call RPC on the same socket' });
+                    return;
+                }
+
+                if (targetWithMetadata) {
+                    const stopTargetMismatch = readExplicitMachineStopTargetMismatch({
+                        socket: targetWithMetadata,
+                        request: explicitMachineStopRequest,
+                    });
+                    if (stopTargetMismatch) {
+                        callback?.(stopTargetMismatch);
                         return;
                     }
-                    const response = Array.isArray(responses) ? responses[0] : responses;
-
-                    const forwardedResponse = await forwardTargetResponse(response);
-                    callback?.(forwardedResponse);
-                    return;
-                }
-
-                if (!targetSocket) {
-                    targetSocket = lookupInMemoryTargetSocket() ?? undefined;
-                }
-                if (!targetSocket || !targetSocket.connected) {
-                    const awaited = await waitForRpcTargetAvailability({
-                        method,
-                        initialTargetSocket: targetSocket ?? null,
-                        lookupTargetSocket: lookupInMemoryTargetSocket,
-                    });
-                    targetSocket = awaited.targetSocket ?? undefined;
-                }
-                if (!targetSocket || !targetSocket.connected) {
-                    if (callback) {
-                        callback({
-                            ok: false,
-                            error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-                            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                        });
+                    const machineId = readMachineScopedSocketMachineId(targetWithMetadata);
+                    if (!localTarget && needsRemoteMachine && !machineId) {
+                        callback?.({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+                        return;
                     }
-                    return;
-                }
-                if (targetSocket === socket) {
-                    if (callback) {
-                        callback({
-                            ok: false,
-                            error: 'Cannot call RPC on the same socket',
-                        });
-                    }
-                    return;
-                }
-
-                const targetMachineId = readMachineScopedSocketMachineId(targetSocket);
-                const stopTargetMismatch = readExplicitMachineStopTargetMismatch({
-                    socket: targetSocket,
-                    request: explicitMachineStopRequest,
-                });
-                if (stopTargetMismatch) {
-                    callback?.(stopTargetMismatch);
-                    return;
-                }
-                if (targetMachineId) {
-                    const targetMachine = await validateCurrentMachineSocket({
-                        accountId: targetUserId,
-                        machineId: targetMachineId,
-                    });
-                    if (!targetMachine.ok) {
-                        if (callback) {
-                            callback({
+                    if (machineId) {
+                        const targetMachine = await validateCurrentMachineSocket({ accountId: targetUserId, machineId });
+                        if (!targetMachine.ok) {
+                            callback?.({
                                 ok: false,
                                 error: formatCurrentMachineSocketError(targetMachine.reason),
                                 errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
                             });
+                            return;
                         }
-                        return;
                     }
                 }
 
-                // Forward the RPC request to the target socket using emitWithAck (single-process path).
-                const activeTargetSocket = targetSocket;
-                const response = await awaitCancellableTargetResponse({
+                const responses = await awaitCancellableTargetResponse({
                     io: ctx.io,
                     cancellation,
-                    targetSocketId: activeTargetSocket.id,
-                    authorize: async () => await requireCurrentCallerAccess(activeTargetSocket.id, activeTargetSocket),
-                    submit: async () => await activeTargetSocket.timeout(forwardTimeoutMs).emitWithAck(SOCKET_RPC_EVENTS.REQUEST, buildForwardedRequest()),
+                    targetSocketId,
+                    authorize: async () => await requireCurrentCallerAccess(targetSocketId, targetWithMetadata ?? undefined),
+                    submit: async () => {
+                        const request = buildForwardedRequest();
+                        if (localTarget) {
+                            // A direct ack can itself be an array. Wrap it in the response list
+                            // so it is interpreted the same way as a single broadcast ack.
+                            return [await localTarget.timeout(forwardTimeoutMs).emitWithAck(SOCKET_RPC_EVENTS.REQUEST, request)];
+                        }
+                        const responses = await ctx.io.timeout(forwardTimeoutMs).to(targetSocketId).emitWithAck(SOCKET_RPC_EVENTS.REQUEST, request);
+                        return Array.isArray(responses) ? responses : [responses];
+                    },
                 });
-
-                const forwardedResponse = await forwardTargetResponse(response);
+                if (responses.length === 0) {
+                    callback?.({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+                    return;
+                }
+                // Consent, role, and grant may have changed while the daemon was searching.
+                if (memoryMethod) await requireCurrentCallerAccess(targetSocketId, targetWithMetadata ?? undefined);
+                // Stop lifecycle effects apply even when the caller supplied no acknowledgement.
+                const forwardedResponse = await forwardTargetResponse(responses[0]);
                 callback?.(forwardedResponse);
-
             } catch (error) {
                 const errorMsg = error instanceof Error ? error.message : 'RPC call failed';
 
-                // Timeout or error occurred
-                if (
-                    redisRegistry.enabled
-                    && attemptedTargetSocketId
-                    && !cancellation?.controller.signal.aborted
-                ) {
-                    try {
-                        await redisRegistry.removeSocketRegistration(targetUserId, method, attemptedTargetSocketId);
-                    } catch {
-                        // best-effort cleanup only
-                    }
-                }
                 if (callback) {
                     callback({
                         ok: false,
@@ -863,22 +819,15 @@ export function rpcHandler(
             cancelActiveSocketRpcCall({ io: ctx.io, active });
         }
         activeCancellations.clear();
+        pendingRegistrations.clear();
         const listeners = resolveUserRpcListeners('get');
-        const methodsToRemove: string[] = [];
-        for (const [method, registeredSocket] of listeners.entries()) {
-            if (registeredSocket === socket) {
-                methodsToRemove.push(method);
-            }
+        for (const [method, registeredSocket] of listeners) {
+            if (registeredSocket === socket) listeners.delete(method);
         }
-
-        if (methodsToRemove.length > 0) {
-            methodsToRemove.forEach(method => listeners.delete(method));
-            ownedMethods.clear();
-            void redisRegistry.cleanupMethodsForSocket(userId, methodsToRemove, socket.id);
-        }
-
         pruneUserRpcListenerMapIfEmpty(allRpcListeners, userId, listeners);
 
-        void redisRegistry.stopRefreshLoopIfIdle();
+        void redisRegistry.unregisterAll().catch(error => {
+            warn({ module: "websocket", socketId: socket.id, error }, "Failed to unregister Redis RPC routes on disconnect");
+        });
     });
 }

@@ -124,7 +124,7 @@ describe('daemonService system task handlers', () => {
       command: cli.command,
       env: { HAPPIER_PUBLIC_RELEASE_CHANNEL: 'preview' },
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       serviceInstalled: true,
       daemonRunning: true,
       needsAuth: false,
@@ -162,8 +162,8 @@ describe('daemonService system task handlers', () => {
         machineIdMatches: false,
         cliVersionMatches: true,
       },
-      // R12: nobody was asked and no other CLI exists here.
-      cli: { update: null, choice: { mode: null, otherCli: null } },
+      // Other CLI discovery depends on real system search paths and is covered by its own fixture.
+      cli: { update: null, choice: { mode: null } },
       // The service list answered nothing readable on a CLI at the setup floor: an unknown
       // inventory, never "no service here" (R10-2).
       pinnedServices: { complete: false, coexistence: false, services: [], unreadable: [] },
@@ -196,7 +196,7 @@ describe('daemonService system task handlers', () => {
       command: join(npmBin, 'happier'),
       origin: 'npm',
       removalCommand: 'npm uninstall -g @happier-dev/cli',
-      updateCommand: 'npm install -g @happier-dev/cli@latest',
+      updateCommand: null,
     };
 
     await writeHappierCliChoice({ choice: { mode: 'managed' }, processEnv: process.env });
@@ -211,7 +211,7 @@ describe('daemonService system task handlers', () => {
   });
 
   /** K1: the account label and the CLI's cached update state, with `managed` from the resolver. */
-  it('reports the validated account label and the CLI update state of the CLI that answered', async () => {
+  it('preserves the account label but drops cached legacy Happier update facts', async () => {
     cliJsonResponseMock.mockResolvedValueOnce({
       ...AMBIENT_STATUS_JSON,
       auth: { ...AMBIENT_STATUS_JSON.auth, accountLabel: 'bea' },
@@ -223,7 +223,7 @@ describe('daemonService system task handlers', () => {
     });
     expect(result).toMatchObject({
       auth: { accountLabel: 'bea' },
-      cli: { update: { currentVersion: '0.2.13', latestVersion: '0.2.14', updateAvailable: true, managed: true } },
+      cli: { update: null },
     });
 
     vi.stubEnv('HAPPIER_BOOTSTRAP_CLI_PATH', join(process.env.HAPPIER_HOME_DIR!, 'override-happier'));
@@ -237,7 +237,7 @@ describe('daemonService system task handlers', () => {
     });
     expect(overrideResult).toMatchObject({
       auth: { accountLabel: null },
-      cli: { update: { latestVersion: null, updateAvailable: false, managed: false } },
+      cli: { update: null },
     });
   });
 

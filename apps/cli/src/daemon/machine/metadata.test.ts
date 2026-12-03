@@ -32,7 +32,7 @@ describe('initialMachineMetadata', () => {
     expect(refreshMachineMetadataForCurrentDaemon(current, current.host)).toBe(current);
   });
 
-  it('publishes the daemon\'s CLI update facts (K5) and keeps them when nothing changed', () => {
+  it('clears stale update metadata while preserving current runtime identity', () => {
     const cliUpdate = {
       currentVersion: '0.2.13',
       latestVersion: '0.2.14',
@@ -42,10 +42,14 @@ describe('initialMachineMetadata', () => {
       canUpdateRemotely: true,
       lastUpdate: { targetVersion: '0.2.13', outcome: 'succeeded' as const, at: 10, message: null },
     };
-    const refreshed = refreshMachineMetadataForCurrentDaemon(initialMachineMetadata, initialMachineMetadata.host, cliUpdate);
-    expect(refreshed.cliUpdate).toEqual(cliUpdate);
-    expect(refreshMachineMetadataForCurrentDaemon(refreshed, refreshed.host, { ...cliUpdate })).toBe(refreshed);
-    expect(refreshMachineMetadataForCurrentDaemon(refreshed, refreshed.host, { ...cliUpdate, latestVersion: '0.2.15' }).cliUpdate?.latestVersion)
-      .toBe('0.2.15');
+    const persisted = { ...initialMachineMetadata, displayName: 'Build box', cliUpdate };
+    const refreshed = refreshMachineMetadataForCurrentDaemon(persisted, persisted.host);
+    expect(refreshed).toMatchObject({ displayName: 'Build box' });
+    expect(refreshed.happyCliVersion).toBe(initialMachineMetadata.happyCliVersion);
+    expect(refreshed.cliUpdate).toMatchObject({
+      currentVersion: refreshed.happyCliVersion, latestVersion: null,
+      updateCommand: null, canUpdateRemotely: false, lastUpdate: null,
+    });
+    expect(refreshMachineMetadataForCurrentDaemon(refreshed, refreshed.host)).toBe(refreshed);
   });
 });

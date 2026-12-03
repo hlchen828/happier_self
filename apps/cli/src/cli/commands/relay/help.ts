@@ -5,6 +5,7 @@ export function showRelayHelp(): void {
   console.log('happier relay add <relay-url | --local [--local-channel stable|preview|dev]> [--json] [--server-url <url>] [--webapp-url <url>] [--local-server-url <url>] [--name <name>]');
   console.log('happier relay set <relay-url | --local [--local-channel stable|preview|dev]> [--use] [--json] [--server-url <url>] [--webapp-url <url>] [--local-server-url <url>] [--name <name>]');
   console.log('happier relay host <install|status|start|stop|restart|uninstall> [--ssh <user@host>] [--mode user|system] [--channel stable|preview|dev] [--env KEY=VALUE]... [--server-binary <path>] [--lan | --expose | --host <ip>] [--yes] [--json]');
+  console.log('  local install requires --server-binary pointing to an externally supplied custom payload. Online acquisition and SSH installation are disabled.');
   console.log('  --lan           Bind to a LAN/Tailscale IP (auto-detected; prompts if multiple interfaces found)');
   console.log('  --expose        Bind to all interfaces (0.0.0.0)');
   console.log('  --host <ip>     Bind to a specific IP address');

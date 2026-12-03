@@ -155,7 +155,6 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
       },
     });
     expect(invocations).toEqual([
-      'installRemoteCli',
       'auth.status',
       'server.configure',
       'auth.request',
@@ -231,101 +230,34 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     });
   });
 
-  it('runs the optional remote relay runtime install after machine pairing and emits dedicated progress steps', async () => {
-    const invocations: Array<Readonly<{ label: string; data?: Record<string, unknown> }>> = [];
+  it('rejects legacy enabled remote relay installation before SSH trust or pairing', async () => {
+    const observed: string[] = [];
     const kind = createRemoteSshBootstrapMachineTaskKind({
-      resolveHostTrust: async () => ({
-        status: 'prompt',
-        promptKind: 'ssh.trustHost',
-        promptMessage: 'Trust this SSH host?',
-        promptData: {
-          host: 'example.test',
-          keyType: 'ssh-ed25519',
-          fingerprint: 'SHA256:abc',
-        },
-        accept: async () => undefined,
-      }),
-      installRemoteCli: async () => undefined,
-      approveLocalAuthRequest: async () => undefined,
-      runRemoteCommand: async ({ label, data }) => {
-        invocations.push({ label, data });
-        if (label === 'auth.status') {
-          return { ok: true, data: { authenticated: false } };
-        }
-        if (label === 'server.configure') {
-          return { ok: true, data: { configured: true } };
-        }
-        if (label === 'auth.request') {
-          return { ok: true, data: { publicKey: 'pub-key', supportsV2: true, webappUrl: 'https://relay.example.test' } };
-        }
-        if (label === 'auth.wait') {
-          return { ok: true, data: { paired: true } };
-        }
-        if (label === 'relay.runtime.install') {
-          return { ok: true, data: { relayUrl: 'http://10.0.0.5:3005' } };
-        }
-        throw new Error(`Unexpected remote command: ${label}`);
-      },
+      resolveHostTrust: async () => { observed.push('trust'); return { status: 'trusted' }; },
+      installRemoteCli: async () => { observed.push('install'); },
+      approveLocalAuthRequest: async () => { observed.push('approve'); },
+      runRemoteCommand: async () => { observed.push('command'); return { ok: true, data: {} }; },
     });
+    await expect(kind.run({
+      params: { ssh: { target: 'dev@example.test', auth: 'agent' }, relay: { relayUrl: 'https://relay.example.test' }, relayRuntime: { enabled: true } },
+      emit: () => {}, prompt: async () => { observed.push('prompt'); return {}; },
+    })).rejects.toMatchObject({ code: 'happier_updates_disabled' });
+    expect(observed).toEqual([]);
+  });
 
-    const runner = createSystemTasksRunner({
-      kinds: {
-        'remote.ssh.bootstrapMachine.v1': kind,
-      },
+  it('fails a missing installed remote CLI without trying an installer', async () => {
+    const observed: string[] = [];
+    const kind = createRemoteSshBootstrapMachineTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }),
+      installRemoteCli: async () => { observed.push('install'); },
+      approveLocalAuthRequest: async () => { observed.push('approve'); },
+      runRemoteCommand: async ({ label }) => { observed.push(label); return { ok: false, data: {} }; },
     });
-
-    await runner.start({
-      taskId: 'ssh-relay-task',
-      kind: 'remote.ssh.bootstrapMachine.v1',
-      params: {
-        ssh: {
-          target: 'dev@example.test',
-          auth: 'agent',
-        },
-        relay: {
-          relayUrl: 'https://relay.example.test',
-        },
-        serviceMode: 'none',
-        relayRuntime: {
-          enabled: true,
-          mode: 'system',
-          env: {
-            PORT: '4455',
-          },
-          selfHostRelayBinaryOverride: '/tmp/happier-server',
-        },
-      },
-    });
-    const firstPoll = await waitForPendingPrompt(runner, { taskId: 'ssh-relay-task', cursor: 0 });
-    expect(firstPoll.pendingPrompt?.kind).toBe('ssh.trustHost');
-    await runner.respond({ taskId: 'ssh-relay-task', answer: { trusted: true } });
-
-    const secondPoll = await waitForPendingPrompt(runner, { taskId: 'ssh-relay-task', cursor: firstPoll.nextCursor });
-    expect(secondPoll.pendingPrompt?.kind).toBe('auth.approveRemoteProvisioning');
-    expect(secondPoll.events.map((event) => event.stepId)).toContain('ssh.auth.request');
-    await runner.respond({ taskId: 'ssh-relay-task', answer: { approved: true } });
-
-    const finalPoll = await waitForResult(runner, { taskId: 'ssh-relay-task', cursor: secondPoll.nextCursor });
-
-    expect(finalPoll.events.map((event) => event.stepId)).toEqual([
-      'ssh.auth.wait',
-      'relay.runtime.install',
-      'ssh.complete',
-    ]);
-    expect(finalPoll.result).toEqual({
-      protocolVersion: 1,
-      taskId: 'ssh-relay-task',
-      ok: true,
-      data: {
-        publicKey: 'pub-key',
-        machineId: null,
-        relayRuntime: {
-          relayUrl: 'http://10.0.0.5:3005',
-          mode: 'system',
-        },
-      },
-    });
-    expect(invocations.map((entry) => entry.label)).toContain('relay.runtime.install');
+    await expect(kind.run({
+      params: { ssh: { target: 'dev@example.test', auth: 'agent' }, relay: { relayUrl: 'https://relay.example.test' } },
+      emit: () => {}, prompt: async () => ({}),
+    })).rejects.toMatchObject({ code: 'remote_command_failed' });
+    expect(observed).toEqual(['auth.status']);
   });
 
   it('skips interactive prompts when matching desktop prompt resolutions are provided', async () => {
@@ -416,7 +348,6 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     });
     expect(invocations).toEqual([
       'acceptHostTrust',
-      'installRemoteCli',
       'auth.status',
       'server.configure',
       'auth.request',

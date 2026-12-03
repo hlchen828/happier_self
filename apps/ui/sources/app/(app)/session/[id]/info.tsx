@@ -13,7 +13,6 @@ import { Modal } from '@/modal';
 import { useUnistyles } from 'react-native-unistyles';
 import { layout } from '@/components/ui/layout/layout';
 import { t } from '@/text';
-import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/system/versionUtils';
 import { getAttachCommandForSession, getTmuxFallbackReason, getTmuxTargetForSession } from '@/utils/sessions/terminalSessionDetails';
 import { CodeView } from '@/components/ui/media/CodeView';
 import { Session } from '@/sync/domains/state/storageTypes';
@@ -518,8 +517,6 @@ function SessionInfoContent({ session, sessionServerId, sourceMachineIdForHandof
     const automationsSupport = useAutomationsSupport();
     const showAutomations = automationsSupport?.enabled !== false;
     const [expandedRawJsonSection, setExpandedRawJsonSection] = React.useState<RawJsonSectionId | null>(null);
-    // Check if CLI version is outdated
-    const isCliOutdated = session.metadata?.version && !isVersionSupported(session.metadata.version, MINIMUM_CLI_VERSION);
     const canManageSharing = !session.accessLevel || session.accessLevel === 'admin';
     const agentId = resolveAgentIdFromSessionMetadata(session.metadata) ?? resolveAgentIdFromFlavor(session.metadata?.flavor) ?? DEFAULT_AGENT_ID;
     const core = getAgentCore(agentId);
@@ -1026,19 +1023,6 @@ function SessionInfoContent({ session, sessionServerId, sourceMachineIdForHandof
                     </View>
                 </View>
 
-                {/* CLI Version Warning */}
-                {isCliOutdated && (
-                    <ItemGroup>
-                        <Item
-                            title={t('sessionInfo.cliVersionOutdated')}
-                            subtitle={t('sessionInfo.updateCliInstructions')}
-                            icon={<Icon name="warning" size={29} color={theme.colors.accent.orange} />}
-                            showChevron={false}
-                            copy="happier self update"
-                        />
-                    </ItemGroup>
-                )}
-
                 <SessionRetentionNotice sessionId={session.id} />
 
                 {/* Session Details */}
@@ -1238,8 +1222,7 @@ function SessionInfoContent({ session, sessionServerId, sourceMachineIdForHandof
                             <Item
                                 title={t('sessionInfo.cliVersion')}
                                 subtitle={session.metadata.version}
-                                detail={isCliOutdated ? '⚠️' : undefined}
-                                icon={<Icon name="git-branch" size={29} color={isCliOutdated ? theme.colors.accent.orange : theme.colors.accent.indigo} />}
+                                icon={<Icon name="git-branch" size={29} color={theme.colors.accent.indigo} />}
                                 showChevron={false}
                             />
                         )}

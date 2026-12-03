@@ -13,6 +13,7 @@ describe('searchTier2Memory (embeddings rerank)', () => {
       const dbPath = join(dir, 'deep.sqlite');
       const db = openDeepIndexDb({ dbPath });
       db.init();
+      db.reconcileSessionSource('s1', 'machine_1');
       db.insertChunk({
         sessionId: 's1',
         seqFrom: 0,
@@ -53,13 +54,15 @@ describe('searchTier2Memory (embeddings rerank)', () => {
       // Use `as any` to allow RED→GREEN without changing the function signature first.
       const baseline = await (searchTier2Memory as any)({
         dbPath,
+        sourceMachineId: 'machine_1',
         query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'deep', maxResults: 2 },
         previewChars: 200,
         candidateLimit: 10,
       });
       const result = await (searchTier2Memory as any)({
         dbPath,
-        query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'deep', maxResults: 2 },
+        sourceMachineId: 'machine_1',
+        query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'deep', maxResults: 1 },
         previewChars: 200,
         embeddings: {
           enabled: true,
@@ -74,8 +77,11 @@ describe('searchTier2Memory (embeddings rerank)', () => {
         candidateLimit: 10,
       });
 
+      expect(baseline.ok).toBe(true);
       expect(result.ok).toBe(true);
-      if (!result.ok) return;
+      if (!baseline.ok || !result.ok) return;
+      expect(baseline.hits).toHaveLength(2);
+      expect(result.hits).toHaveLength(1);
       expect(result.hits[0]?.seqFrom).toBe(0);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -88,6 +94,7 @@ describe('searchTier2Memory (embeddings rerank)', () => {
       const dbPath = join(dir, 'deep.sqlite');
       const db = openDeepIndexDb({ dbPath });
       db.init();
+      db.reconcileSessionSource('s1', 'machine_1');
       db.insertChunk({
         sessionId: 's1',
         seqFrom: 0,
@@ -108,12 +115,14 @@ describe('searchTier2Memory (embeddings rerank)', () => {
 
       const baseline = await (searchTier2Memory as any)({
         dbPath,
+        sourceMachineId: 'machine_1',
         query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'deep', maxResults: 2 },
         previewChars: 200,
         candidateLimit: 10,
       });
       const result = await (searchTier2Memory as any)({
         dbPath,
+        sourceMachineId: 'machine_1',
         query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'deep', maxResults: 2 },
         previewChars: 200,
         embeddings: {

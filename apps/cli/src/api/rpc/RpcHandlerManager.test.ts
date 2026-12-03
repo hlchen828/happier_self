@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import { Server as SocketServer } from 'socket.io';
+import { io as connectSocket } from 'socket.io-client';
+import type { RpcHandlerContext } from './types';
+import { waitForCondition } from '@/testkit/async/waitFor';
 
 import { RpcHandlerManager } from './RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '../machine/machineRpcAuthorization';
 import { logger } from '@/ui/logger';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
 import { PublicRpcHandlerError, RpcError, isSocketRpcTargetFailureV1 } from '@happier-dev/protocol/rpcErrors';
@@ -42,7 +48,104 @@ function createSocketEventBoundary() {
   };
 }
 
+describe('RpcHandlerManager original memory authorization lifecycle', () => {
+  it.each(['cancel', 'terminal'] as const)('releases a held default socket ACK on original %s without late reauthorization', async outcome => {
+    const http = createServer();
+    const relay = new SocketServer(http, { transports: ['websocket'] });
+    await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+    const address = http.address();
+    if (!address || typeof address === 'string') throw new Error('RPC socket fixture has no address');
+    const entered = createDeferredVoid();
+    let releaseAck = () => {};
+    let cancelOriginal = () => {};
+    // The real relay transport boundary holds an ACK; admission policy is tested at the real server owner.
+    relay.on('connection', serverSocket => {
+      cancelOriginal = () => serverSocket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId: 'relay-root' });
+      serverSocket.on(SOCKET_RPC_EVENTS.CALL, (_request: unknown, acknowledge: (result: unknown) => void) => {
+        releaseAck = () => acknowledge({ ok: true, machineId: 'machine-A' });
+        entered.resolve();
+      });
+    });
+    const socket = connectSocket(`http://127.0.0.1:${address.port}`, { autoConnect: false, reconnection: false, transports: ['websocket'] });
+    const rpc = new RpcHandlerManager({ scopePrefix: 'source-session', encryptionKey: null, encryptionVariant: 'plain', encryptionMode: 'plain', logger: () => {} });
+    const observation: { context?: RpcHandlerContext; authorization?: Promise<unknown>; authorizationSettled: boolean; handlerSettled: boolean } = {
+      authorizationSettled: false, handlerSettled: false,
+    };
+    rpc.registerHandler('execution.run.start', async (_request: unknown, _local?: undefined, context?: RpcHandlerContext) => {
+      if (!context?.authorizeMemory) throw new Error('Original root fixture has no memory consumer');
+      observation.context = context;
+      observation.authorization = context.authorizeMemory().then(value => {
+        observation.authorizationSettled = true;
+        return value;
+      }, error => {
+        observation.authorizationSettled = true;
+        throw error;
+      });
+      // Normal START observation ends while its native consumer is awaiting the separate ACK.
+      if (outcome === 'terminal') {
+        observation.authorization.catch(() => {});
+        await entered.promise;
+        return { runId: 'underlying-run-still-active' };
+      }
+      return await observation.authorization;
+    });
+    await new Promise<void>((resolve, reject) => { socket.once('connect', resolve); socket.once('connect_error', reject); socket.connect(); });
+    rpc.onSocketConnect(socket);
+    const pending = rpc.handleRequest({ method: 'source-session:execution.run.start', params: {}, requestId: 'relay-root',
+      memoryRoot: { callerSocketId: 'original-human', requestId: 'relay-root' } }).then(value => { observation.handlerSettled = true; return value; });
+    try {
+      await entered.promise;
+      if (outcome === 'cancel') cancelOriginal();
+      // Reuse the independent real-wire 250ms observation; this is a test deadline, not a runtime timeout.
+      await waitForCondition(() => observation.authorizationSettled && observation.handlerSettled,
+        { label: 'original lifecycle releasing held authorization ACK', timeoutMs: 250, intervalMs: 10 });
+      const result = await pending;
+      expect(rpc.getInFlightRequestCount()).toBe(0);
+      expect(observation.context?.signal.aborted).toBe(outcome === 'cancel');
+      if (outcome === 'cancel') expect(result).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      else expect(result).toEqual({ runId: 'underlying-run-still-active' });
+      await expect(observation.authorization).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+      releaseAck();
+      await expect(observation.context?.authorizeMemory?.()).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+    } finally {
+      releaseAck();
+      await pending;
+      socket.disconnect();
+      rpc.onSocketDisconnect();
+      await new Promise<void>(resolve => relay.close(() => resolve()));
+    }
+  });
+});
+
 describe('RpcHandlerManager registration receipts', () => {
+  it('declares memory authorization support on initial registration and reconnect without changing core registrations', () => {
+    const rpc = new RpcHandlerManager({
+      scopePrefix: 'machine-1', encryptionKey: null, encryptionVariant: 'plain', logger: () => {},
+    });
+    rpc.registerHandler('daemon.memory.search', () => ({}));
+    rpc.registerHandler('core.status', () => ({}));
+    const first = createSocketEventBoundary();
+    rpc.onSocketConnect(first.socket);
+    expect(first.socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, {
+      method: 'machine-1:daemon.memory.search', memoryAuthorizationVersion: 1,
+    });
+    expect(first.socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, { method: 'machine-1:core.status' });
+    rpc.registerHandler('daemon.memory.getWindow', () => ({}));
+    expect(first.socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, {
+      method: 'machine-1:daemon.memory.getWindow', memoryAuthorizationVersion: 1,
+    });
+    const second = createSocketEventBoundary();
+    rpc.onSocketConnect(second.socket);
+    expect(second.socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, {
+      method: 'machine-1:daemon.memory.search', memoryAuthorizationVersion: 1,
+    });
+    vi.mocked(second.socket.emit).mockClear();
+    rpc.replayUnacknowledgedHandlerRegistrations(['daemon.memory.search']);
+    expect(second.socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, {
+      method: 'machine-1:daemon.memory.search', memoryAuthorizationVersion: 1,
+    });
+  });
+
   it('surfaces registration errors from only the active socket epoch', () => {
     const onRegistrationError = vi.fn();
     const config = {
@@ -177,6 +280,25 @@ describe('RpcHandlerManager registration receipts', () => {
 });
 
 describe('RpcHandlerManager.invokeLocal', () => {
+  it('does not let local session tools bypass relay memory authorization', async () => {
+    const rpc = new RpcHandlerManager({
+      scopePrefix: 'machine-1', encryptionKey: null, encryptionVariant: 'plain',
+      authorizeRequest: authorizeMachineRpcRequest, logger: () => {},
+    });
+    const handler = vi.fn(() => ({ v: 1, ok: true, hits: [] }));
+    rpc.registerHandler('daemon.memory.search', handler);
+    await expect(rpc.invokeLocal('daemon.memory.search', {})).resolves.toMatchObject({
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+    });
+    expect(handler).not.toHaveBeenCalled();
+
+    await expect(rpc.handleRequest({
+      method: 'machine-1:daemon.memory.search', params: {},
+      memoryAuthorization: { v: 1, accountId: 'member-1', machineId: 'machine-1' },
+    })).resolves.toEqual({ v: 1, ok: true, hits: [] });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
   it('invokes a registered handler without encryption', async () => {
     const rpc = new RpcHandlerManager({
       scopePrefix: 'sess_1',

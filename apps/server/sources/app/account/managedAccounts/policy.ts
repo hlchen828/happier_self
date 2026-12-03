@@ -9,6 +9,11 @@ export function configuredAdministratorPublicKey(env: NodeJS.ProcessEnv = proces
     return key;
 }
 
+/** Managed deployments admit recipients through machine grants, never session sharing. */
+export function isSessionSharingEnabled(): boolean {
+    return !configuredAdministratorPublicKey();
+}
+
 export function managedRoleForAccount(
     account: Readonly<{ publicKey: string | null; managedRole: string }>,
     administratorPublicKey: string,

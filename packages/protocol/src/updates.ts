@@ -39,10 +39,12 @@ const VersionedStringSchema = lazySchema(() => z.object({
 }).passthrough());
 
 export const UpdateBodySchema = lazySchema(() => z.discriminatedUnion('t', [
+  ...SessionBroadcastBodySchema.options,
   ManagedAccessChangedUpdateBodySchema,
   z.object({
     t: z.literal('new-message'),
     sid: z.string(),
+    cloudCopyLeftAt: z.null().optional(),
     message: z
       .object({
         id: z.string(),
@@ -124,6 +126,7 @@ export const UpdateBodySchema = lazySchema(() => z.discriminatedUnion('t', [
     runtimeActivityRevision: z.number().int().nonnegative().safe().optional(),
     meaningfulActivityAt: TimestampMsSchema.optional(),
     archivedAt: TimestampMsSchema.nullable().optional(),
+    cloudCopyLeftAt: TimestampMsSchema.nullable().optional(),
   }).passthrough(),
   z.object({
     t: z.literal('pending-changed'),
@@ -174,6 +177,7 @@ export const UpdateBodySchema = lazySchema(() => z.discriminatedUnion('t', [
   z.object({
     t: z.literal('update-account'),
     id: z.string(),
+    memorySearchEnabled: z.boolean().optional(),
     settingsV2: AccountSettingsV2GetResponseSchema.nullable().optional(),
   }).passthrough(),
   z.object({

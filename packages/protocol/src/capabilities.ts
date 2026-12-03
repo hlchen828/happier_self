@@ -38,6 +38,27 @@ export type CapabilitiesDetectRequest = {
   bypassCache?: boolean;
 };
 
+/** Wire support only; never a feature, caller, or permission decision. */
+export function supportsExecutionRunStartWait(response: unknown): boolean {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return false;
+  const envelope = response as Record<string, unknown>;
+  if (envelope.protocolVersion !== 1 || !envelope.results || typeof envelope.results !== 'object') return false;
+  const result = (envelope.results as Record<string, unknown>)['tool.executionRuns'];
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
+  const entry = result as Record<string, unknown>;
+  if (entry.ok === false) {
+    const error = entry.error && typeof entry.error === 'object' ? entry.error as Record<string, unknown> : null;
+    if (error?.code === 'unknown-capability') return false;
+    throw new Error(typeof error?.message === 'string' ? error.message : 'Execution run capability probe failed');
+  }
+  if (entry.ok !== true || !entry.data || typeof entry.data !== 'object' || Array.isArray(entry.data)) return false;
+  return (entry.data as Record<string, unknown>).supportsStartAndWait === true;
+}
+
+export const EXECUTION_RUN_START_WAIT_CAPABILITY_REQUEST = {
+  requests: [{ id: 'tool.executionRuns', params: { protocolOnly: true } }],
+} satisfies CapabilitiesDetectRequest;
+
 export type CapabilitiesInvokeRequest = {
   id: CapabilityId;
   method: string;

@@ -1,5 +1,8 @@
+import { providers } from '@happier-dev/agents';
+
 import { withCatalogProbeLifecycle, type CatalogProbeLifecycle } from '@/capabilities/probes/catalogProbeLifecycle';
 import { resolveClaudeCodeUserAgent } from '@/backends/claude/utils/claudeCodeUserAgent';
+import { createCertificatePinnedFetch } from './certificatePinnedFetch';
 
 export const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
 const MODELS_PATH = 'v1/models?limit=1000';
@@ -63,9 +66,19 @@ function readEffortTier(value: unknown): Readonly<{ supported?: boolean }> | und
   return typeof node.supported === 'boolean' ? { supported: node.supported } : {};
 }
 
-function readCapabilities(value: unknown): AnthropicModelCapabilities | undefined {
+function readCapabilities(value: unknown, reasoningLevels: unknown): AnthropicModelCapabilities | undefined {
   const caps = readObject(value);
-  const effort = readObject(caps?.effort);
+  // Gateways such as Magpie advertise an array of names instead of a standard effort capability.
+  // An explicit standard declaration, including a denial, always takes precedence.
+  if (!caps || !Object.hasOwn(caps, 'effort')) {
+    if (!Array.isArray(reasoningLevels)) return undefined;
+    const declared = new Set<unknown>(reasoningLevels);
+    const tiers = providers.claude.CLAUDE_EFFORT_LEVELS.filter((tier) => declared.has(tier));
+    if (tiers.length === 0) return undefined;
+    return { effort: { supported: true, ...Object.fromEntries(tiers.map((tier) => [tier, { supported: true }])) } };
+  }
+
+  const effort = readObject(caps.effort);
   if (!effort) return undefined;
 
   const tiers = {
@@ -112,7 +125,7 @@ export function parseAnthropicModelsResponse(body: unknown): AnthropicModelEntry
     const maxInputTokens = typeof entry?.max_input_tokens === 'number' && Number.isFinite(entry.max_input_tokens)
       ? entry.max_input_tokens
       : undefined;
-    const capabilities = readCapabilities(entry?.capabilities);
+    const capabilities = readCapabilities(entry?.capabilities, entry?.reasoning_levels);
     entries.push({
       id,
       ...(displayName ? { displayName } : {}),
@@ -133,10 +146,16 @@ export type FetchAnthropicModelsParams = CatalogProbeLifecycle & Readonly<{
    * `Authorization: Bearer`, without the subscription OAuth beta header.
    */
   apiKeyHelperValue?: string | null;
+  /**
+   * Claude Code's saved gateway sign-in. Takes the whole request when present: sent as
+   * `Authorization: Bearer` without the subscription OAuth beta header, and only over a TLS
+   * connection presenting the certificate Claude Code pinned at sign-in.
+   */
+  gatewayLogin?: Readonly<{ accessToken: string; tlsCertificateSha256: string }> | null;
   /** Anthropic-compatible endpoint root (`ANTHROPIC_BASE_URL`). Defaults to the Anthropic host. */
   baseUrl?: string | null;
   userAgent?: string;
-  /** Injectable for tests; defaults to global fetch. */
+  /** Injectable for tests; defaults to global fetch, or the certificate-pinned fetch for a gateway sign-in. */
   fetchImpl?: typeof fetch;
 }>;
 
@@ -156,15 +175,23 @@ export async function fetchAnthropicModels(
   const apiKeyHelperValue = typeof params.apiKeyHelperValue === 'string' && params.apiKeyHelperValue.trim().length > 0
     ? params.apiKeyHelperValue.trim()
     : null;
-  if (!apiKey && !accessToken && !apiKeyHelperValue) return null;
+  const gatewayAccessToken = params.gatewayLogin?.accessToken.trim() || null;
+  const gatewayCertificateSha256 = params.gatewayLogin?.tlsCertificateSha256.trim() || null;
+  const gatewayLogin = gatewayAccessToken && gatewayCertificateSha256
+    ? { accessToken: gatewayAccessToken, tlsCertificateSha256: gatewayCertificateSha256 }
+    : null;
+  if (!gatewayLogin && !apiKey && !accessToken && !apiKeyHelperValue) return null;
 
-  const fetchImpl = params.fetchImpl ?? fetch;
+  const fetchImpl = params.fetchImpl
+    ?? (gatewayLogin ? createCertificatePinnedFetch(gatewayLogin.tlsCertificateSha256) : fetch);
   const headers: Record<string, string> = {
     'Accept': 'application/json',
     'anthropic-version': ANTHROPIC_VERSION,
     'User-Agent': resolveClaudeCodeUserAgent(params.userAgent),
   };
-  if (accessToken) {
+  if (gatewayLogin) {
+    headers['Authorization'] = `Bearer ${gatewayLogin.accessToken}`;
+  } else if (accessToken) {
     headers['Authorization'] = `Bearer ${accessToken}`;
     headers['anthropic-beta'] = OAUTH_BETA_HEADER_VALUE;
   } else if (apiKeyHelperValue) {

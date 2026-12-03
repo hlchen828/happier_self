@@ -1,16 +1,21 @@
 import Fastify from "fastify";
+import { randomUUID } from "node:crypto";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { io as ioClient } from "socket.io-client";
 import type { Redis } from "ioredis";
 
 import { SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from "@happier-dev/protocol";
-import { RPC_METHODS } from "@happier-dev/protocol/rpc";
-import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from "@happier-dev/protocol/rpc";
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { getRedisClient } from "@/storage/redis/redis";
 import { startSocket } from "./socket";
+import { eventRouter } from "@/app/events/eventRouter";
+import { enableAuthentication } from "./utils/enableAuthentication";
+import { accountRoutes } from "./routes/account/accountRoutes";
 import type { Fastify as AppFastify } from "./types";
 
 // startSocket only closes its Socket.IO server from the process shutdown hook; capture it so each test
@@ -29,6 +34,8 @@ vi.mock("@/utils/process/shutdown", async (importOriginal) => ({
 // node's XREAD on the same connection is never observed. Production instances are separate processes
 // with separate connections; give each test node its own connection to match.
 const adapterRedisClients: Redis[] = [];
+// Each case owns one cluster; closed preceding nodes must not remain in its adapter membership.
+let adapterStreamName: string;
 vi.mock("@socket.io/redis-streams-adapter", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@socket.io/redis-streams-adapter")>();
     return {
@@ -36,7 +43,7 @@ vi.mock("@socket.io/redis-streams-adapter", async (importOriginal) => {
         createAdapter: (client: Redis, options?: Parameters<typeof actual.createAdapter>[1]) => {
             const dedicated = client.duplicate();
             adapterRedisClients.push(dedicated);
-            return actual.createAdapter(dedicated, options);
+            return actual.createAdapter(dedicated, { ...options, streamName: adapterStreamName });
         },
     };
 });
@@ -169,7 +176,10 @@ beforeAll(async () => {
     });
 }, 120_000);
 afterAll(async () => await harness.close());
-beforeEach(() => harness.resetEnv());
+beforeEach(() => {
+    adapterStreamName = `happier-socket-integration-${randomUUID()}`;
+    harness.resetEnv();
+});
 afterEach(async () => {
     await db.accessKey.deleteMany();
     await db.session.deleteMany();
@@ -254,6 +264,129 @@ describe.skipIf(!redisUrl)("session-scoped killSession relayed to a runner on an
         await getRedisClient().quit();
     });
     beforeEach(() => harness.resetEnv({ HAPPIER_SOCKET_ADAPTER: "redis-streams", REDIS_URL: redisUrl }));
+
+    it.each(['terminal', 'consent disabled', 'consent disabled and reenabled'] as const)(
+        "revalidates only the original active human START on its owning Redis-adapter instance after %s", async expiry => {
+        // Real authenticated sockets, SQLite and the production Redis streams adapter.
+        // This same-account fixture isolates distributed occurrence ownership; distinct managed
+        // human/machine actors are exercised by the managed account integration and composed proof.
+        const seeded = await seedRunnerSession();
+        const session = await db.session.update({ where: { id: seeded.sessionId },
+            data: { machineId: seeded.machineId, encryptionMode: "plain" }, select: { accountId: true } });
+        const consentApp = Fastify().withTypeProvider<ZodTypeProvider>();
+        consentApp.setValidatorCompiler(validatorCompiler);
+        consentApp.setSerializerCompiler(serializerCompiler);
+        const typedConsentApp = consentApp as unknown as AppFastify;
+        enableAuthentication(typedConsentApp);
+        accountRoutes(typedConsentApp);
+        const setConsent = async (enabled: boolean) => {
+            const response = await consentApp.inject({ method: 'PUT', url: '/v1/account/memory',
+                headers: { authorization: `Bearer ${seeded.token}` }, payload: { enabled } });
+            expect(response.statusCode, response.body).toBe(200);
+        };
+        await setConsent(true);
+        const targetNode = await startNode();
+        const callerNode = await startNode();
+        const target = createUi(targetNode.url, seeded.token);
+        const alternateTarget = createUi(targetNode.url, seeded.token);
+        const caller = createUi(callerNode.url, seeded.token);
+        const alternateCaller = createUi(callerNode.url, seeded.token);
+        for (const client of [target, alternateTarget, caller, alternateCaller]) {
+            client.auth = { token: seeded.token, clientType: "user-scoped" };
+        }
+        const startMethod = `${seeded.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
+        const authorizationMethod = `${seeded.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_MEMORY_AUTHORIZE}`;
+        let releaseStart: (() => void) | undefined;
+        let releasePresence: (() => void) | undefined;
+        let restorePresence: (() => void) | undefined;
+        let originalResult: Promise<unknown> | undefined;
+        let observeStart!: (request: SocketRpcRequestPayload) => void;
+        const forwardedStart = new Promise<SocketRpcRequestPayload>(resolve => { observeStart = resolve; });
+        target.on(SOCKET_RPC_EVENTS.REQUEST, (request: SocketRpcRequestPayload, acknowledge: (value: unknown) => void) => {
+            if (request.method !== startMethod) return;
+            releaseStart = () => acknowledge({ runId: "synthetic-still-running" });
+            observeStart(request);
+        });
+        try {
+            await connect(target);
+            await connect(alternateTarget);
+            await connect(caller);
+            await connect(alternateCaller);
+            await new Promise<void>(resolve => {
+                target.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());
+                target.emit(SOCKET_RPC_EVENTS.REGISTER, { method: startMethod });
+            });
+            originalResult = caller.timeout(20_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method: startMethod, requestId: "original-distributed-start", params: {},
+            });
+            const original = await Promise.race([forwardedStart, originalResult.then(result => {
+                throw new Error(`Original distributed START ended before forwarding: ${JSON.stringify(result)}`);
+            })]);
+            expect(original.memoryRoot).toEqual({ callerSocketId: caller.id, requestId: original.requestId });
+            const check = (sender: ClientSocket, memoryRoot = original.memoryRoot) => sender.timeout(10_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method: authorizationMethod, params: null, memoryRoot,
+            });
+            // Deciding RED: the target worker cannot presently reach the original caller's Map.
+            expect(await check(target)).toEqual({ ok: true, machineId: seeded.machineId });
+            expect(await check(alternateTarget)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(await check(target, { callerSocketId: alternateCaller.id!, requestId: original.requestId! }))
+                .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            if (expiry !== 'terminal') {
+                const owner = [...eventRouter.getConnections(session.accountId) ?? []].find(connection => connection.socket.id === caller.id)?.socket;
+                expect(owner).toBeDefined();
+                const adapter = owner!.nsp.adapter;
+                const actualFetch = adapter.fetchSockets.bind(adapter);
+                let calls = 0;
+                let armed = true;
+                let entered!: () => void;
+                const held = new Promise<void>(resolve => { entered = resolve; });
+                const paused = new Promise<void>(resolve => { releasePresence = resolve; });
+                // Only a genuine Redis network boundary is paused, after its real result arrives.
+                adapter.fetchSockets = async options => {
+                    const result = await actualFetch(options);
+                    if (armed && options.rooms.has(target.id!) && ++calls === 2) {
+                        entered();
+                        await paused;
+                    }
+                    return result;
+                };
+                restorePresence = () => { adapter.fetchSockets = actualFetch; };
+                const pending = check(target);
+                const boundary = await Promise.race([
+                    held.then(() => ({ kind: 'held' as const })),
+                    pending.then(result => ({ kind: 'settled' as const, result })),
+                ]);
+                // A correct subtraction may remove the redundant late transport read entirely.
+                // That case settles while consent is still true, before this completed PUT.
+                if (boundary.kind === 'settled') expect(boundary.result).toEqual({ ok: true, machineId: seeded.machineId });
+                await setConsent(false);
+                if (expiry === 'consent disabled and reenabled') await setConsent(true);
+                expect(owner!.data.activeRpcCalls.size).toBe(1);
+                armed = false;
+                releasePresence!();
+                if (boundary.kind === 'held') {
+                    expect(await pending).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+                }
+                expect(await check(target)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+                restorePresence();
+            }
+            releaseStart!();
+            expect(await originalResult).toMatchObject({ ok: true, result: { runId: "synthetic-still-running" } });
+            expect(await check(target)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        } finally {
+            releasePresence?.();
+            restorePresence?.();
+            releaseStart?.();
+            caller.close();
+            alternateCaller.close();
+            target.close();
+            alternateTarget.close();
+            await originalResult?.catch(() => {});
+            await callerNode.close();
+            await targetNode.close();
+            await consentApp.close();
+        }
+    }, 30_000);
 
     it("closes the publisher on its owning instance through the runner's acknowledged clean-close event", async () => {
         const seeded = await seedRunnerSession();

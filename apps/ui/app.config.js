@@ -138,6 +138,21 @@ const androidReleaseShrinkerPlugin = shouldUseAndroidReleaseShrinkerPlugin
 const appVariant = appEnvironmentConfig.logicalVariant;
 const appIdentityVariant = appEnvironmentConfig.id;
 
+// The one owner of which PostHog key a build sends to. Only production (store) builds use the shared
+// EXPO_PUBLIC_POSTHOG_KEY; a dev or preview identity (internaldev, internalpreview, publicdev,
+// preview) sends nowhere unless a key is set for that identity, e.g. EXPO_PUBLIC_POSTHOG_KEY_PREVIEW,
+// so test builds never land in the production project.
+function resolvePostHogKey(identityVariant) {
+    const names = identityVariant === 'production'
+        ? ['EXPO_PUBLIC_POSTHOG_KEY', 'EXPO_PUBLIC_POSTHOG_API_KEY']
+        : [`EXPO_PUBLIC_POSTHOG_KEY_${String(identityVariant).toUpperCase()}`];
+    for (const name of names) {
+        const value = String(process.env[name] ?? '').trim();
+        if (value) return value;
+    }
+    return undefined;
+}
+
 // If APP_ENV is unknown, fall back to development-safe defaults to avoid generating
 // an invalid Expo config with undefined identifiers.
 const name = nameOverride || appEnvironmentConfig.name;
@@ -192,20 +207,8 @@ function resolveDefaultExpoRuntimeVersion() {
 const devClientLaunchMode = (process.env.HAPPIER_EXPO_DEVCLIENT_LAUNCH_MODE || '').trim();
 const devClientSilentLaunch = parseOptionalBoolean(process.env.HAPPIER_EXPO_DEVCLIENT_SILENT_LAUNCH);
 const iosMemoryProfilingRuntime = readBoolEnv('HAPPIER_IOS_MEMORY_PROFILING_RUNTIME', false);
-const updatesNativeDebugEnabled =
-    parseOptionalBoolean(process.env.HAPPIER_EXPO_USE_NATIVE_DEBUG) ??
-    parseOptionalBoolean(process.env.EX_UPDATES_NATIVE_DEBUG) ??
-    null;
-
-const updatesUrl = (process.env.EXPO_UPDATES_URL || '').trim() || `https://u.expo.dev/${easProjectId}`;
-const updatesChannel = (process.env.EXPO_UPDATES_CHANNEL || '').trim() || appEnvironmentConfig.updatesChannel;
-const updatesConfig = {
-    url: updatesUrl,
-    requestHeaders: {
-        "expo-channel-name": updatesChannel
-    },
-    ...(updatesNativeDebugEnabled === true ? { useNativeDebug: true } : {})
-};
+// This custom client always launches its embedded bundle; legacy OTA environment overrides are ignored.
+const updatesConfig = { enabled: false, checkAutomatically: 'NEVER' };
 
 const normalizeCiFlag = (raw) => {
     const value = String(raw ?? '').trim().toLowerCase();
@@ -218,7 +221,7 @@ const isBuildContext =
 
 const variantFeaturePolicyEnv = appEnvironmentConfig.featurePolicyEnv;
 const buildFeaturePolicyEnv =
-    updatesChannel === 'production' ? 'production' : updatesChannel === 'preview' ? 'preview' : '';
+    appEnvironmentConfig.featurePolicyEnv;
 const resolvedFeaturePolicyEnv = variantFeaturePolicyEnv || (isBuildContext ? buildFeaturePolicyEnv : '');
 if (!process.env.EXPO_PUBLIC_HAPPIER_FEATURE_POLICY_ENV && resolvedFeaturePolicyEnv) {
     process.env.EXPO_PUBLIC_HAPPIER_FEATURE_POLICY_ENV = resolvedFeaturePolicyEnv;
@@ -388,7 +391,6 @@ const baseExpoConfig = {
                     launchMode: devClientLaunchMode
                 }
             ]] : []),
-            "expo-updates",
             "expo-asset",
             "expo-localization",
             "expo-mail-composer",
@@ -450,6 +452,8 @@ const baseExpoConfig = {
                     }
                 }
             ],
+            // The eight app icons (Appearance › App icon); the list lives in appIcons.json.
+            require("./plugins/withAppIcons.js"),
             require("./plugins/withIosPodDeploymentTargetFloor.js"),
             require("./plugins/withIosSceneLifecycle.js"),
         ],
@@ -469,10 +473,9 @@ const baseExpoConfig = {
                 // production bundle IDs without disabling production-only native configuration.
                 variant: appVariantOverride || appVariant,
                 identityVariant: appIdentityVariant,
-                postHogKey: process.env.EXPO_PUBLIC_POSTHOG_KEY || process.env.EXPO_PUBLIC_POSTHOG_API_KEY,
+                postHogKey: resolvePostHogKey(appIdentityVariant),
                 revenueCatAppleKey: process.env.EXPO_PUBLIC_REVENUE_CAT_APPLE,
                 revenueCatGoogleKey: process.env.EXPO_PUBLIC_REVENUE_CAT_GOOGLE,
-                revenueCatStripeKey: process.env.EXPO_PUBLIC_REVENUE_CAT_STRIPE,
                 ...(syncTuningJson ? { syncTuningJson } : {})
             }
         },
@@ -489,8 +492,11 @@ if (localExpoOverrides && typeof localExpoOverrides === 'object' && 'expo' in lo
     localExpoOverrides = localExpoOverrides.expo;
 }
 
-export default {
-    expo: localExpoOverrides && typeof localExpoOverrides === 'object'
-        ? mergeDeep(baseExpoConfig, localExpoOverrides)
-        : baseExpoConfig,
-};
+const resolvedExpoConfig = localExpoOverrides && typeof localExpoOverrides === 'object'
+    ? mergeDeep(baseExpoConfig, localExpoOverrides)
+    : baseExpoConfig;
+// Local config can customize the app, not revive a retired update channel or native debug updater.
+resolvedExpoConfig.updates = updatesConfig;
+resolvedExpoConfig.plugins = (resolvedExpoConfig.plugins || []).filter((entry) =>
+    (Array.isArray(entry) ? entry[0] : entry) !== 'expo-updates');
+export default { expo: resolvedExpoConfig };

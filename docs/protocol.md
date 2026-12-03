@@ -46,7 +46,9 @@ auth: {
   token: "<bearer token>",
   clientType: "user-scoped" | "session-scoped" | "machine-scoped",
   sessionId?: "<session id>",
-  machineId?: "<machine id>"
+  machineId?: "<machine id>",
+  sessionUpdateInterest?: "<session id>",
+  liveTranscriptDisabled?: true
 }
 ```
 
@@ -59,6 +61,22 @@ Rules enforced server-side:
 - `user-scoped`: receives account-wide updates.
 - `session-scoped`: receives updates for a specific session only.
 - `machine-scoped`: used by daemons; receives machine updates and emits machine state.
+
+In 0.2 development, a session runner's `user-scoped` connection declares
+`sessionUpdateInterest` for its Session. The relay continues to deliver account
+updates on that connection and limits session-targeted delivery to the named
+Session. The declaration only narrows delivery within the authenticated account.
+Omitted or malformed declarations keep the broad audience, and older relays
+ignore the optional field. During a rolling relay upgrade, older publishers can
+still send the broad audience the pre-upgrade payloads.
+
+In 0.2 development, user-scoped RPC and concurrent-server cache connections send
+`liveTranscriptDisabled: true` because they do not consume live transcript frames.
+The relay excludes these connections from hosted stream segments and deltas and
+Direct transcript deltas. Durable session updates and other ephemeral events
+still follow their existing routes. The main UI sync connection omits the field.
+Missing or malformed values preserve the usual audience. Older relays ignore the
+field, and older publishers can still send frames during a rolling relay upgrade.
 
 ### Server -> client events
 The server emits two event types:
@@ -132,6 +150,30 @@ Field names below match on-wire payloads.
 
 - `kv-batch-update`
   - `body`: `{ t: "kv-batch-update", changes: [{ key, value, version }] }`
+
+### Source-machine session change facts (development-only)
+
+The development relay also sends `update` with
+`body: { t: "session-changed", sessionId }` to the owning account's machine-only
+room for the Session's persisted `machineId`. Session creation, committed changes
+and removal publish this bodyless fact after the transaction commits. Encrypted
+metadata is not a source selector; sibling machines and human sockets are not
+recipients of this notification.
+
+The daemon's existing machine connection delivers the fact to its memory worker.
+Known changes reconcile that Session; initial inventory, reconnect and change-feed
+gaps repair inventory. Failed or cancelled source reconciliation rejects its
+change-feed notification so the API does not checkpoint an unapplied observation.
+Worker-local stop or supersession must also reject, even if the API run is still
+active or the HTTP response finishes after cancellation. Completed background
+indexing does not poll Session lists or source documents. Dirty pages and failure backoff remain owned by the existing
+worker loop. A removed source is excluded by persisted provenance reconciliation;
+this does not imply physically purging every retained derived row. Explicit
+search/detail/refresh still require current source checks; a notification is
+neither an authorization grant nor a content payload. Clearing
+an enabled index schedules one rebuild on the worker's next tick, rather than
+starting collection inside the clear response. These are development contracts,
+not a claim that older relays provide the new source notification.
 
 ### Ephemeral event types
 - `activity`: `{ type: "activity", id: sessionId, active, activeAt, thinking? }`
@@ -219,6 +261,66 @@ from this current-work projection.
 - `rpc-call`
   - `{ method, params }` -> callback `{ ok, result? | error? }`
   - Server forwards to the registered socket via `rpc-request` (ack-based).
+
+In current development source, an `execution.run.start` action with
+`waitForCompletion: true` can observe the run on its original session RPC, using
+that session's encrypted or plain mode. A supporting CLI uses the existing
+execution-run wait owner and returns its outcome in `wait`, without acknowledging
+the start before that observation ends. Optional `waitTimeoutSeconds` uses the existing observation
+budget. A timeout or caller cancellation ends observation, not the run;
+completion and Stop remain owned by the run lifecycle. Observation options are
+excluded from the start fingerprint so changing a wait does not create a
+different start attempt on an updated CLI. Transport adapters negotiate through
+the existing `capabilities.detect` result for `tool.executionRuns`; observation
+fields are sent only for an explicit `data.supportsStartAndWait: true`. Missing,
+false or malformed support leaves these fields out of the start, preserving older
+hosts' start fingerprints. An explicitly unknown capability or unavailable detect
+method also uses the older protocol; other probe failures remain errors rather
+than silently downgrading. If a host omits `wait`, the shared action executor
+attempts its separate start-and-wait flow. The UI action adapter now connects that
+wait dependency to the existing session RPC. Negotiated UI starts retain their
+resolved context, including the first pre-issuance scoped fallback, and guard the
+primary transport and its session-encryption identity before issuance and after
+awaited work. This transport continuity is not a human/native-turn authorization
+binding. The UI leaves combined observation on the existing caller-lifecycle
+deadline rather than its generic read timer. None of these fields grants memory
+access or establishes a trusted human or result audience; session memory tools
+remain disabled pending those proofs.
+
+### Original-request memory authorization (development-only)
+
+The development relay can attach `memoryRoot: { callerSocketId, requestId }`
+to an admitted `execution.run.start`. This locates the original authenticated
+caller's active RPC entry; it is not a credential or reusable grant. The target
+CLI revalidates it through `<sessionId>:execution.run.memory.authorize` on the
+existing socket transport. The relay checks the original caller and target
+socket, session access, database-backed source machine, current machine access
+and the account-consent revision captured at admission. When the configured
+Redis adapter places the target and original caller on different relay nodes,
+the existing server-side request/acknowledgement transport sends revalidation
+back to the node holding the original caller socket. Local and remote requests
+use the same active-entry and database checks; exactly one owning node must
+respond with valid authorization. Remote socket metadata is used only for target
+presence, never to reconstruct the caller's authority. Receiver transport
+observation finishes before the current authorization facts are read; the
+requesting node also checks its actual authenticated socket after the adapter
+returns. Missing or inactive original ownership fails closed; serialized socket
+metadata is not proof of a live RPC entry.
+
+The CLI exposes this check only to the original active start request. Cancelling
+that request or settling it normally ends local authorization waits, including a
+held socket acknowledgement. Normal settlement does not abort the public request
+signal, and neither outcome guarantees that already-submitted remote checker
+work has stopped. A late acknowledgement cannot reactivate the original request.
+
+This is a refusal-only integration, not availability of session memory search.
+The native consumer also checks the bound thread, acknowledged turn and unique
+call ID, and revalidates around execution and delivery. It does not deliver
+positive memory results: the action executor still refuses the session-agent
+surface. Trusted caller binding alone does not establish a complete result
+audience; Session Agent, MCP and Voice memory tools remain disabled. This
+contract does not claim installed-agent acceptance or general post-acknowledgement
+native-call readiness.
 
 ## HTTP endpoints by area
 See `api.md` for the full HTTP endpoint catalog and auth flows.

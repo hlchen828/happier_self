@@ -44,7 +44,8 @@ describe('prepareFirstPartyComponentPayloadFromGitHubRelease', () => {
     fetchGitHubReleaseByTagMock.mockResolvedValue({ assets: [] });
 
     const error = await prepareFirstPartyComponentPayloadFromGitHubRelease({
-      componentId: 'happier-cli',
+      componentId: 'happier-memory-runtime',
+      versionId: '0.2.12-preview.1',
       channel: 'preview',
       os: 'darwin',
       arch: 'arm64',
@@ -69,7 +70,8 @@ describe('prepareFirstPartyComponentPayloadFromGitHubRelease', () => {
     fetchGitHubReleaseByTagMock.mockRejectedValue(notFound);
 
     const error = await prepareFirstPartyComponentPayloadFromGitHubRelease({
-      componentId: 'happier-cli',
+      componentId: 'happier-memory-runtime',
+      versionId: '0.2.12-preview.1',
       channel: 'preview',
       os: 'darwin',
       arch: 'arm64',
@@ -89,10 +91,17 @@ describe('prepareFirstPartyComponentPayloadFromGitHubRelease', () => {
 });
 
 describe('optional runtime release pinning', () => {
-  it('extracts only the exact authenticated component and rejects tampered archives and signatures', async () => {
+  afterEach(() => { vi.clearAllMocks(); });
+
+  it.each(['happier-memory-runtime', 'happier-difftastic'] as const)('refuses rolling lookup for %s without any release request', async (componentId) => {
+    await expect(prepareFirstPartyComponentPayloadFromGitHubRelease({ componentId, channel: 'stable' }))
+      .rejects.toMatchObject({ code: 'happier_updates_disabled' });
+    expect(fetchGitHubReleaseByTagMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['happier-memory-runtime', 'happier-difftastic'] as const)('extracts only the exact authenticated component %s and rejects tampered archives and signatures', async (componentId) => {
     const scratch = await mkdtemp(join(tmpdir(), 'component-release-fixture-'));
-    const componentId = 'happier-difftastic';
-    const versionId = '0.2.12-preview.1';
+    const versionId = componentId === 'happier-memory-runtime' ? '0.2.23+custom.fixed' : '0.2.12-preview.1+custom.fixed';
     const archiveName = `${componentId}-v${versionId}-linux-x64.tar.gz`;
     const checksumsName = `checksums-${componentId}-v${versionId}.txt`;
     try {
@@ -119,6 +128,7 @@ describe('optional runtime release pinning', () => {
       const prepared = await prepareFirstPartyComponentPayloadFromGitHubRelease(params);
       try {
         expect(prepared.versionId).toBe(versionId);
+        expect(fetchGitHubReleaseByTagMock).toHaveBeenCalledWith(expect.objectContaining({ tag: `cli-v${versionId}` }));
         expect(await readFile(join(prepared.payloadRoot, 'difft'), 'utf8')).toBe('signed fixture executable');
       } finally {
         await prepared.cleanup();
@@ -133,15 +143,15 @@ describe('optional runtime release pinning', () => {
   });
 
   it.each(['happier-memory-runtime', 'happier-difftastic'] as const)('pins %s to the exact CLI tag and rejects different asset versions', async (componentId) => {
-    const version = '0.2.12-preview.2';
+    const version = '0.2.12-preview.1+custom.other';
     fetchGitHubReleaseByTagMock.mockResolvedValue({ assets: [
       `checksums-${componentId}-v${version}.txt`,
       `checksums-${componentId}-v${version}.txt.minisig`,
       `${componentId}-v${version}-linux-x64.tar.gz`,
     ].map((name) => ({ name, browser_download_url: 'data:text/plain,invalid-signature' })) });
     await expect(prepareFirstPartyComponentPayloadFromGitHubRelease({
-      componentId, channel: 'preview', versionId: '0.2.12-preview.1', os: 'linux', arch: 'x64',
-    })).rejects.toThrow(/version.*0\.2\.12-preview\.1.*0\.2\.12-preview\.2/i);
-    expect(fetchGitHubReleaseByTagMock).toHaveBeenCalledWith(expect.objectContaining({ tag: 'cli-v0.2.12-preview.1' }));
+      componentId, channel: 'preview', versionId: '0.2.12-preview.1+custom.fixed', os: 'linux', arch: 'x64',
+    })).rejects.toThrow(/version.*0\.2\.12-preview\.1\+custom\.fixed.*0\.2\.12-preview\.1\+custom\.other/i);
+    expect(fetchGitHubReleaseByTagMock).toHaveBeenCalledWith(expect.objectContaining({ tag: 'cli-v0.2.12-preview.1+custom.fixed' }));
   });
 });

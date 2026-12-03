@@ -1,10 +1,10 @@
 import type { SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 
+import { HappierUpdatesDisabledError } from '../../firstPartyRuntime/acquisitionProgress.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
 import {
   parseSystemTaskSshConfig,
-  type RelayRuntimeTaskParams,
   type SystemTaskSshConnectionConfig,
 } from './relayRuntimeKinds.js';
 
@@ -102,6 +102,10 @@ export function createRemoteSshBootstrapMachineTaskKind(
   return {
     async run(ctx) {
       const parsed = parseRemoteBootstrapMachineParams(ctx.params);
+      if (parsed.relayRuntime?.enabled === true) {
+        const refusal = new HappierUpdatesDisabledError();
+        throw new SystemTaskExecutionError(refusal.code, refusal.message);
+      }
       const knownHostsMode = parsed.knownHostsMode ?? 'app';
       const auth = normalizeRemoteSshAuth(parsed.ssh);
 
@@ -136,18 +140,6 @@ export function createRemoteSshBootstrapMachineTaskKind(
           await trust.accept();
         }
       }
-
-      ctx.emit({
-        type: 'progress',
-        stepId: 'ssh.installCli',
-        message: 'Installing Happier on the remote machine',
-      });
-
-      await deps.installRemoteCli({
-        parsed,
-        auth,
-        knownHostsMode,
-      });
 
       const authStatus = requireOk(
         await deps.runRemoteCommand({
@@ -246,34 +238,6 @@ export function createRemoteSshBootstrapMachineTaskKind(
         );
       }
 
-      let relayRuntime: Readonly<{ relayUrl: string; mode: 'user' | 'system' }> | undefined;
-      if (parsed.relayRuntime?.enabled === true) {
-        ctx.emit({
-          type: 'progress',
-          stepId: 'relay.runtime.install',
-          message: 'Installing relay runtime on the remote machine',
-        });
-
-        const relayInstall = requireOk(
-          await deps.runRemoteCommand({
-            label: 'relay.runtime.install',
-            parsed,
-            auth,
-            knownHostsMode,
-          }),
-          'relay.runtime.install',
-        );
-
-        relayRuntime = {
-          relayUrl: typeof relayInstall.relayUrl === 'string' && relayInstall.relayUrl.trim()
-            ? relayInstall.relayUrl.trim()
-            : typeof relayInstall.serverUrl === 'string' && relayInstall.serverUrl.trim()
-              ? relayInstall.serverUrl.trim()
-              : parsed.relay.relayUrl,
-          mode: parsed.relayRuntime.mode ?? 'user',
-        };
-      }
-
       ctx.emit({
         type: 'progress',
         stepId: 'ssh.complete',
@@ -283,7 +247,6 @@ export function createRemoteSshBootstrapMachineTaskKind(
       return {
         publicKey,
         machineId: typeof authWait.machineId === 'string' ? authWait.machineId : null,
-        ...(relayRuntime ? { relayRuntime } : {}),
       };
     },
   };

@@ -1,5 +1,6 @@
 export const HAPPIER_UI_FONT_SCALE_CSS_VAR = '--happier-ui-font-scale';
 export const HAPPIER_UI_FONT_OVERRIDE_STYLE_ELEMENT_ID = 'happier-ui-font-scale-overrides';
+export const WEB_FONT_SCALE_OPT_OUT_DATASET = { happierUiFontScale: 'disabled' } as const;
 
 export type UnistylesFontMetric = Readonly<{
     fontSize?: string;
@@ -142,11 +143,46 @@ export function observeWebUnistylesFontMetricSources(
     document: Document,
     onChange: () => void,
 ): () => void {
-    if (typeof MutationObserver !== 'function') return () => {};
+    let active = true;
+    const restorers: Array<() => void> = [];
+    const view = document.defaultView;
+    // Unistyles publishes late classes inside existing media groups, then fills their
+    // declarations in the same turn. The consumer coalesces rescans after publication.
+    const prototypes = [
+        view?.CSSStyleSheet?.prototype,
+        view?.CSSGroupingRule?.prototype,
+        view?.CSSMediaRule?.prototype,
+        view?.CSSSupportsRule?.prototype,
+    ];
+    const patchedPrototypes = new Set<object>();
+    for (const candidate of prototypes) {
+        let prototype: Pick<CSSStyleSheet, 'insertRule'> | null = candidate ?? null;
+        while (prototype && !Object.prototype.hasOwnProperty.call(prototype, 'insertRule')) {
+            prototype = Object.getPrototypeOf(prototype);
+        }
+        if (!prototype || patchedPrototypes.has(prototype)) continue;
+        patchedPrototypes.add(prototype);
+        const target = prototype;
+        const original = target.insertRule;
+        const patched: typeof original = function (this: CSSStyleSheet | CSSGroupingRule, rule, index) {
+            const result = original.call(this, rule, index);
+            if (active) onChange();
+            return result;
+        };
+        target.insertRule = patched;
+        restorers.push(() => {
+            if (target.insertRule === patched) target.insertRule = original;
+        });
+    }
     const observers: MutationObserver[] = [];
+    const Observer = globalThis.MutationObserver ?? view?.MutationObserver;
+    if (typeof Observer !== 'function') return () => {
+        active = false;
+        for (const restore of restorers) restore();
+    };
 
     if (document.head) {
-        const headObserver = new MutationObserver((mutations) => {
+        const headObserver = new Observer((mutations) => {
             if (!mutations.some(mutationHasFontMetricStyleSource)) return;
             onChange();
         });
@@ -156,7 +192,7 @@ export function observeWebUnistylesFontMetricSources(
 
     if (document.documentElement) {
         let lastRootFontSize = readRootInlineFontSize(document);
-        const rootObserver = new MutationObserver((mutations) => {
+        const rootObserver = new Observer((mutations) => {
             const hasRootStyleMutation = mutations.some((mutation) => (
                 mutation.type === 'attributes'
                 && mutation.target === document.documentElement
@@ -176,6 +212,8 @@ export function observeWebUnistylesFontMetricSources(
     }
 
     return () => {
+        active = false;
+        for (const restore of restorers) restore();
         for (const observer of observers) {
             observer.disconnect();
         }
@@ -202,7 +240,7 @@ function buildOverrideRule(className: string, metric: UnistylesFontMetric): stri
         parts.push(`letter-spacing: calc(${metric.letterSpacing} * var(${HAPPIER_UI_FONT_SCALE_CSS_VAR})) !important;`);
     }
     if (parts.length === 0) return '';
-    return `.${className} { ${parts.join(' ')} }\n`;
+    return `.${className}:not([data-happier-ui-font-scale="disabled"]) { ${parts.join(' ')} }\n`;
 }
 
 export function syncOverrideStyleElement(

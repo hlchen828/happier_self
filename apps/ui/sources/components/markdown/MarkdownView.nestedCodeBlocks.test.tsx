@@ -7,6 +7,11 @@ import { t } from '@/text';
 import { MarkdownView } from './MarkdownView';
 import { MarkdownCodeBlockWrapStateProvider } from './MarkdownCodeBlockWrapState';
 
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
 const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async (_text: string) => true) }));
 // The OS clipboard is the boundary; the parser, code view and copy action remain real.
 vi.mock('expo-clipboard', () => clipboard);
@@ -62,6 +67,24 @@ describe('MarkdownView nested code blocks', () => {
         const copy = screen.findAllByProps({ accessibilityLabel: t('common.copy') }).find(node => typeof node.type === 'string');
         await pressTestInstanceAsync(copy!, 'copy indented nested fence');
         expect(clipboard.setStringAsync).toHaveBeenLastCalledWith('foo()\n  extra');
+    });
+
+    it('keeps pre-scaled ordered and task markers out of additional UI font scaling', async () => {
+        const initialScale = storage.getState().localSettings.uiFontScale;
+        await React.act(async () => { storage.getState().applyLocalSettings({ uiFontScale: 2 }); });
+        try {
+            const screen = await renderScreen(<MarkdownView markdown={'7. Example\n\n   ```ts\n   const first = 1;\n   ```\n\n- [ ] Review this example\n\n  ```ts\n  const second = 2;\n  ```'} />);
+            // Inspect the actual RN Web boundary: these DOM attributes exclude an
+            // already-scaled marker from the shared CSS font override selector.
+            const markers = screen.findAll(node => typeof node.type === 'string'
+                && (node.props.children === '7.' || node.props.children === '☐'));
+            expect(markers).toHaveLength(2);
+            for (const marker of markers) {
+                expect(marker.props.dataSet?.happierUiFontScale).toBe('disabled');
+            }
+        } finally {
+            await React.act(async () => { storage.getState().applyLocalSettings({ uiFontScale: initialScale }); });
+        }
     });
 
     it('preserves task-list interaction when a task contains a code block', async () => {

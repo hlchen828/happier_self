@@ -1,4 +1,4 @@
-import { applyStackTauriOverrides } from './stack_overrides.mjs';
+import { applyStackTauriOverrides, disableStackTauriUpdater } from './stack_overrides.mjs';
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -44,11 +44,9 @@ export function buildStackTauriDevConfig({ baseConfig, overlayConfig, devUrl, en
   };
   const hasExplicitStackOverride =
     String(env?.HAPPIER_STACK_TAURI_IDENTIFIER ?? '').trim() !== ''
-    || String(env?.HAPPIER_STACK_TAURI_PRODUCT_NAME ?? '').trim() !== ''
-    || String(env?.HAPPIER_STACK_TAURI_CREATE_UPDATER_ARTIFACTS ?? '').trim() !== ''
-    || String(env?.TAURI_SIGNING_PRIVATE_KEY ?? '').trim() !== '';
+    || String(env?.HAPPIER_STACK_TAURI_PRODUCT_NAME ?? '').trim() !== '';
   if (hasExplicitStackOverride) {
     applyStackTauriOverrides({ tauriConfig: merged, env });
   }
-  return applyHtml5FileDragDropWindowPolicy(merged);
+  return applyHtml5FileDragDropWindowPolicy(disableStackTauriUpdater(merged));
 }

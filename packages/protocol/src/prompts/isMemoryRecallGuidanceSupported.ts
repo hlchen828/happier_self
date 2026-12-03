@@ -1,4 +1,5 @@
 import type { ActionId, ActionSurfaces } from '../actions/index.js';
+import { resolveActionSurfaceAvailability } from '../actions/actionSurfaceAvailability.js';
 
 export type MemoryRecallGuidanceSurface = keyof Pick<ActionSurfaces, 'mcp' | 'voice_tool' | 'voice_action_block'>;
 
@@ -17,5 +18,10 @@ export function isMemoryRecallGuidanceSupported(args: Readonly<{
     args.surfaces && args.surfaces.length > 0 ? args.surfaces : DEFAULT_MEMORY_RECALL_GUIDANCE_SURFACES;
 
   return surfaces.some((surface) =>
-    MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS.every((actionId) => args.isActionEnabled(actionId, surface)));
+    MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS.every((actionId) =>
+      resolveActionSurfaceAvailability({
+        actionId,
+        surface,
+        isActionEnabled: (id) => args.isActionEnabled(id, surface),
+      }).available));
 }

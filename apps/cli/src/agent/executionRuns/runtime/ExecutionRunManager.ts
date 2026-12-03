@@ -60,6 +60,9 @@ import { readExecutionRunErrorCode } from '@/agent/executionRuns/runtime/executi
 import { logger } from '@/ui/logger';
 import { disposeExecutionRunBackendController } from './settleExecutionRunControllerOccurrence';
 import type { ResumedExecutionRunBackend } from './resumeBackendController';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 function readBoundedExternalSendAckTimeoutMs(): number {
   const raw = process.env.HAPPIER_EXECUTION_RUN_BOUNDED_SEND_ACK_TIMEOUT_MS;
@@ -97,6 +100,7 @@ export class ExecutionRunManager {
   private readonly resolveCwd: () => string;
   private readonly createBackend: (opts: {
     runId?: string;
+    authorizeMemory?: RpcHandlerContext['authorizeMemory'];
     backendId: string;
     backendTarget?: BackendTargetRefV1;
     permissionMode: string;
@@ -300,6 +304,7 @@ export class ExecutionRunManager {
     resolveCwd?: () => string;
     createBackend: (opts: {
       runId?: string;
+      authorizeMemory?: RpcHandlerContext['authorizeMemory'];
       backendId: string;
       backendTarget?: BackendTargetRefV1;
       permissionMode: string;
@@ -606,7 +611,7 @@ export class ExecutionRunManager {
     this.emitPublicStateUpdated(runId);
   }
 
-  async start(params: ExecutionRunManagerStartParams): Promise<ExecutionRunStartResult> {
+  async start(params: ExecutionRunManagerStartParams, context?: RpcHandlerContext): Promise<ExecutionRunStartResult> {
     if (this.disposalPromise) {
       throw Object.assign(new Error('Execution run manager is disposed'), { code: 'execution_run_not_allowed' });
     }
@@ -617,7 +622,27 @@ export class ExecutionRunManager {
       parentProvider: this.parentProvider,
       sendAcp: this.sendAcp,
       streamedTranscriptSession: this.streamedTranscriptSession,
-      createBackend: this.createBackend,
+      createBackend: backendOptions => {
+        let backend: AgentBackend;
+        const authorizeOriginal = context?.authorizeMemory;
+        const requireOccurrence = () => {
+          const controller = backendOptions.runId ? this.controllers.get(backendOptions.runId) : null;
+          const run = backendOptions.runId ? this.runs.get(backendOptions.runId) : null;
+          if (this.disposalPromise || run?.status !== 'running' || controller?.kind !== 'backend'
+              || controller.cancelled || controller.backend !== backend) {
+            throw new RpcError('Memory execution occurrence is no longer active', RPC_ERROR_CODES.FORBIDDEN);
+          }
+        };
+        backend = this.createBackend({ ...backendOptions, ...(authorizeOriginal ? {
+          authorizeMemory: async () => {
+            requireOccurrence();
+            const scope = await authorizeOriginal();
+            requireOccurrence();
+            return scope;
+          },
+        } : {}) });
+        return backend;
+      },
       getNowMs: this.getNowMs,
       budgetRegistry: this.budgetRegistry,
       admitRuntimeActivity: this.admitRunRuntimeActivity.bind(this),

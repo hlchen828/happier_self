@@ -1,24 +1,20 @@
-import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { prepareFirstPartyComponentPayloadFromGitHubRelease } from '@happier-dev/cli-common/firstPartyRuntime';
+import { installVersionedPayload, writeHappierCliChoice } from '@happier-dev/cli-common/firstPartyRuntime';
 import { executeSystemTask } from '@happier-dev/cli-common/systemTasks';
-import type { CliAcquisitionProgress, DoctorSnapshotDaemonStatus, SystemTaskEvent } from '@happier-dev/protocol';
+import type { DoctorSnapshotDaemonStatus, SystemTaskEvent } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { acquireManagedLocalFirstPartyComponentCommand } from './localFirstPartyCommand.js';
 import { createHsetupSystemTaskRegistry } from './registry.js';
 
-const VERSION = '0.2.13';
-const ARCHIVE = `happier-v${VERSION}-${process.platform}-${process.arch}.tar.gz`;
-const CHECKSUMS = `checksums-happier-v${VERSION}.txt`;
+const VERSION = '0.2.23+custom.fixed';
 const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
@@ -28,196 +24,119 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function createReleaseFixture({ useReleaseSourceOverride = false } = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'hsetup-acquisition-test-'));
+async function createFixture() {
+  const root = await mkdtemp(join(tmpdir(), 'hsetup-no-acquisition-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const payload = join(root, 'payload');
-  await mkdir(payload);
-  const daemonStatus = {
-    server: { activeServerId: 'cloud', serverUrl: 'https://relay.example.test', localServerUrl: null,
-      publicServerUrl: 'https://relay.example.test', webappUrl: 'https://app.example.test', comparableKey: 'relay.example.test' },
-    daemon: { running: false, pid: null, httpPort: null }, service: { installed: false, running: false },
-    auth: { authenticated: false, machineRegistered: false, machineId: null, needsAuth: true, accountId: null },
-  } satisfies DoctorSnapshotDaemonStatus;
-  // A real executable at the process boundary; all installation and task internals stay real.
-  await writeFile(join(payload, 'happier'), `#!${process.execPath}
-if (process.argv.includes('--version')) console.log('${VERSION}');
-else console.log(JSON.stringify(${JSON.stringify(daemonStatus)}));
-`);
-  await chmod(join(payload, 'happier'), 0o755);
-  const archivePath = join(root, ARCHIVE);
-  execFileSync('tar', ['-czf', archivePath, '-C', root, 'payload']);
-  const archive = await readFile(archivePath);
-  const checksums = Buffer.from(`${createHash('sha256').update(archive).digest('hex')} ${ARCHIVE}\n`);
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const keyId = Buffer.from('0123456789abcdef', 'hex');
-  const publicBytes = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
-  const minisignPubkeyFile = `untrusted comment: test key\n${Buffer.concat([Buffer.from('Ed'), keyId, publicBytes]).toString('base64')}\n`;
-  const signature = sign(null, checksums, privateKey);
-  const signatureFile = Buffer.from([
-    'untrusted comment: test signature',
-    Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-    'trusted comment: test',
-    sign(null, Buffer.concat([signature, Buffer.from('test')]), privateKey).toString('base64'),
-    '',
-  ].join('\n'));
-  const bodies = new Map([[ARCHIVE, archive], [CHECKSUMS, checksums], [`${CHECKSUMS}.minisig`, signatureFile]]);
-  let downloadStatus = 200;
-  let archiveRequests = 0;
-  let holdArchive = false;
-  let releaseArchive: (() => void) | undefined;
-  let baseUrl = '';
+  const requests: string[] = [];
   const server = http.createServer((req, res) => {
-    const pathname = new URL(req.url ?? '/', baseUrl).pathname;
-    if (pathname.startsWith('/repos/')) {
-      res.end(JSON.stringify({ assets: [...bodies.keys()].map((name) => ({
-        name, browser_download_url: `${baseUrl.replace('http://', 'http://fixture-user:fixture-password@')}/${name}?token=fixture-secret`,
-      })) }));
-      return;
-    }
-    const name = pathname.slice(1);
-    const bytes = bodies.get(name);
-    if (!bytes) { res.writeHead(404).end(); return; }
-    if (downloadStatus !== 200) { res.writeHead(downloadStatus).end(); return; }
-    if (name === ARCHIVE) {
-      archiveRequests += 1;
-      res.setHeader('content-length', bytes.length);
-      if (holdArchive) {
-        res.write(bytes.subarray(0, 10));
-        releaseArchive = () => res.end(bytes.subarray(10));
-        return;
-      }
-    }
-    res.end(bytes);
+    requests.push(req.url ?? '/');
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ assets: [] }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-  baseUrl = `http://127.0.0.1:${address.port}`;
+  if (!address || typeof address === 'string') throw new Error('Missing loopback address');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
   cleanups.push(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   });
-  if (useReleaseSourceOverride) {
-    vi.stubEnv('NODE_ENV', 'development');
-    vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL', baseUrl);
-  } else {
-    // Redirect only the network boundary. GitHub parsing, download, verification and extraction run normally.
-    vi.spyOn(https, 'request').mockImplementation((url, options, callback) => {
-      const parsed = new URL(String(url));
-      if (parsed.hostname !== 'api.github.com') throw new Error(`Unexpected external request: ${parsed.origin}`);
-      return http.request(`${baseUrl}${parsed.pathname}`, options, callback);
-    });
-    syncBuiltinESMExports();
-  }
-  const processEnv: NodeJS.ProcessEnv = { ...process.env, HAPPIER_HOME_DIR: join(root, 'home'), HAPPIER_STACK_REPO_DIR: root, PATH: '' };
-  delete processEnv.HAPPIER_BOOTSTRAP_CLI_PATH;
-  delete processEnv.HAPPIER_BOOTSTRAP_HAPPIER_PATH;
-  return {
-    root, archive, minisignPubkeyFile, processEnv,
-    failDownload: () => { downloadStatus = 403; },
-    holdArchive: () => { holdArchive = true; },
-    releaseArchive: () => releaseArchive?.(),
-    archiveRequests: () => archiveRequests,
+  // Only the external HTTP boundary is redirected. All resolvers, tasks and persistence stay real.
+  vi.spyOn(https, 'request').mockImplementation((url, options, callback) => {
+    const parsed = new URL(String(url));
+    if (parsed.hostname !== 'api.github.com') throw new Error(`Unexpected external request: ${parsed.origin}`);
+    return http.request(`${baseUrl}${parsed.pathname}`, options, callback);
+  });
+  syncBuiltinESMExports();
+  const home = join(root, 'home');
+  const stateDir = join(root, 'desktop-state');
+  const processEnv: NodeJS.ProcessEnv = {
+    ...process.env, HOME: root, HAPPIER_HOME_DIR: home, HAPPIER_STACK_REPO_DIR: root, PATH: '',
+    HAPPIER_BOOTSTRAP_CLI_PATH: '', HAPPIER_BOOTSTRAP_HAPPIER_PATH: '',
+    HAPPIER_DESKTOP_BUNDLE_ID: 'dev.happier.synthetic', HAPPIER_DESKTOP_STATE_DIR: stateDir,
+    NODE_ENV: 'development', HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL: baseUrl,
+    HAPPIER_AUTO_UPDATE: '1', HAPPIER_ENABLE_AUTO_UPDATE: '1',
   };
-}
-
-function useFixtureEnvironment(env: NodeJS.ProcessEnv) {
-  for (const name of ['HAPPIER_HOME_DIR', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_BOOTSTRAP_CLI_PATH', 'HAPPIER_BOOTSTRAP_HAPPIER_PATH', 'PATH']) {
-    vi.stubEnv(name, env[name]);
+  for (const [name, value] of Object.entries(processEnv)) {
+    if (name.startsWith('HAPPIER_') || ['HOME', 'PATH', 'NODE_ENV'].includes(name)) vi.stubEnv(name, value);
   }
+  // A historical managed choice prevents ambient macOS service PATH directories selecting an unrelated CLI.
+  await writeHappierCliChoice({ choice: { mode: 'managed' }, processEnv });
+  return { root, home, stateDir, requests, processEnv };
 }
 
 async function runStatus(events: SystemTaskEvent[]) {
   return await executeSystemTask({
     spec: { protocolVersion: 1, kind: 'daemon.service.status.v1', params: { target: { kind: 'local' }, releaseRing: 'stable' } },
-    taskId: 'acquisition-integration',
-    registry: createHsetupSystemTaskRegistry(),
+    taskId: 'no-acquisition-integration', registry: createHsetupSystemTaskRegistry(),
     emitEvent: (event) => { events.push(event); },
   });
 }
 
-// The executable fixture and tar producer use POSIX host tools; Windows transport/unit coverage is separate.
-describe.skipIf(process.platform === 'win32')('CLI acquisition through real release and task owners', () => {
-  it('reports transfer before completion, installs the signed payload, then inspects the managed CLI without downloading again', async () => {
-    const fixture = await createReleaseFixture({ useReleaseSourceOverride: true });
-    fixture.holdArchive();
-    const progress: CliAcquisitionProgress[] = [];
-    let settled = false;
-    const acquisition = acquireManagedLocalFirstPartyComponentCommand({
-      componentId: 'happier-cli', releaseRing: 'stable', processEnv: fixture.processEnv,
-      onProgress: (event) => { progress.push(event); },
-    }, {
-      preparePayload: (params) => prepareFirstPartyComponentPayloadFromGitHubRelease({
-        ...params, minisignPubkeyFile: fixture.minisignPubkeyFile,
-      }),
-    }).finally(() => { settled = true; });
-    try {
-      await vi.waitFor(() => expect(progress).toContainEqual({ phase: 'downloading', receivedBytes: 10, totalBytes: fixture.archive.length }));
-      expect(settled).toBe(false);
-    } finally {
-      fixture.releaseArchive();
-      await acquisition.catch(() => undefined);
-    }
-    const installed = await acquisition;
-    expect(installed.provenance).toBe('managed');
-    expect(existsSync(installed.command)).toBe(true);
-    expect([...new Set(progress.map((event) => event.phase))]).toEqual([
-      'resolvingRelease', 'downloading', 'verifying', 'unpacking', 'installing', 'finalizing',
-    ]);
-    useFixtureEnvironment(fixture.processEnv);
+// The subprocess fixture uses a POSIX executable shebang, not a Windows PE fixture.
+describe.skipIf(process.platform === 'win32')('fixed custom CLI through real task and persistence owners', () => {
+  it('fails missing status without release requests, acquisition progress or ownership writes, even with old enabling env', async () => {
+    const fixture = await createFixture();
     const events: SystemTaskEvent[] = [];
-    const statusResult = await runStatus(events);
-    expect(statusResult, JSON.stringify(statusResult)).toMatchObject({ ok: true, data: {
-      needsAuth: true, acquisition: { provenance: 'managed', version: VERSION, command: installed.command },
+    expect(await runStatus(events)).toMatchObject({ ok: false, error: { code: 'happier_updates_disabled' } });
+    expect(fixture.requests).toEqual([]);
+    expect(existsSync(join(fixture.home, 'cli'))).toBe(false);
+    expect(JSON.parse(await readFile(join(fixture.home, 'cli-choice.json'), 'utf8'))).toEqual({ mode: 'managed' });
+    expect(existsSync(fixture.stateDir)).toBe(false);
+    expect(events.filter((event) => event.type === 'cli.acquisition.progress')).toEqual([]);
+  });
+
+  it('refuses direct legacy acquisition before progress, release or Desktop ownership side effects', async () => {
+    const fixture = await createFixture();
+    const progress: unknown[] = [];
+    await expect(acquireManagedLocalFirstPartyComponentCommand({
+      componentId: 'happier-cli', releaseRing: 'stable', processEnv: fixture.processEnv,
+      onProgress: (event) => progress.push(event),
+    })).rejects.toMatchObject({ code: 'happier_updates_disabled' });
+    expect(fixture.requests).toEqual([]);
+    expect(progress).toEqual([]);
+    expect(existsSync(join(fixture.home, 'cli'))).toBe(false);
+    expect(JSON.parse(await readFile(join(fixture.home, 'cli-choice.json'), 'utf8'))).toEqual({ mode: 'managed' });
+    expect(existsSync(fixture.stateDir)).toBe(false);
+  });
+
+  it('inspects an externally supplied installed fixed custom executable without downloading or changing its identity', async () => {
+    const fixture = await createFixture();
+    const payloadRoot = join(fixture.root, 'custom-payload');
+    await mkdir(payloadRoot);
+    const invocationLog = join(fixture.root, 'invocations.jsonl');
+    const daemonStatus = {
+      server: { activeServerId: 'cloud', serverUrl: 'https://relay.example.test', localServerUrl: null,
+        publicServerUrl: 'https://relay.example.test', webappUrl: 'https://app.example.test', comparableKey: 'relay.example.test' },
+      daemon: { running: false, pid: null, httpPort: null }, service: { installed: false, running: false },
+      auth: { authenticated: false, machineRegistered: false, machineId: null, needsAuth: true, accountId: null },
+    } satisfies DoctorSnapshotDaemonStatus;
+    await writeFile(join(payloadRoot, 'happier'), `#!${process.execPath}
+const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(invocationLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv.includes('--version')) console.log('${VERSION}');
+else if (process.argv.includes('list')) console.log(JSON.stringify({ entries: [] }));
+else console.log(JSON.stringify(${JSON.stringify(daemonStatus)}));
+`);
+    await chmod(join(payloadRoot, 'happier'), 0o755);
+    await installVersionedPayload({ componentId: 'happier-cli', releaseRing: 'stable',
+      versionId: VERSION, payloadRoot, processEnv: fixture.processEnv });
+    const markerPath = join(fixture.home, 'cli', 'current.version');
+    const before = await readFile(markerPath, 'utf8');
+    const events: SystemTaskEvent[] = [];
+    const command = join(fixture.home, 'cli', 'current', 'happier');
+    const result = await runStatus(events);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, data: {
+      needsAuth: true, acquisition: { provenance: 'managed', version: VERSION, command },
     } });
-    expect(fixture.archiveRequests()).toBe(1);
+    expect(fixture.requests).toEqual([]);
+    expect(await readFile(markerPath, 'utf8')).toBe(before);
+    expect((await readFile(invocationLog, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))).toContainEqual(expect.arrayContaining(['daemon', 'status', '--json']));
+    expect(JSON.parse(await readFile(join(fixture.stateDir, 'desktop-installations.json'), 'utf8'))).toMatchObject({
+      installations: [{ happyHomeDir: fixture.home, cliPath: command }],
+    });
     expect(events.filter((event) => event.type === 'cli.acquisition.progress').map((event) => event.data)).toEqual([
       { phase: 'checkingCli' }, { phase: 'checkingDaemon' },
     ]);
-  });
-
-  it('preserves the download failure phase and safe diagnostic through the task result and events', async () => {
-    const fixture = await createReleaseFixture();
-    fixture.failDownload();
-    useFixtureEnvironment(fixture.processEnv);
-    const events: SystemTaskEvent[] = [];
-    const result = await runStatus(events);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, error: { code: 'cli_acquisition_downloading_failed' } });
-    expect(events).toContainEqual(expect.objectContaining({
-      type: 'cli.acquisition.progress', stepId: 'setup.thisComputer.ensureCli',
-      data: { phase: 'downloading', failure: { cause: 'HTTP_403' } },
-    }));
-    expect(JSON.stringify({ result, events })).not.toContain('fixture-secret');
-    expect(JSON.stringify({ result, events })).not.toContain('fixture-password');
-    expect(JSON.stringify(result)).toContain('403');
-  });
-
-  it('aborts an in-flight archive transfer and removes its scratch payload without installing', async () => {
-    const fixture = await createReleaseFixture();
-    fixture.holdArchive();
-    vi.stubEnv('TMPDIR', fixture.root);
-    const controller = new AbortController();
-    const progress: CliAcquisitionProgress[] = [];
-    const preparation = acquireManagedLocalFirstPartyComponentCommand({
-      componentId: 'happier-cli', releaseRing: 'stable', processEnv: fixture.processEnv,
-      signal: controller.signal,
-      onProgress: (event) => { progress.push(event); },
-    }, {
-      preparePayload: (params) => prepareFirstPartyComponentPayloadFromGitHubRelease({
-        ...params, minisignPubkeyFile: fixture.minisignPubkeyFile,
-      }),
-    });
-    const rejection = expect(preparation).rejects.toMatchObject({ name: 'AbortError' });
-    try {
-      await vi.waitFor(() => expect(progress.some((event) => event.phase === 'downloading' && event.receivedBytes === 10)).toBe(true));
-      expect((await readdir(fixture.root)).filter((name) => name.startsWith('happier-first-party-'))).toHaveLength(1);
-    } finally {
-      controller.abort();
-    }
-    await rejection;
-    expect((await readdir(fixture.root)).filter((name) => name.startsWith('happier-first-party-'))).toEqual([]);
-    expect(existsSync(join(fixture.root, 'home'))).toBe(false);
-    expect(progress.some((event) => event.phase === 'installing')).toBe(false);
   });
 });

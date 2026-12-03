@@ -45,6 +45,42 @@ test('Windows build and finalization keep the feed version in the app and restri
   }
 });
 
+test('desktop bundle pipeline ignores stale updater signing keys and works without them', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-update-ban-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const pipeline = new URL('./build-updater-artifacts.mjs', import.meta.url).href;
+  for (const key of ['stale-signing-key', '']) {
+    const source = `
+      import fs from 'node:fs';
+      import { fileURLToPath } from 'node:url';
+      import cp from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      cp.execFileSync = (command, args, options) => {
+        fs.writeFileSync(${JSON.stringify(path.join(root, 'invocation.json'))}, JSON.stringify({ command, args, signingKey: options.env.TAURI_SIGNING_PRIVATE_KEY, configEnv: options.env.TAURI_CONFIG }));
+        return '';
+      };
+      syncBuiltinESMExports();
+      process.argv = [process.execPath, fileURLToPath(${JSON.stringify(pipeline)}), '--environment', 'production', '--ui-dir', ${JSON.stringify(root)}, '--bundle-only'];
+      await import(${JSON.stringify(pipeline)});
+    `;
+    const harness = path.join(root, 'bundle.mjs');
+    fs.writeFileSync(harness, source);
+    execFileSync(process.execPath, [harness], { env: { ...process.env, RUNNER_TEMP: root, TAURI_SIGNING_PRIVATE_KEY: key, TAURI_CONFIG: JSON.stringify({ plugins: { updater: { endpoints: ['https://example.invalid/latest.json'] } }, bundle: { createUpdaterArtifacts: true } }) }, stdio: 'pipe' });
+    const invocation = JSON.parse(fs.readFileSync(path.join(root, 'invocation.json'), 'utf8'));
+    const commandLine = invocation.args.join(' ');
+    assert.match(commandLine, /\bbundle\b/);
+    const configPaths = [...commandLine.matchAll(/(\/[^"\s]+\.json)/g)].map((match) => match[1]);
+    assert.ok(configPaths.length > 0, commandLine);
+    const artifactDecisions = configPaths.map((file) => JSON.parse(fs.readFileSync(file, 'utf8'))?.bundle?.createUpdaterArtifacts).filter((value) => value !== undefined);
+    assert.equal(artifactDecisions.at(-1), false, 'the final consumed config must prohibit updater artifacts');
+    assert.equal(invocation.signingKey, '', 'stale signing keys must not activate Tauri updater signing');
+    assert.equal(invocation.configEnv, undefined, 'historical TAURI_CONFIG must not inject updater endpoints');
+    const pluginDecisions = configPaths.map((file) => JSON.parse(fs.readFileSync(file, 'utf8'))?.plugins).filter((value) => value !== undefined);
+    assert.equal(pluginDecisions.at(-1)?.updater, null, 'the consumed merge patch must remove a historical updater plugin configuration');
+  }
+});
+
 test('version config preserves platform identity and the existing MSI numeric limits', () => {
   for (const version of ['0.1.2', '0.1.2-dev.22', '0.1.2-preview.123']) {
     for (const platform of ['linux', 'darwin']) {

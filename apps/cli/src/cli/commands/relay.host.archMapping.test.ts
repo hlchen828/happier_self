@@ -1,53 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
-
-type PreparedPayload = Readonly<{
-    componentId: string;
-    channel: string;
-    versionId: string;
-    payloadRoot: string;
-    source: string | null;
-    cleanup: () => Promise<void>;
-}>;
-
-let preparedRoots: string[] = [];
-
-vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
-    const actual = await importOriginal<any>();
-    return {
-        ...actual,
-        prepareFirstPartyComponentPayloadFromGitHubRelease: async (params: Readonly<{
-            componentId: string;
-            channel: string;
-            os: string;
-            arch: string;
-        }>): Promise<PreparedPayload> => {
-            const arch = String(params.arch ?? '').trim() || 'unknown';
-            const rootDir = mkdtempSync(join(tmpdir(), `happier-first-party-mock-${arch}-`));
-            preparedRoots.push(rootDir);
-            for (const name of ['happier', 'happier-server']) {
-                const binPath = join(rootDir, name);
-                writeFileSync(binPath, '#!/usr/bin/env bash\necho stub\n', 'utf8');
-                chmodSync(binPath, 0o755);
-            }
-            return {
-                componentId: params.componentId,
-                channel: params.channel,
-                versionId: `mock-${arch}`,
-                payloadRoot: rootDir,
-                source: null,
-                cleanup: async () => undefined,
-            };
-        },
-    };
-});
 
 function createFakeSsh(scenario: Readonly<{
     outputs?: readonly Readonly<{ status?: number; stdout?: string; stderr?: string }>[];
@@ -145,24 +103,20 @@ describe('happier relay host arch resolution', () => {
     let envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
 
     beforeEach(async () => {
-        preparedRoots = [];
         envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
         home = await createTempDir('happier-relay-host-arch-');
-        envScope.patch({
-            HAPPIER_HOME_DIR: home,
-        });
+        envScope.patch({ HAPPIER_HOME_DIR: home });
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
+
     });
 
     afterEach(async () => {
+        vi.unstubAllGlobals();
         envScope.restore();
         await removeTempDir(home);
-        await Promise.all(preparedRoots.map(async (dir) => {
-            await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-        }));
-        preparedRoots = [];
     });
 
-    it('treats remote aarch64 as arm64 when preparing the server payload', async () => {
+    it('refuses implicit online relay installation before contacting SSH or release servers', async () => {
         const fakeSsh = createFakeSsh({
             outputs: [
                 { status: 0, stdout: `${JSON.stringify({ platform: 'linux', arch: 'aarch64' })}\n` },
@@ -196,15 +150,11 @@ describe('happier relay host arch resolution', () => {
             });
 
             const invocations = fakeSsh.readInvocations();
-            const scpCall = invocations.find((entry) => entry[0] === 'scp');
-            expect(scpCall).toBeTruthy();
-            expect(preparedRoots.some((root) => root.includes('happier-first-party-mock-arm64-'))).toBe(true);
-
+            expect(invocations).toEqual([]);
+            expect(fetch).not.toHaveBeenCalled();
             const parsed = JSON.parse(output.logs.join('\n').trim());
-            expect(parsed).toMatchObject({
-                ok: true,
-                kind: 'relay_host_install',
-            });
+            expect(parsed.ok).toBe(false);
+            expect(parsed.error?.code).toBe('unsupported');
         } finally {
             output.restore();
             process.exitCode = prevExitCode;

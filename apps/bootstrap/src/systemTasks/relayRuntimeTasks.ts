@@ -1,24 +1,21 @@
 import { createConnection } from 'node:net';
 import {
   createRelayHostEngine,
-  installRemoteFirstPartyComponent as installRemoteFirstPartyComponentShared,
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
   type RelayHostEngineDeps,
   type RelayRuntimeStatusSnapshot,
   type RelayRuntimeTaskParams,
   type SystemTaskSshConnectionConfig,
+  SystemTaskExecutionError,
 } from '@happier-dev/cli-common/systemTasks';
 import {
   checkRelayRuntimeHealth as checkRelayRuntimeHealthShared,
-  listInstalledVersionIdsNewestFirst,
+  HappierUpdatesDisabledError,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 
-import { buildScpCommand, buildSshCommand, redactSshText } from '../ssh/index.js';
-import {
-  ensureLocalFirstPartyComponentCommand,
-} from './localFirstPartyCommand.js';
-import { normalizeBootstrapChannel, parseFirstJsonObject, runCommandCapture, type CommandExecutionResult } from './taskRuntime.js';
+import { buildSshCommand, redactSshText } from '../ssh/index.js';
+import { parseFirstJsonObject, runCommandCapture, type CommandExecutionResult } from './taskRuntime.js';
 
 export type SshConnectionConfig = SystemTaskSshConnectionConfig;
 
@@ -50,13 +47,13 @@ export async function checkRelayRuntimeHealthDefault(params: Readonly<{ baseUrl:
 }
 
 export async function installOrUpdateRelayRuntimeDefault(
-  params: RelayRuntimeTaskParams,
-  options: Readonly<{
+  _params: RelayRuntimeTaskParams,
+  _options: Readonly<{
     ensureRemoteCliInstalled?: boolean;
     runLocalServiceCommands?: boolean;
     skipLocalHealthCheck?: boolean;
   }> = {},
-  deps: Readonly<{
+  _deps: Readonly<{
     installRemoteFirstPartyComponent?: (params: Readonly<{
       componentId: 'happier-cli' | 'happier-server';
       channel?: string;
@@ -68,51 +65,8 @@ export async function installOrUpdateRelayRuntimeDefault(
     }>) => Promise<Readonly<{ binaryPath: string; versionId: string; source: string | null }>>;
   }> = {},
 ): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
-  const mode = params.mode === 'system' ? 'system' : 'user';
-  const bootstrapChannel = normalizeBootstrapChannel(params.channel);
-  const releaseRing = bootstrapChannel.releaseChannel;
-
-  const engine = createRelayHostEngine(buildRelayHostEngineDeps({
-    installRemoteFirstPartyComponent: deps.installRemoteFirstPartyComponent,
-    localInstallPolicy: {
-      runServiceCommands: options.runLocalServiceCommands !== false,
-      skipHealthCheck: options.skipLocalHealthCheck === true,
-    },
-    resolveLocalInstallVersion: async () => {
-      if (params.selfHostRelayBinaryOverride) {
-        return null;
-      }
-      return (await listInstalledVersionIdsNewestFirst({
-        componentId: 'happier-server',
-        processEnv: process.env,
-        releaseRing,
-      })).at(0) ?? null;
-    },
-  }));
-
-  if (params.target.kind === 'ssh') {
-    return await engine.installOrUpdate({
-      ...params,
-      mode,
-      channel: releaseRing === 'publicdev' ? 'dev' : releaseRing,
-    });
-  }
-
-  const serverBinaryPath = params.selfHostRelayBinaryOverride
-    ? params.selfHostRelayBinaryOverride
-    : (await ensureLocalFirstPartyComponentCommand({
-        componentId: 'happier-server',
-        processEnv: process.env,
-        envVarNames: ['HAPPIER_BOOTSTRAP_SELF_HOST_SERVER_PATH'],
-        releaseRing,
-      })).command;
-
-  return await engine.installOrUpdate({
-    ...params,
-    mode,
-    channel: releaseRing === 'publicdev' ? 'dev' : releaseRing,
-    selfHostRelayBinaryOverride: serverBinaryPath,
-  });
+  const error = new HappierUpdatesDisabledError();
+  throw new SystemTaskExecutionError(error.code, error.message);
 }
 
 export async function controlRelayRuntimeDefault(
@@ -151,75 +105,12 @@ async function runRemoteTextCapture(ssh: SshConnectionConfig, remoteCommand: str
   return result;
 }
 
-async function copyLocalDirectoryToRemoteCapture(params: Readonly<{
-  ssh: SshConnectionConfig;
-  localPath: string;
-  remotePath: string;
-  knownHostsMode?: 'app' | 'system';
-}>): Promise<void> {
-  const invocation = buildScpCommand({
-    target: params.ssh.target,
-    remotePath: params.remotePath,
-    localPath: params.localPath,
-    port: params.ssh.port,
-    auth: {
-      kind: params.ssh.auth,
-      identityFile: params.ssh.identityFile,
-    },
-    knownHosts: resolveKnownHostsConfig(params.ssh, params.knownHostsMode),
-  });
-  const result = await runCommandCapture({
-    command: invocation.command,
-    args: invocation.args,
-  });
-  if (result.status !== 0) {
-    throw new Error(redactSshText(result.stderr || result.stdout || `SCP command failed for ${params.ssh.target}.`));
-  }
-}
-
-function buildRelayHostEngineDeps(params: Readonly<{
-  installRemoteFirstPartyComponent?: (params: Readonly<{
-    componentId: 'happier-cli' | 'happier-server';
-    channel?: string;
-    ssh: SshConnectionConfig;
-    knownHostsMode?: 'app' | 'system';
-    installerBinaryPath?: string;
-    localBinaryPath?: string;
-    remoteHomeDir?: string;
-  }>) => Promise<Readonly<{ binaryPath: string; versionId: string; source: string | null }>>;
-  localInstallPolicy?: RelayHostEngineDeps['localInstallPolicy'];
-  resolveLocalInstallVersion?: RelayHostEngineDeps['resolveLocalInstallVersion'];
-}> = {}): RelayHostEngineDeps {
-  const installRemoteFirstPartyComponent = params.installRemoteFirstPartyComponent
-    ?? (async (installParams) => await installRemoteFirstPartyComponentShared(installParams, {
-      resolveRemoteReleaseTarget: async ({ ssh, knownHostsMode }) => {
-        const preflight = await runRemoteTextCapture(
-          ssh,
-          [
-            "printf '{\"platform\":\"%s\",\"arch\":\"%s\"}\\n'",
-            '"$(uname -s | tr \'[:upper:]\' \'[:lower:]\')"',
-            '"$(uname -m | tr \'[:upper:]\' \'[:lower:]\')"',
-          ].join(' '),
-          knownHostsMode,
-        );
-        if (preflight.status !== 0) {
-          throw new Error(redactSshText(preflight.stderr || preflight.stdout || `SSH command failed for ${ssh.target}.`));
-        }
-        const parsed = parseFirstJsonObject(preflight.stdout) as null | Readonly<{ platform?: unknown; arch?: unknown }>;
-        return {
-          os: normalizeRemoteReleaseOs(parsed?.platform),
-          arch: normalizeRemoteReleaseArch(parsed?.arch),
-        };
-      },
-      runRemoteText: async ({ ssh, remoteCommand, knownHostsMode }) => {
-        const result = await runRemoteTextCapture(ssh, remoteCommand, knownHostsMode);
-        return result;
-      },
-      copyLocalDirectoryToRemote: async ({ ssh, localPath, remotePath, knownHostsMode }) => {
-        await copyLocalDirectoryToRemoteCapture({ ssh, localPath, remotePath, knownHostsMode });
-      },
-    }));
-
+function buildRelayHostEngineDeps(): RelayHostEngineDeps {
+  // Only status/control consume this engine. Its legacy acquisition hooks cannot perform effects.
+  const refuseAcquisition = async (): Promise<never> => {
+    const error = new HappierUpdatesDisabledError();
+    throw new SystemTaskExecutionError(error.code, error.message);
+  };
   return {
     resolveRemoteReleaseTarget: async ({ ssh, knownHostsMode }) => {
       const preflight = await runRemoteTextCapture(
@@ -241,24 +132,8 @@ function buildRelayHostEngineDeps(params: Readonly<{
       };
     },
     runRemoteText: async ({ ssh, remoteCommand, knownHostsMode }) => await runRemoteTextCapture(ssh, remoteCommand, knownHostsMode),
-    copyLocalDirectoryToRemote: async ({ ssh, localPath, remotePath, knownHostsMode }) => await copyLocalDirectoryToRemoteCapture({ ssh, localPath, remotePath, knownHostsMode }),
-    installRemoteComponent: async ({ componentId, channel, ssh, knownHostsMode, installerBinaryPath, localBinaryPath, remoteHomeDir }) => {
-      const result = await installRemoteFirstPartyComponent({
-        componentId,
-        channel,
-        ssh,
-        knownHostsMode,
-        installerBinaryPath,
-        localBinaryPath,
-        remoteHomeDir,
-      });
-      return {
-        binaryPath: result.binaryPath,
-        versionId: result.versionId,
-      };
-    },
-    ...(params.localInstallPolicy ? { localInstallPolicy: params.localInstallPolicy } : {}),
-    ...(params.resolveLocalInstallVersion ? { resolveLocalInstallVersion: params.resolveLocalInstallVersion } : {}),
+    copyLocalDirectoryToRemote: refuseAcquisition,
+    installRemoteComponent: refuseAcquisition,
   };
 }
 

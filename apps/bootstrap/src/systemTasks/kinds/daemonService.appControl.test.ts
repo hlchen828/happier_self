@@ -24,6 +24,7 @@ vi.mock('../taskRuntime.js', async (importOriginal) => {
   };
 });
 
+import { writeHappierCliChoice } from '@happier-dev/cli-common/firstPartyRuntime';
 import { installManagedCliFixture } from '../localHappierCliFixture.js';
 import {
   createDaemonServiceAutostartSetHandler,
@@ -420,6 +421,8 @@ describe('desktop control of the background service', () => {
     it('never acquires a CLI to disconnect: with none installed there is nothing the app set up to remove (R10-1)', async () => {
       const emptyHome = mkdtempSync(join(tmpdir(), 'hsetup-disconnect-no-cli-'));
       vi.stubEnv('HAPPIER_HOME_DIR', emptyHome);
+      // This home chose a managed CLI, but it has no payload: ambient system CLIs cannot stand in.
+      await writeHappierCliChoice({ choice: { mode: 'managed' }, processEnv: process.env });
       onTestFinished(() => rmSync(emptyHome, { recursive: true, force: true }));
 
       const { result } = await collectResult(createDaemonServiceRelayDisconnectHandler(), { ...PARAMS, relayUrl: 'https://relay-b.example.test' });

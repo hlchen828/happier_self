@@ -13,6 +13,16 @@ import { useLocalSetting } from '@/sync/store/hooks';
 
 import { useNativeTextSelectable } from './nativeTextSelection';
 import { scaleTextStyle } from './uiFontScale';
+import { WEB_FONT_SCALE_OPT_OUT_DATASET } from './webUnistylesFontOverrides';
+
+function webFontScaleProps(props: object, disabled: boolean) {
+    if (Platform.OS !== 'web' || !disabled) return {};
+    // Native prop types omit React Native Web's dataSet; preserve forwarded web attributes.
+    const dataSet = 'dataSet' in props && typeof props.dataSet === 'object' && props.dataSet !== null
+        ? props.dataSet
+        : {};
+    return { dataSet: { ...dataSet, ...WEB_FONT_SCALE_OPT_OUT_DATASET } };
+}
 
 const TextSelectabilityContext = React.createContext<boolean>(false);
 const WEB_INPUT_NO_OUTLINE_STYLE = {
@@ -55,7 +65,7 @@ export const Text = React.memo(
         ref
     ) {
         const uiFontScaleSetting = useLocalSetting('uiFontScale');
-        const uiFontScale = disableUiFontScaling ? 1 : uiFontScaleSetting;
+        const uiFontScale = Platform.OS === 'web' || disableUiFontScaling ? 1 : uiFontScaleSetting;
         const selectableFromScope = React.useContext(TextSelectabilityContext);
         const effectiveSelectable = useNativeTextSelectable(selectable ?? selectableFromScope);
         const { accessibilityLabel, testID, ...restProps } = props;
@@ -78,6 +88,7 @@ export const Text = React.memo(
                 accessibilityLabel={accessibilityLabel}
                 testID={testID}
                 {...restProps}
+                {...webFontScaleProps(restProps, disableUiFontScaling)}
             />
         );
     })
@@ -94,7 +105,7 @@ export const TextInput = React.memo(
         ref
     ) {
         const uiFontScaleSetting = useLocalSetting('uiFontScale');
-        const uiFontScale = disableUiFontScaling ? 1 : uiFontScaleSetting;
+        const uiFontScale = Platform.OS === 'web' || disableUiFontScaling ? 1 : uiFontScaleSetting;
         const { accessibilityLabel, testID, ...restProps } = props;
 
         const scaledStyle = React.useMemo(() => scaleTextStyle(style as any, uiFontScale) as TextStyle, [style, uiFontScale]);
@@ -115,6 +126,7 @@ export const TextInput = React.memo(
                 accessibilityLabel={accessibilityLabel}
                 testID={testID}
                 {...restProps}
+                {...webFontScaleProps(restProps, disableUiFontScaling)}
             />
         );
     })

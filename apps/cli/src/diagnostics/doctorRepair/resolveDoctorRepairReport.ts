@@ -19,7 +19,6 @@ import { buildDoctorSnapshot } from '@/ui/doctorSnapshot';
 
 import { resolveDoctorRepairAuthContext } from './resolveDoctorRepairAuthContext';
 import { buildDoctorRepairReport } from './buildDoctorRepairReport';
-import { readLatestRelayVersion } from './relayUpdateCheck';
 import type {
   AutomaticStartupEntry,
   CurrentCliInfo,
@@ -89,14 +88,6 @@ export async function resolveDoctorRepairReport(params: Readonly<{
   });
   const localRelays = buildLocalRelayEntries(snapshot);
 
-  // Doctor repair is the explicit "check everything now" moment — force a
-  // live refresh for both CLI and relay latest-version lookups rather than
-  // relying on whatever the background auto-update notice cached.
-  // The relay call is skipped entirely when no local relay is installed.
-  const latestRelayVersionForCurrentChannel = localRelays.length > 0
-    ? await readLatestRelayVersion(currentCli.releaseChannel, { forceRefresh: true })
-    : null;
-
   const { activeServerUrl, authSignals, hasAnyServerProfile, targetProfileExists } =
     await resolveDoctorRepairAuthContext({ targetServerId });
 
@@ -115,13 +106,11 @@ export async function resolveDoctorRepairReport(params: Readonly<{
     plan,
     currentServerId: effectiveServerId,
     preferredMode: params.preferredMode,
-    latestRelayVersionForCurrentChannel,
     activeServerUrl,
     authSignals,
     hasAnyServerProfile,
     platform: runtime.platform,
     uid: runtime.uid ?? null,
-    forceRefreshLatestCli: true,
     onMigration: params.onMigration,
     targetServerId,
     targetProfileExists,

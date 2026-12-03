@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -74,7 +74,29 @@ for (const environment of ['preview', 'dev', 'production']) {
   });
 }
 
-test('production stable publish assets use rolling filenames while versioned release assets keep versions', async () => {
+for (const environment of ['preview', 'dev']) {
+  test(`manual ${environment} preparation filters updater assets and refuses contaminated destination reuse`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-manual-assets-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const artifacts = join(root, 'artifacts');
+    const publish = join(root, 'publish');
+    await writePlatformArtifact(artifacts, 'windows-x86_64', 'custom.exe');
+    await writePlatformArtifact(artifacts, 'darwin-aarch64', 'Happier.app.tar.gz');
+    await writeFile(join(artifacts, 'latest.json'), 'stale-feed');
+    const args = [resolve(repoRoot, 'scripts/pipeline/tauri/prepare-publish-assets.mjs'), '--environment', environment, '--ui-version', '1.2.3', '--repo', 'happier-dev/happier', '--artifacts-dir', artifacts, '--publish-dir', publish];
+    const prepared = spawnSync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(prepared.status, 0, prepared.stderr);
+    const destination = join(publish, `ui-desktop-${environment}`);
+    const files = await listFilesRecursive(destination);
+    assert.ok(files.some((file) => file.endsWith('custom.exe')));
+    assert.equal(files.some((file) => file.endsWith('.sig') || file.endsWith('latest.json') || file.endsWith('.app.tar.gz')), false);
+    await writeFile(join(destination, 'latest.json'), 'historical-output');
+    const repeated = spawnSync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8' });
+    assert.notEqual(repeated.status, 0, 'preparation must not republish a historical feed in an existing destination');
+  });
+}
+
+test('production manual deployment assets preserve versioned installers and omit updater payloads', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-tauri-prepare-assets-'));
   try {
     const artifactsDir = join(root, 'updates');
@@ -142,9 +164,9 @@ test('production stable publish assets use rolling filenames while versioned rel
       file.slice(join(publishDir, 'ui-desktop-v').length + 1),
     );
 
-    assert.ok(versionedNames.includes('latest.json'));
+    assert.equal(versionedNames.includes('latest.json'), false);
     assert.ok(versionedNames.includes('happier-ui-desktop-linux-x86_64-v1.2.3.AppImage'));
-    assert.ok(versionedNames.includes('happier-ui-desktop-linux-x86_64-v1.2.3.AppImage.sig'));
+    assert.equal(versionedNames.some((name) => name.endsWith('.sig') || name.endsWith('.app.tar.gz')), false);
     assert.ok(versionedNames.includes('happier-ui-desktop-windows-x86_64-v1.2.3.exe'));
     assert.ok(versionedNames.includes('checksums-happier-ui-desktop-v1.2.3.txt'));
     assert.ok(versionedNames.includes('checksums-happier-ui-desktop-v1.2.3.txt.minisig'));

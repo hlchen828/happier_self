@@ -8,11 +8,20 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import { useSessionListMemorySearchAugmentation } from './useSessionListMemorySearchAugmentation';
 
+vi.mock('@/auth/context/AuthContext', async () => {
+    const { createMemoryAccountToken } = await import('@/dev/testkit/harness/memoryAccountHarness');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const credentials = { token: createMemoryAccountToken('account-a') };
+    const auth = () => ({ credentials, credentialsScope: getActiveServerSnapshot() });
+    return { useAuth: auth, getCurrentAuth: auth };
+});
+
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => true,
 }));
 
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
+    subscribeActiveServer: () => () => {},
     getActiveServerSnapshot: () => ({ serverId: 'server-a', generation: 1 }),
 }));
 

@@ -17,7 +17,8 @@ export function fingerprintExecutionRunStartRequest(request: unknown): string {
   const fingerprintInput = requestRecord
     ? Object.fromEntries(
         Object.entries(requestRecord).filter(
-          ([key]) => key !== 'startRequestId' && key !== 'startRequestFingerprint',
+          ([key]) => key !== 'startRequestId' && key !== 'startRequestFingerprint'
+            && key !== 'waitForCompletion' && key !== 'waitTimeoutSeconds',
         ),
       )
     : request;

@@ -56,8 +56,11 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
 
 const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
     features: {
+        memory: { search: { enabled: false } },
         accounts: { machineAccess: { enabled: false }, inviteMachineAssignment: { enabled: false } },
         bugReports: { enabled: true },
+        plans: { enabled: false },
+        supporter: { enabled: false },
         e2ee: {
             keylessAccounts: { enabled: false },
         },

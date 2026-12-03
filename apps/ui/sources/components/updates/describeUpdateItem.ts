@@ -45,7 +45,6 @@ function describeFailure(item: UpdateItem): string {
 
 function describeStatus(item: UpdateItem): string {
     const versions = versionLine(item);
-    const isApp = item.subject.kind === 'app';
     switch (item.state) {
         case 'unchecked':
             return t('updates.summary.notCheckedYet');
@@ -56,11 +55,10 @@ function describeStatus(item: UpdateItem): string {
             return item.currentVersion ? t('updates.row.upToDateVersion', { version: item.currentVersion }) : t('updates.summary.upToDate');
         case 'available':
             if (item.skipped && item.latestVersion) return t('updates.row.skipped', { version: item.latestVersion });
-            if (isApp && !versions) return Platform.OS === 'web' ? t('updates.row.webNewBuild') : t('updates.row.ready');
             if (item.managedBy === 'user') return [t('updates.row.installedByYou'), versions].filter(Boolean).join(' · ');
             return versions ?? t('updates.row.ready');
         case 'required':
-            return isApp ? t('updates.row.requiredApp') : (versions ?? t('updates.summary.required'));
+            return versions ?? t('updates.summary.required');
         case 'running':
             if (item.step === 'downloading') {
                 return item.latestVersion ? t('updates.row.downloading', { version: item.latestVersion }) : t('updates.row.downloadingUpdate');
@@ -98,30 +96,13 @@ function describeActionLabel(item: UpdateItem): string | null {
     }
 }
 
-/**
- * The one place a row's words come from; the row itself only lays them out. `sessionsRunning`: the
- * row's machine has sessions running now.
- */
-export function describeUpdateItem(item: UpdateItem, context: Readonly<{ sessionsRunning?: boolean }> = {}): UpdateItemPresentation {
+/** The one place third-party update row words come from; the row only lays them out. */
+export function describeUpdateItem(item: UpdateItem): UpdateItemPresentation {
     const actionLabel = describeActionLabel(item);
     const command = item.action.kind === 'manual' ? item.action.command : null;
-    const status = item.action.kind === 'manual' && !command && item.state !== 'upToDate'
+    const subtitle = item.action.kind === 'manual' && !command && item.state !== 'upToDate'
         ? [describeStatus(item), t('updates.row.updateItYourWay')].join(' · ')
         : describeStatus(item);
-    const cachedRelease = item.cachedRelease;
-    const subtitle = cachedRelease
-        ? [status, cachedRelease.channel
-            ? t('updates.row.cachedReleaseChannel', { channel: cachedRelease.channel })
-            : t('updates.row.cachedRelease')].join(' · ')
-        : status;
-    const sizingLabel = item.subject.kind === 'app'
-        ? t('updates.action.restart')
-        : t('updates.action.update').length >= t('common.retry').length ? t('updates.action.update') : t('common.retry');
-    // Another machine's Happier CLI update restarts its background service; its sessions reconnect.
-    const note = item.subject.kind === 'happier-cli' && item.action.kind === 'manual'
-        ? t('updates.row.manualUpdateInterruptsSessions')
-        : context.sessionsRunning === true && item.subject.kind === 'happier-cli' && item.action.kind === 'run'
-            ? t('updates.row.restartsService')
-            : null;
-    return { subtitle, command, actionLabel, sizingLabel, note };
+    const sizingLabel = t('updates.action.update').length >= t('common.retry').length ? t('updates.action.update') : t('common.retry');
+    return { subtitle, command, actionLabel, sizingLabel, note: null };
 }

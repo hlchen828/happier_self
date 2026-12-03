@@ -4,15 +4,17 @@ import type { CapabilityDetectRequest } from '../types';
 import { detectCliSnapshotOnDaemonPath } from '../snapshots/cliSnapshot';
 
 export const buildDetectContext: CapabilitiesDetectContextBuilder = async (requests: CapabilityDetectRequest[]): Promise<CapabilitiesDetectContext> => {
+    // Protocol-only negotiation consumes no backend catalog or provider availability.
+    const wantsExecutionRunCatalog = requests.some((r) => r.id === 'tool.executionRuns' && r.params?.protocolOnly !== true);
     // Some tool probes (e.g. tool.executionRuns) need CLI availability to enrich their backend catalog.
     const wantsCliOrTmux = requests.some((r) =>
         r.id.startsWith('cli.')
         || r.id === 'tool.tmux'
         || r.id === 'tool.windowsTerminal'
-        || r.id === 'tool.executionRuns'
+        || wantsExecutionRunCatalog
     );
     const anyLogin = requests.some((r) => r.id.startsWith('cli.') && Boolean((r.params ?? {}).includeLoginStatus));
-    const requestedCliNames: DetectCliName[] = requests.some((r) => r.id === 'tool.executionRuns')
+    const requestedCliNames: DetectCliName[] = wantsExecutionRunCatalog
         ? []
         : Array.from(new Set(
             requests

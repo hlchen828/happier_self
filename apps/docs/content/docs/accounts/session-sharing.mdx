@@ -11,6 +11,12 @@ Direct sharing needs **Friends**, which is experimental and off by default. Turn
 Public links do not depend on Friends and are available without turning anything on.
 </Callout>
 
+<Callout type="info" title="Custom development: managed accounts">
+In this custom development iteration, deployments configured for managed accounts use machine grants to control session access. Direct shares and public-link creation are unavailable. Existing public links also refuse anonymous session metadata, encryption keys and messages while managed mode is enabled. An account's memory-search consent does not grant sharing access.
+
+This restriction is part of the custom source changes and has not been published in a stable or preview release.
+</Callout>
+
 ## What gets logged
 
 Worth knowing before you share anything, because it is about other people's data, not yours.

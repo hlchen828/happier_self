@@ -2,8 +2,24 @@ import type { Socket } from "socket.io";
 
 import type { SessionScopedSocketBinding } from "./sessionScopedBinding";
 
+export interface ActiveSocketRpcCancellation {
+    controller: AbortController;
+    targetRequestId: string;
+    targetSocketId: string | null;
+    targetCancellationSent: boolean;
+    /** Original admission facts, retained only in this original caller's RPC occurrence. */
+    memoryAdmission?: Readonly<{
+        sessionId: string;
+        machineId: string;
+        targetUserId: string;
+        memorySearchRevision: number;
+    }>;
+}
+
 export interface HappierSocketData {
     userId?: string;
+    /** The same active RPC owner used by cancellation, disconnect and terminal settlement. */
+    activeRpcCalls?: Map<string, ActiveSocketRpcCancellation>;
     clientType?: "session-scoped" | "user-scoped" | "machine-scoped";
     clientPurpose?: string;
     uiFocus?: Readonly<{ computer: boolean; focused: boolean }>;
@@ -14,6 +30,6 @@ export interface HappierSocketData {
 }
 
 /** The sole typed view of Socket.IO's application-owned per-socket data bag. */
-export function readHappierSocketData(socket: Socket): HappierSocketData {
+export function readHappierSocketData(socket: Pick<Socket, "data">): HappierSocketData {
     return socket.data as unknown as HappierSocketData;
 }

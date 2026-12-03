@@ -45,11 +45,18 @@ itself does not establish provider acceptance of that follow-up.
 ## Composer busy-steer policy (development)
 
 `decideSessionMessageDelivery` owns the requested action for ordinary composer
-sends. Both configured delivery modes, **Queue in agent** and **Pending until
-ready**, honor **Steer immediately** by durably enqueuing `steer_if_active` when
-the session supports steering. An explicit per-send Pending intent or the
-**Server pending** busy policy keeps `enqueue`. Runtime readiness and payload
-steerability still gate delivery through the existing Pending owner.
+sends. With a Pending-capable CLI, the `agent_queue` and `server_pending`
+values of `sessionMessageSendMode` take the same durable Pending path, so the
+settings screen exposes one choice (**Steer into the current turn**, **Queue
+until the turn ends**, **Interrupt and send**) through
+`resolveSessionBusySendBehavior` / `getSessionBusySendBehaviorSettings` in
+`submitMode.ts`. It writes the two existing keys, so older clients keep reading
+them. A `steer_immediately` busy policy durably enqueues `steer_if_active` when
+the session supports steering; an explicit per-send Pending intent or the
+`server_pending` busy policy keeps `enqueue`. Runtime readiness and payload
+steerability still gate delivery through the existing Pending owner, and a
+`steer_if_active` row that cannot steer the active turn shows the
+`steer_unavailable_waiting_for_turn` wait reason.
 
 The existing-session composer's send button offers per-message choices on long
 press (or right-click on web): **Steer now** when steering is supported, **Queue**,
@@ -248,6 +255,11 @@ settlement before claiming input.
 Authentication failures and unsupported contracts still fail closed; this
 recovery adds no polling or reconnect side effects.
 
+If a claim is deferred with `runtime_activity_unknown`, the runner retries with
+the exact committed idle revision when its runtime activity publisher can prove
+one. This also covers claims whose effective delivery timing is tightened by
+the session client while account settings are converging.
+
 In current development source, an admitted prompt does not wait for the daemon's
 `prompt_or_steer` lifecycle response. That notification informs recovery and
 switching; it is not input authorization. A delayed or failed notification does
@@ -308,7 +320,8 @@ because the attached provider may already be working.
 
 Local fast-start retains a deferred session client across the switch to remote.
 That wrapper must forward provider input outcomes and delivery-state reads to the
-attached `SessionClient`, which owns acceptance and settlement. Buffering or
+attached `SessionClient`, which owns acceptance and settlement. It also forwards
+the activity revision read and wait used by the idle claim retry. Buffering or
 submitting a provider prompt alone does not settle its Pending row.
 The same forwarding preserves the all-blocked queue signal used by Claude's
 ready notification, so blocked messages do not suppress completion indefinitely.

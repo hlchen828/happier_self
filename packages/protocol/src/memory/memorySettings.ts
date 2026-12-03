@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { SecretStringV1Schema } from '../crypto/settingsSecretStringsV1.js';
 import { CLAUDE_MEMORY_SUMMARIZER_BACKEND_ID } from '../providers/claude/memoryDefaults.js';
 import { lazySchema } from '../lazySchema.js';
+import { MemoryNativeSourceRootV1Schema } from './memorySources.js';
 
 const MemoryDefaultScopeV1Schema = lazySchema(() => z.discriminatedUnion('type', [
   z.object({ type: z.literal('global') }).passthrough(),
@@ -269,6 +270,7 @@ export const MemorySettingsV1Schema = lazySchema(() => z
     coveragePolicy: MemoryCoveragePolicyV1Schema.prefault(DEFAULT_MEMORY_COVERAGE_POLICY),
     contentPolicy: MemoryContentPolicyV1Schema.prefault(DEFAULT_MEMORY_CONTENT_POLICY),
     deleteOnDisable: z.boolean().default(false),
+    nativeSources: z.array(MemoryNativeSourceRootV1Schema).default([]),
     hints: MemoryHintsSettingsV1Schema.prefault(DEFAULT_MEMORY_HINTS_SETTINGS),
     deep: MemoryDeepSettingsV1Schema.prefault(DEFAULT_MEMORY_DEEP_SETTINGS),
     embeddings: z.preprocess(

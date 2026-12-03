@@ -39,6 +39,46 @@ describe('webUnistylesFontOverrides', () => {
 
         expect(css).toContain(`.${'unistyles_b2'}`);
         expect(css).toContain(`font-size: calc(14px * var(${HAPPIER_UI_FONT_SCALE_CSS_VAR}))`);
+
+        const normal = document.createElement('input');
+        normal.className = 'unistyles_a1';
+        const optedOut = normal.cloneNode() as HTMLInputElement;
+        optedOut.setAttribute('data-happier-ui-font-scale', 'disabled');
+        const selector = (overrideEl.sheet!.cssRules[0] as CSSStyleRule).selectorText;
+        expect(normal.matches(selector)).toBe(true);
+        expect(optedOut.matches(selector)).toBe(false);
+        dom.window.close();
+    });
+
+    it('updates font overrides for late rules inside an existing media group and stops after disposal', async () => {
+        const dom = new JSDOM('<!doctype html><html><head><style>@media all {}</style></head><body></body></html>');
+        const { document } = dom.window;
+        const media = document.styleSheets[0].cssRules[0] as CSSMediaRule;
+        const metrics = new Map<string, { fontSize?: string; lineHeight?: string; letterSpacing?: string }>();
+        const override = ensureOverrideStyleElement(document);
+        const originalMutationObserver = globalThis.MutationObserver;
+        globalThis.MutationObserver = dom.window.MutationObserver;
+        const dispose = observeWebUnistylesFontMetricSources(document, () => {
+            // Unistyles inserts an empty rule before publishing its declarations in the same turn.
+            queueMicrotask(() => {
+                scanDocumentForUnistylesFontMetrics(document, metrics);
+                syncOverrideStyleElement(override, metrics);
+            });
+        });
+        try {
+            media.insertRule('.unistyles_late {}', 0);
+            (media.cssRules[0] as CSSStyleRule).style.cssText = 'font-size:14px;line-height:18px';
+            await Promise.resolve();
+            expect(metrics.get('unistyles_late')).toEqual({ fontSize: '14px', lineHeight: '18px' });
+            dispose();
+            media.insertRule('.unistyles_after_dispose {font-size:20px}', 1);
+            await Promise.resolve();
+            expect(metrics.has('unistyles_after_dispose')).toBe(false);
+        } finally {
+            dispose();
+            globalThis.MutationObserver = originalMutationObserver;
+            dom.window.close();
+        }
     });
 
     it('sets the root CSS variable to the provided scale', () => {

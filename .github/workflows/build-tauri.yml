@@ -22,15 +22,10 @@ on:
         default: dev
         type: string
       publish_release:
-        description: "Release — Upload bundles + updater feed to GitHub Releases"
+        description: "Release — Upload manual desktop installers to GitHub Releases"
         required: true
         default: true
         type: boolean
-      retry_version:
-        description: "Production version — Reproject an existing immutable release without rebuilding"
-        required: false
-        default: ""
-        type: string
       release_message:
         description: "Release notes — Exact approved candidate changelog projection"
         required: false
@@ -87,10 +82,6 @@ on:
         required: false
         default: true
         type: boolean
-      retry_version:
-        required: false
-        default: ""
-        type: string
       release_message:
         required: false
         default: ""
@@ -209,7 +200,6 @@ jobs:
       source_sha: ${{ steps.resolve.outputs.source_sha }}
       ui_version: ${{ steps.resolve.outputs.ui_version }}
       build_version: ${{ steps.resolve.outputs.build_version }}
-      retry_version: ${{ steps.resolve.outputs.retry_version }}
       build_needed: ${{ steps.plan.outputs.build_needed }}
       build_matrix: ${{ steps.plan.outputs.build_matrix }}
       finalize_matrix: ${{ steps.plan.outputs.finalize_matrix }}
@@ -222,7 +212,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.retry_version != '' && format('ui-desktop-v{0}', inputs.retry_version) || needs.resolve_resume.outputs.source_sha || inputs.source_ref }}
+          ref: ${{ needs.resolve_resume.outputs.source_sha || inputs.source_ref }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -247,7 +237,6 @@ jobs:
           PREPARATION_ONLY: ${{ inputs.preparation_only }}
           USE_PREPARED: ${{ inputs.use_prepared }}
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           RESUME_SOURCE_SHA: ${{ inputs.resume_source_sha }}
           RELEASE_RUN_NUMBER: ${{ needs.resolve_resume.outputs.desktop_run_number || inputs.resume_desktop_run_number || github.run_number }}
@@ -256,8 +245,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${PREPARATION_ONLY:-false}" = true ] || [ "${USE_PREPARED:-false}" = true ]; then
-            if [[ ! "$SOURCE_REF" =~ ^[a-f0-9]{40}$ ]] || [ -n "${RETRY_VERSION:-}" ] || { [ "${PREPARATION_ONLY:-false}" = true ] && [ "${USE_PREPARED:-false}" = true ]; }; then
-              echo "Same-run desktop preparation requires an exact SHA and one phase without retry_version." >&2
+            if [[ ! "$SOURCE_REF" =~ ^[a-f0-9]{40}$ ]] || { [ "${PREPARATION_ONLY:-false}" = true ] && [ "${USE_PREPARED:-false}" = true ]; }; then
+              echo "Same-run desktop preparation requires an exact SHA and one phase." >&2
               exit 1
             fi
           fi
@@ -270,7 +259,7 @@ jobs:
             echo "Forwarded desktop resume source does not match the candidate checkout" >&2
             exit 1
           fi
-          if [ -n "${RESUME_SOURCE_SHA:-}" ] && { [ -n "${RESUME_RUN_ID:-}" ] || [ -n "${RETRY_VERSION:-}" ]; }; then
+          if [ -n "${RESUME_SOURCE_SHA:-}" ] && { [ -n "${RESUME_RUN_ID:-}" ]; }; then
             echo "Forwarded desktop resume evidence cannot be mixed with standalone recovery" >&2
             exit 1
           fi
@@ -279,21 +268,6 @@ jobs:
           if [[ ! "${ui_version}" =~ ${canonical_semver_re} ]]; then
             echo "apps/ui/package.json version must be a canonical semantic version" >&2
             exit 1
-          fi
-          retry_version="${RETRY_VERSION:-}"
-          if [ -n "${RESUME_RUN_ID:-}" ] && [ -n "$retry_version" ]; then
-            echo "resume_run_id and retry_version are mutually exclusive" >&2
-            exit 1
-          fi
-          if [ -n "${retry_version}" ]; then
-            if [ "${RELEASE_ENVIRONMENT}" != "production" ]; then
-              echo "retry_version is supported only for production desktop releases" >&2
-              exit 1
-            fi
-            if [[ ! "${retry_version}" =~ ${canonical_semver_re} ]]; then
-              echo "retry_version must be a canonical semantic version" >&2
-              exit 1
-            fi
           fi
           if [ -z "$RELEASE_MESSAGE" ]; then
             if [ -z "$RELEASE_NOTES_ID" ]; then
@@ -349,7 +323,6 @@ jobs:
           printf '%s=%s\n' source_sha "${source_sha}" >> "$GITHUB_OUTPUT"
           printf '%s=%s\n' ui_version "${ui_version}" >> "$GITHUB_OUTPUT"
           printf '%s=%s\n' build_version "${build_version}" >> "$GITHUB_OUTPUT"
-          printf '%s=%s\n' retry_version "${retry_version}" >> "$GITHUB_OUTPUT"
 
       - name: Plan missing builds and finalizers
         id: plan
@@ -372,7 +345,7 @@ jobs:
 
   build:
     name: Build desktop candidate (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && !inputs.use_prepared && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.build_needed == 'true' }}
+    if: ${{ !cancelled() && !inputs.use_prepared && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.build_needed == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     needs: [resolve_source]
@@ -532,7 +505,7 @@ jobs:
 
   finalize:
     name: Finalize desktop artifacts (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.finalize_needed == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.finalize_needed == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     needs: [resolve_source, build]
@@ -643,7 +616,7 @@ jobs:
             --ui-dir "apps/ui" \
             --candidate-dir "dist/tauri/candidate/${PLATFORM_KEY}"
 
-      - name: Validate updater public key (production)
+      - name: Validate desktop updates remain disabled (production)
         if: inputs.environment == 'production'
         run: node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path apps/ui/src-tauri/tauri.conf.json
 
@@ -655,13 +628,8 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            echo "Missing required Tauri updater signing private key." >&2
-            exit 1
-          fi
           apple_ready=true
           for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_API_PRIVATE_KEY; do
             if [ -z "${!name:-}" ]; then apple_ready=false; fi
@@ -672,7 +640,7 @@ jobs:
         if: runner.os == 'macOS' && inputs.environment == 'production' && steps.signing.outputs.apple_ready != 'true'
         run: |
           echo "Missing required production macOS signing/notarization secrets." >&2
-          echo "Required: APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID, APPLE_API_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY." >&2
+          echo "Required: APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID, APPLE_API_PRIVATE_KEY." >&2
           exit 1
 
       - name: Setup Apple code signing identity (macOS)
@@ -683,17 +651,7 @@ jobs:
           certificate: ${{ secrets.APPLE_CERTIFICATE }}
           certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
-      - name: Generate ephemeral updater bundle key
-        shell: bash
-        run: |
-          set -euo pipefail
-          ephemeral_password="$(node -p 'require("node:crypto").randomUUID()')"
-          ephemeral_key="${RUNNER_TEMP}/tauri-ephemeral.key"
-          yarn --silent tauri signer generate --ci --password "${ephemeral_password}" --write-keys "${ephemeral_key}"
-          echo "TAURI_EPHEMERAL_KEY=${ephemeral_key}" >> "$GITHUB_ENV"
-          echo "TAURI_EPHEMERAL_PASSWORD=${ephemeral_password}" >> "$GITHUB_ENV"
-
-      - name: Bundle and sign desktop updater artifacts
+      - name: Bundle desktop installers
         env:
           CI: "true"
           # Tauri skips the Finder layout step (background, icon positions) whenever
@@ -703,8 +661,6 @@ jobs:
           BUILD_VERSION: ${{ needs.resolve_source.outputs.build_version }}
           TAURI_TARGET: ${{ matrix.tauri_target }}
           APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ env.TAURI_EPHEMERAL_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.TAURI_EPHEMERAL_PASSWORD }}
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs tauri-build-updater-artifacts \
@@ -714,17 +670,6 @@ jobs:
             --ui-dir "apps/ui" \
             --bundle-only \
             --secrets-source env
-
-      - name: Sign non-mac updater artifacts
-        if: runner.os != 'macOS'
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          TAURI_TARGET: ${{ matrix.tauri_target }}
-        run: |
-          node scripts/pipeline/run.mjs tauri-sign-updater-artifacts \
-            --ui-dir "apps/ui" \
-            --tauri-target "${TAURI_TARGET}"
 
       - name: Re-lay-out the DMG window (macOS)
         # Tauri cannot set the DMG icon size or hide the volume's dot-files; see
@@ -736,21 +681,19 @@ jobs:
         run: |
           node scripts/pipeline/tauri/relayout-macos-dmg.mjs --ui-dir "apps/ui" --show-hidden-files
 
-      - name: Notarize macOS artifacts (updater + DMG) (macOS)
+      - name: Notarize macOS app and DMG (macOS)
         if: runner.os == 'macOS' && steps.signing.outputs.apple_ready == 'true'
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TAURI_TARGET: ${{ matrix.tauri_target }}
         run: |
           node scripts/pipeline/run.mjs tauri-notarize-macos-artifacts \
             --ui-dir "apps/ui" \
             --tauri-target "${TAURI_TARGET}"
 
-      - name: Collect updater artifact + signature
+      - name: Collect desktop installers
         env:
           PLATFORM_KEY: ${{ matrix.platform_key }}
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
@@ -796,9 +739,8 @@ jobs:
             security delete-keychain "${APPLE_KEYCHAIN_PATH}" >/dev/null 2>&1 || true
             rm -f "${APPLE_CERTIFICATE_PATH}"
           fi
-          rm -f "${TAURI_EPHEMERAL_KEY:-}" "${TAURI_EPHEMERAL_KEY:-}.pub"
 
-      - name: Upload finalized updater assets
+      - name: Upload finalized desktop installers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tauri-updates-${{ inputs.environment }}-${{ matrix.platform_key }}
@@ -807,7 +749,7 @@ jobs:
 
   reuse_finalized:
     name: Restore finalized desktop artifacts (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.reuse_needed == 'true' }}
+    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.reuse_needed == 'true' }}
     needs: [resolve_source]
     runs-on: ubuntu-24.04
     # Reuse the desktop artifact-consumer budget; download retries alone can exceed 30 minutes.
@@ -848,7 +790,7 @@ jobs:
           mkdir -p "$ARTIFACT_DIR"
           unzip -q "$ARCHIVE_PATH" -d "$ARTIFACT_DIR"
 
-      - name: Upload restored finalized updater assets
+      - name: Upload restored finalized desktop installers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tauri-updates-${{ inputs.environment }}-${{ matrix.platform_key }}
@@ -856,7 +798,7 @@ jobs:
           retention-days: 7
 
   prepare_assets:
-    name: Prepare latest.json + publish assets
+    name: Prepare manual desktop deployment assets
     if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && (needs.finalize.result == 'success' || (needs.resolve_source.outputs.finalize_needed == 'false' && needs.finalize.result == 'skipped')) && (needs.reuse_finalized.result == 'success' || (needs.resolve_source.outputs.reuse_needed == 'false' && needs.reuse_finalized.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -884,14 +826,14 @@ jobs:
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign
 
-      - name: Download updater assets artifacts
+      - name: Download desktop installer artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: tauri-updates-${{ inputs.environment }}-*
           path: dist/tauri/updates
           merge-multiple: true
 
-      - name: Generate latest.json
+      - name: Prepare desktop deployment assets
         env:
           GITHUB_RUN_NUMBER: ${{ needs.resolve_source.outputs.release_run_number }}
           REPO: ${{ env.UI_REPO }}
@@ -907,16 +849,6 @@ jobs:
             --repo "${REPO}" \
             --artifacts-dir "dist/tauri/updates" \
             --publish-dir "dist/tauri/publish"
-
-      - name: Verify latest.json updater signatures
-        env:
-          ENVIRONMENT: ${{ inputs.environment }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/tauri/verify-updater-manifest.mjs \
-            --environment "${ENVIRONMENT}" \
-            --latest-json "dist/tauri/publish/latest.json" \
-            --artifacts-dir "dist/tauri/updates"
 
       - name: Upload publish assets artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -947,7 +879,8 @@ jobs:
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
+          # Compare predecessor setup files against characterized immutable desktop tags.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node
@@ -1064,7 +997,7 @@ jobs:
       clobber: true
 
   publish_stable_release:
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && needs.desktop_setup.result == 'success' && inputs.publish_release == true && inputs.environment == 'production' && needs.resolve_source.outputs.retry_version == '' }}
+    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && needs.desktop_setup.result == 'success' && inputs.publish_release == true && inputs.environment == 'production' }}
     needs: [prepare_assets, resolve_source, desktop_setup]
     uses: ./.github/workflows/publish-ui-release.yml
     secrets: inherit
@@ -1080,77 +1013,3 @@ jobs:
       assets_artifact_path: dist/ui-desktop-assets
       assets_dir: dist/ui-desktop-assets/ui-desktop-v
       clobber: false
-
-  # retry_version is an explicit exception to the desktop_setup gate: it re-promotes an existing
-  # immutable ui-desktop-v<version> release to the stable feed without rebuilding. Re-promoting
-  # previously released bytes is a recovery operation (docs/release-process.md), not a new
-  # publication; those bytes were gated when publish_stable_release first published them.
-  promote_stable_feed:
-    name: Promote immutable desktop release to stable feed
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && inputs.publish_release == true && inputs.environment == 'production' && (needs.publish_stable_release.result == 'success' || needs.resolve_source.outputs.retry_version != '') }}
-    needs: [resolve_source, publish_stable_release]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: write
-    environment: release-shared
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-
-      - name: Enable trusted control Yarn
-        uses: ./.github/actions/enable-corepack-yarn
-
-      - name: Install artifact verifier dependencies
-        uses: ./.github/actions/install-yarn-dependencies
-        env:
-          YARN_PRODUCTION: 'false'
-          npm_config_production: 'false'
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-          HAPPIER_UI_VENDOR_WEB_ASSETS: '0'
-
-      - name: Install minisign
-        uses: ./.github/actions/bootstrap-minisign
-
-      - name: Create scoped release token
-        id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-
-      - name: Promote verified immutable desktop release
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          SOURCE_TAG: ui-desktop-v${{ needs.resolve_source.outputs.retry_version != '' && needs.resolve_source.outputs.retry_version || needs.resolve_source.outputs.ui_version }}
-          SOURCE_VERSION: ${{ needs.resolve_source.outputs.retry_version != '' && needs.resolve_source.outputs.retry_version || needs.resolve_source.outputs.ui_version }}
-          TARGET_SHA: ${{ needs.resolve_source.outputs.source_sha }}
-          RELEASE_MESSAGE: ${{ needs.resolve_source.outputs.release_notes_github_markdown }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/github/promote-rolling-release.mjs \
-            --source-tag "$SOURCE_TAG" \
-            --expected-product ui-desktop \
-            --expected-version "$SOURCE_VERSION" \
-            --rolling-tag ui-desktop-stable \
-            --title "Happier UI Desktop Stable" \
-            --target-sha "$TARGET_SHA" \
-            --prerelease false \
-            --notes="$RELEASE_MESSAGE" \
-            --release-message="$RELEASE_MESSAGE" \
-            --repo "$GH_REPO" \
-            --public-key scripts/release/installers/happier-release.pub

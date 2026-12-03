@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installNavigationShellCommonModuleMocks } from '../navigationShellTestHelpers';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 
@@ -72,6 +74,41 @@ describe('DesktopSidebarChrome', () => {
             if (command === 'desktop_get_window_chrome_policy') return { strategy: 'custom-controls' };
             if (command === 'desktop_get_window_state') return { isMaximized: false };
             return true;
+        });
+    });
+
+    it('shows each rail and overflow tooltip from its accessible name on hover', async () => {
+        const { DesktopSidebarChrome } = await import('./DesktopSidebarChrome');
+        await withPopoverWebGlobals(async () => {
+            const screen = await renderScreen(
+                <DesktopSidebarChrome
+                    headerHeightPx={56}
+                    onPressHome={vi.fn()}
+                    onPressBack={vi.fn()}
+                    onPressForward={vi.fn()}
+                    onPressCollapse={vi.fn()}
+                    canNavigateBack
+                    canNavigateForward
+                    environmentBadge={null}
+                    sidebarWidthPx={320}
+                    headerActions={[{ id: 'other', title: 'Other', icon: 'folder', onPress: vi.fn() }]}
+                    topUtilityActions={[{ id: 'settings', title: 'Filter sessions', inlineTestID: 'nav-settings', icon: 'sliders-horizontal', onPress: vi.fn() }]}
+                    renderHeaderOverflowVisual={() => <View />}
+                    popoverBoundaryRef={{ current: null }}
+                    desktopWindowControls={<View />}
+                />,
+            );
+
+            for (const id of ['sidebar-back-button', 'sidebar-forward-button', 'sidebar-collapse-button', 'nav-settings', 'sidebar-header-actions-overflow']) {
+                const button = screen.findHostByTestId(id)!;
+                await React.act(async () => { button.props.onHoverIn?.(); });
+                const tooltips = screen.findAllByType(DeferredAnchoredTooltip);
+                expect(tooltips, id).toHaveLength(1);
+                expect(tooltips[0]!.props.label).toBe(button.props.accessibilityLabel);
+                await React.act(async () => { button.props.onHoverOut?.(); });
+                expect(screen.findAllByType(DeferredAnchoredTooltip)).toHaveLength(0);
+            }
+            await screen.unmount();
         });
     });
 

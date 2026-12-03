@@ -30,10 +30,7 @@ import type {
   BackgroundServiceCrashLooping,
   BackgroundServiceNotRunning,
   ChannelSwitchRecommended,
-  CliSelfUpdateAvailable,
-  LocalRelayLaneMissing,
   LocalRelayOffChannelLeftovers,
-  LocalRelayVersionStale,
   MachineNotRegisteredForProfile,
   MultiStackDetectedInformational,
   NoActiveStackYet,
@@ -72,8 +69,6 @@ export function findingHeadline(finding: RepairFinding): string {
       return 'Dev CLI + hosted cloud — dev features may not be available';
     case 'multi_stack_detected_informational':
       return 'Multiple Happier stacks running on this machine';
-    case 'cli_self_update_available':
-      return 'A newer CLI is available for your release channel';
     case 'automatic_startup_foreign_home':
       return 'A background service from another Happier installation was detected';
     case 'automatic_startup_duplicate_default_following':
@@ -123,10 +118,6 @@ export function findingHeadline(finding: RepairFinding): string {
     }
     case 'running_daemon_duplicate_profile':
       return 'Two daemons own the same relay profile';
-    case 'local_relay_lane_missing':
-      return 'No local relay matches this CLI\'s release channel';
-    case 'local_relay_version_stale':
-      return 'A local relay is older than this CLI';
     case 'local_relay_off_channel_leftovers':
       return `You have ${finding.leftovers.length} local relay${finding.leftovers.length === 1 ? '' : 's'} installed for other release channels`;
   }
@@ -188,8 +179,6 @@ function findingDetailLine(finding: RepairFinding): string | null {
       return 'dev CLI · api.happier.dev';
     case 'multi_stack_detected_informational':
       return finding.stacks.map((s) => s.releaseChannel).join(' · ');
-    case 'cli_self_update_available':
-      return `${finding.releaseChannel} · ${finding.currentVersion} → ${finding.latestVersion}`;
     case 'automatic_startup_foreign_home': {
       const first = finding.entries[0];
       if (first) {
@@ -236,14 +225,6 @@ function findingDetailLine(finding: RepairFinding): string | null {
       const ch = finding.daemon.startedWithReleaseChannel ?? 'unknown';
       const ver = finding.daemon.startedWithCliVersion ?? 'unknown';
       return `pid ${finding.daemon.pid} · ${ch} · ${ver}`;
-    }
-    case 'local_relay_lane_missing':
-      return `target channel: ${finding.targetReleaseChannel} · ${finding.installed.length} other relay${finding.installed.length === 1 ? '' : 's'} installed`;
-    case 'local_relay_version_stale': {
-      const e = finding.entry;
-      const v = e.version ?? '(unknown)';
-      const url = e.relayUrl ?? '(no URL)';
-      return `${e.releaseChannel} · ${v} on ${url}`;
     }
     case 'local_relay_off_channel_leftovers':
       return finding.leftovers.map((e) => e.releaseChannel).join(' · ');
@@ -318,12 +299,6 @@ export function confirmDaemonStopped(pid: number): string {
 }
 export function confirmAutomaticStartupInstalled(target: string): string {
   return ` ✓ Automatic startup enabled for the ${target} channel.`;
-}
-export function confirmLocalRelayInstalled(channel: string, url: string): string {
-  return ` ✓ ${channel[0].toUpperCase()}${channel.slice(1)} relay installed at ${url}.`;
-}
-export function confirmLocalRelayUpdated(channel: string, version: string): string {
-  return ` ✓ ${channel[0].toUpperCase()}${channel.slice(1)} relay updated to ${version}.`;
 }
 
 // ─────── Per-finding prompt copy ───────
@@ -640,56 +615,6 @@ export function copyRunningDaemonDuplicateProfile(
   };
 }
 
-export function copyLocalRelayLaneMissing(
-  finding: LocalRelayLaneMissing,
-): FindingPromptCopy {
-  const rows = finding.installed.map((r) => {
-    const status = r.serviceActive === true ? 'running' : 'stopped';
-    const version = r.version ?? '(unknown version)';
-    const url = r.relayUrl ?? '(no URL)';
-    return `• ${r.releaseChannel}   ${version} on ${url}   ${status}`;
-  });
-  return {
-    body: [
-      'Other local relays on this machine:',
-      ...rows,
-      '',
-      `If you point this ${finding.targetReleaseChannel} CLI at one of those local relays, the release channels won\'t match.`,
-    ],
-    question: `Install the ${finding.targetReleaseChannel} relay now?`,
-    default: 'no',
-  };
-}
-
-export function copyLocalRelayVersionStale(
-  finding: LocalRelayVersionStale,
-): FindingPromptCopy {
-  const version = finding.entry.version ?? '(unknown)';
-  return {
-    body: [
-      `Running ${version} — latest published is ${finding.latestVersion}.`,
-    ],
-    question: `Update the ${finding.entry.releaseChannel} relay to ${finding.latestVersion} now?`,
-    default: 'no',
-  };
-}
-
-export function copyCliSelfUpdateAvailable(
-  finding: CliSelfUpdateAvailable,
-): FindingPromptCopy {
-  return {
-    body: [
-      `Installed: ${finding.currentVersion}`,
-      `Latest:    ${finding.latestVersion}`,
-      '',
-      'Updating the CLI first is recommended — other fixes (relay updates, automatic-startup',
-      'restarts) depend on the CLI version you\'re running.',
-    ],
-    question: `Update the CLI to ${finding.latestVersion} now?`,
-    default: 'yes',
-  };
-}
-
 /** Central dispatcher. Returns null for informational-only findings and
  *  findings with non-Y/n prompts that are handled separately (channel switch,
  *  auth). */
@@ -706,8 +631,6 @@ export function copyForFinding(finding: RepairFinding, cli: Readonly<{ releaseCh
     case 'dev_on_hosted_cloud_informational':
     case 'multi_stack_detected_informational':
       return null;                 // manual guidance — handled separately
-    case 'cli_self_update_available':
-      return copyCliSelfUpdateAvailable(finding);
     case 'automatic_startup_foreign_home':
       return null;
     case 'automatic_startup_lane_mismatch':
@@ -736,10 +659,6 @@ export function copyForFinding(finding: RepairFinding, cli: Readonly<{ releaseCh
       return copyBackgroundServiceCrashLooping(finding, cli.invoker);
     case 'orphan_daemon_on_other_channel':
       return null; // informational-only — handled in guidanceLinesFor
-    case 'local_relay_lane_missing':
-      return copyLocalRelayLaneMissing(finding);
-    case 'local_relay_version_stale':
-      return copyLocalRelayVersionStale(finding);
     case 'local_relay_off_channel_leftovers':
       return null; // informational-only — handled in guidanceLinesFor
   }
@@ -867,12 +786,10 @@ export function copyMachineNotRegisteredForProfile(_finding: MachineNotRegistere
   ];
 }
 
-export function copyDevOnHostedCloudInformational(invoker: string = 'happier'): readonly string[] {
+export function copyDevOnHostedCloudInformational(): readonly string[] {
   return [
     'Dev-channel features work best with a local dev relay; hosted cloud runs stable only.',
-    '',
-    'Install a local dev relay with:',
-    `  ${invoker} relay host install --channel dev --yes`,
+    'Select an existing custom relay or deploy an authorized custom relay externally.',
   ];
 }
 

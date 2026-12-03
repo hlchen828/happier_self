@@ -676,9 +676,9 @@ async function cmdSetup({ rootDir, argv }) {
             '--non-interactive',
             '--repo-dir=/abs/path/to/happier   # local-repo profile only',
             '--stack=<name>                   # local-repo profile only (default: local)',
-            '--stable-branch=<name>           # git branch for the stable (workspace/main) checkout',
+            '--stable-branch=<name>           # branch metadata; bootstrap preserves existing Git state',
             '--branch=<name>                  # alias for --stable-branch',
-	          '--happier-repo=<owner/repo|url>     # override the monorepo clone source',
+	          '--happier-repo=<owner/repo|url>     # legacy contributor remote metadata; no source acquisition',
 	          '--workspace-dir=/absolute/path   # dev profile only',
             '--no-ui-deps                  # bootstrap: skip UI deps',
             '--no-ui-build                 # bootstrap: skip UI build',
@@ -701,7 +701,6 @@ async function cmdSetup({ rootDir, argv }) {
 	        '  hstack setup-from-source --profile=dev',
 	        '  hstack setup-from-source --profile=dev --workspace-dir=~/Development/happier',
           '  hstack setup-from-source --profile=local-repo --repo-dir=~/Development/happier',
-	        '  hstack setup-from-source --happier-repo=happier-dev/happier',
 	        '  hstack tools setup-pr --repo=<pr-url|number>',
 	        '  hstack setup-from-source --auth',
 	        '  hstack setup-from-source --no-auth',
@@ -710,8 +709,8 @@ async function cmdSetup({ rootDir, argv }) {
           '  hstack setup   # use setup-from-source instead',
 	        '',
 	        'notes:',
-	        '  - selfhost profile is a guided installer for running Happier locally (optionally with Tailscale + autostart).',
-	        '  - dev profile prepares a development workspace (bootstrap wizard + optional dev tooling).',
+	        '  - selfhost profile builds existing authorized custom source for running Happier locally (optionally with Tailscale + autostart).',
+	        '  - dev profile consumes existing custom source for a development workspace (optional dev tooling).',
 	        '  - for PR review, use `hstack tools review-pr` / `hstack tools setup-pr`.',
 	        '  - server selection: use --server=... or the shorthand --server-flavor=light|full',
 	      ].join('\n'),
@@ -741,7 +740,7 @@ async function cmdSetup({ rootDir, argv }) {
   const verbosity = getVerbosityLevel(process.env);
   const quietUi = interactive && verbosity === 0 && !json;
 
-  // Optional: override the monorepo clone source (UI + CLI + full server).
+  // Legacy contributor remote metadata; product source must already exist locally.
   const happierRepoUrl = normalizeGithubRepoUrl(kv.get('--happier-repo'));
   const bootstrapExtraArgs = [];
   if (flags.has('--no-ui-deps')) bootstrapExtraArgs.push('--no-ui-deps');
@@ -812,7 +811,7 @@ async function cmdSetup({ rootDir, argv }) {
       profile === 'selfhost'
         ? [
             `- ${cyan('init')}: set up hstack home + shims`,
-            `- ${cyan('bootstrap')}: clone/install the repo`,
+            `- ${cyan('bootstrap')}: build existing authorized custom source`,
             `- ${cyan('start')}: start Happier now (recommended)`,
             `- ${cyan('login')}: guided login (recommended)`,
             '',
@@ -823,7 +822,7 @@ async function cmdSetup({ rootDir, argv }) {
         : [
             `- ${cyan('workspace')}: choose where the repo + worktrees live`,
             `- ${cyan('init')}: set up hstack home + shims`,
-            `- ${cyan('bootstrap')}: clone/install the repo + dev tooling`,
+            `- ${cyan('bootstrap')}: build existing custom source + dev tooling`,
             `- ${cyan('auth')}: (recommended) set up a ${cyan('dev-auth')} seed stack (login once, reuse everywhere)`,
             `- ${cyan('stacks')}: (recommended) next you’ll create an isolated dev stack for day-to-day work (keeps main stable)`,
             `- ${cyan('mobile')}: (optional) install the iOS dev-client (for phone testing)`,
@@ -1247,6 +1246,7 @@ async function cmdSetup({ rootDir, argv }) {
     rel: 'scripts/init.mjs',
     args: [
       '--no-bootstrap',
+      '--no-runtime',
       ...(profile === 'dev' && workspaceDirWanted ? [`--workspace-dir=${workspaceDirWanted}`] : []),
       ...(installPath ? ['--install-path'] : []),
     ],
@@ -1279,7 +1279,7 @@ async function cmdSetup({ rootDir, argv }) {
       rel: 'scripts/install.mjs',
       // Dev setup: use Expo dev server, so exporting a production web bundle is wasted work.
       // Users can always run `hstack build` later if they want `hstack start` to serve a prebuilt UI.
-      args: [...(interactive ? ['--interactive'] : []), '--clone', '--no-ui-build'],
+      args: [...(interactive ? ['--interactive'] : []), '--no-ui-build'],
       env: setupChildEnv,
       interactiveChild: interactive,
     });
@@ -1358,9 +1358,9 @@ async function cmdSetup({ rootDir, argv }) {
       label: 'bootstrap repo',
       rootDir,
       rel: 'scripts/install.mjs',
-      // Self-hosting: always clone the Happier monorepo from upstream.
+      // Self-hosting consumes the existing authorized custom monorepo; it never acquires product source.
       // Light flavor uses embedded Postgres (PGlite) and is handled by the server package itself.
-      args: [`--server=${serverComponent}`, '--upstream', '--clone', ...bootstrapExtraArgs],
+      args: [`--server=${serverComponent}`, ...bootstrapExtraArgs],
     });
   }
 

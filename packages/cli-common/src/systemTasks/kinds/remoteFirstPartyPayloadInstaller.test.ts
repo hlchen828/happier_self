@@ -3,341 +3,83 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { installRemoteFirstPartyComponent } from './remoteFirstPartyPayloadInstaller.js';
 
 const execFileAsync = promisify(execFile);
+const ssh = { target: 'dev@example.test', auth: 'agent' } as const;
 
-async function createPayloadRootFixture(): Promise<Readonly<{
-  payloadRoot: string;
-  cleanup: () => Promise<void>;
-}>> {
-  const rootDir = await mkdtemp(join(tmpdir(), 'happier-remote-first-party-fixture-'));
-  const payloadRoot = join(rootDir, 'payload-root');
-  await mkdir(payloadRoot, { recursive: true });
-  await writeFile(join(payloadRoot, 'happier'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
-  return {
-    payloadRoot,
-    cleanup: async () => {
-      await rm(rootDir, { recursive: true, force: true });
-    },
-  };
-}
-
-async function extractTarFixture(params: Readonly<{ archivePath: string }>): Promise<Readonly<{
-  extractRoot: string;
-  cleanup: () => Promise<void>;
-}>> {
-  const extractRoot = await mkdtemp(join(tmpdir(), 'happier-remote-first-party-extract-'));
-  try {
-    await execFileAsync('tar', ['-xf', params.archivePath, '-C', extractRoot]);
-    return {
-      extractRoot,
-      cleanup: async () => {
-        await rm(extractRoot, { recursive: true, force: true });
-      },
-    };
-  } catch (error) {
-    await rm(extractRoot, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-describe('installRemoteFirstPartyComponent', () => {
-  it('uses an scp-safe remote path for staging while keeping $HOME-based paths in remote shell commands', async () => {
-    const remoteTextCommands: string[] = [];
-    const copiedRemotePaths: string[] = [];
-    const fixture = await createPayloadRootFixture();
-
-    try {
-      await installRemoteFirstPartyComponent(
-        {
-          componentId: 'happier-cli',
-          channel: 'preview',
-          ssh: {
-            target: 'dev@example.test',
-            auth: 'agent',
-          },
-        },
-        {
-          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
-          runRemoteText: async ({ remoteCommand }) => {
-            remoteTextCommands.push(remoteCommand);
-            return { status: 0, stdout: '', stderr: '' };
-          },
-          copyLocalDirectoryToRemote: async ({ remotePath }) => {
-            copiedRemotePaths.push(remotePath);
-          },
-          preparePayload: async () => ({
-            componentId: 'happier-cli',
-            channel: 'preview',
-            versionId: 'preview-1',
-            payloadRoot: fixture.payloadRoot,
-            source: 'https://example.test/payload.tar.gz',
-            cleanup: async () => undefined,
-          }),
-          now: () => 123,
-        },
-      );
-
-      expect(copiedRemotePaths).toEqual([
-        '.happier/bootstrap-staging/happier-cli-preview-1-123',
-      ]);
-      expect(remoteTextCommands.some((command) => command.includes('mkdir -p $HOME/.happier'))).toBe(true);
-      expect(remoteTextCommands.some((command) => command.includes('/versions/'))).toBe(true);
-      expect(remoteTextCommands.some((command) => command.includes('tar -xf'))).toBe(true);
-      expect(remoteTextCommands.some((command) => command.includes('ln -sfn'))).toBe(true);
-      expect(remoteTextCommands.some((command) => command.includes('chmod +x'))).toBe(true);
-      expect(remoteTextCommands.some((command) => command.includes('bash $HOME/.happier'))).toBe(false);
-      expect(remoteTextCommands.some((command) => command.includes('pipefail'))).toBe(false);
-    } finally {
-      await fixture.cleanup();
-    }
+describe('custom remote payload deployment', () => {
+  it('refuses missing local custom payload before any SSH probe or copy', async () => {
+    const resolveRemoteReleaseTarget = vi.fn(async () => { throw new Error('SSH probe reached'); });
+    const runRemoteText = vi.fn(async () => ({ status: 0, stdout: '', stderr: '' }));
+    const copyLocalDirectoryToRemote = vi.fn(async () => {});
+    await expect(installRemoteFirstPartyComponent({ componentId: 'happier-cli', channel: 'stable', ssh }, {
+      resolveRemoteReleaseTarget, runRemoteText, copyLocalDirectoryToRemote,
+    })).rejects.toMatchObject({ code: 'happier_updates_disabled' });
+    expect(resolveRemoteReleaseTarget).not.toHaveBeenCalled();
+    expect(runRemoteText).not.toHaveBeenCalled();
+    expect(copyLocalDirectoryToRemote).not.toHaveBeenCalled();
   });
 
-  it('installs an explicit local binary instead of downloading the channel artifact', async () => {
-    const rootDir = await mkdtemp(join(tmpdir(), 'happier-remote-first-party-local-binary-'));
-    const localBinaryPath = join(rootDir, 'happier-server');
-    let preparePayloadCalled = false;
-
+  it('preserves explicitly supplied custom payloads, scp-safe staging, symlink materialization and cleanup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-r9-custom-remote-'));
+    const extractRoot = await mkdtemp(join(tmpdir(), 'happier-r9-custom-extract-'));
+    const payloadRoot = join(root, 'custom-payload');
+    const remoteCommands: string[] = [];
+    const remotePaths: string[] = [];
+    const stages: string[] = [];
     try {
-      await writeFile(localBinaryPath, 'local-server-binary', 'utf8');
-      await mkdir(join(rootDir, 'node_modules', '@prisma', 'client'), { recursive: true });
-      await writeFile(
-        join(rootDir, 'node_modules', '@prisma', 'client', 'index.js'),
-        'export const PrismaClient = class {};\n',
-        'utf8',
-      );
-      const installed = await installRemoteFirstPartyComponent(
-        {
-          componentId: 'happier-server',
-          channel: 'preview',
-          ssh: {
-            target: 'dev@example.test',
-            auth: 'agent',
-          },
-          localBinaryPath,
-        },
-        {
-          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'arm64' }),
-          runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
-          copyLocalDirectoryToRemote: async ({ localPath }) => {
-            const extracted = await extractTarFixture({ archivePath: join(localPath, 'payload-root.tar') });
-            try {
-              expect(
-                await readFile(join(extracted.extractRoot, 'payload-root', 'happier-server'), 'utf8'),
-              ).toBe('local-server-binary');
-              expect(
-                await readFile(
-                  join(extracted.extractRoot, 'payload-root', 'node_modules', '@prisma', 'client', 'index.js'),
-                  'utf8',
-                ),
-              ).toContain('PrismaClient');
-            } finally {
-              await extracted.cleanup();
-            }
-          },
-          preparePayload: async () => {
-            preparePayloadCalled = true;
-            throw new Error('channel payload should not be prepared');
-          },
-          now: () => 123,
-        },
-      );
-
-      expect(preparePayloadCalled).toBe(false);
-      expect(installed.versionId).toBe('local-123');
-      expect(installed.source).toBeNull();
-    } finally {
-      await rm(rootDir, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects remoteHomeDir values that are unsafe to embed in shell commands', async () => {
-    await expect(
-      installRemoteFirstPartyComponent(
-        {
-          componentId: 'happier-cli',
-          channel: 'preview',
-          ssh: {
-            target: 'dev@example.test',
-            auth: 'agent',
-          },
-          remoteHomeDir: '$HOME/.happier; rm -rf /',
-        },
-        {
-          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
-          runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
-          copyLocalDirectoryToRemote: async () => undefined,
-          preparePayload: async () => ({
-            componentId: 'happier-cli',
-            channel: 'preview',
-            versionId: 'preview-1',
-            payloadRoot: '/tmp/payload-root',
-            source: 'https://example.test/payload.tar.gz',
-            cleanup: async () => undefined,
-          }),
-          now: () => 123,
-        },
-      ),
-    ).rejects.toThrow(/remote home dir/i);
-  });
-
-  it('shell-escapes versionId values when embedding them in the remote install command', async () => {
-    const remoteTextCommands: string[] = [];
-    const fixture = await createPayloadRootFixture();
-
-    try {
-      await installRemoteFirstPartyComponent(
-        {
-          componentId: 'happier-cli',
-          channel: 'preview',
-          ssh: {
-            target: 'dev@example.test',
-            auth: 'agent',
-          },
-        },
-        {
-          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
-          runRemoteText: async ({ remoteCommand }) => {
-            remoteTextCommands.push(remoteCommand);
-            return { status: 0, stdout: '', stderr: '' };
-          },
-          copyLocalDirectoryToRemote: async () => undefined,
-          preparePayload: async () => ({
-            componentId: 'happier-cli',
-            channel: 'preview',
-            versionId: "preview-1'break-quote",
-            payloadRoot: fixture.payloadRoot,
-            source: 'https://example.test/payload.tar.gz',
-            cleanup: async () => undefined,
-          }),
-          now: () => 123,
-        },
-      );
-
-      const combined = remoteTextCommands.join('\n');
-      expect(combined).toContain('preview-1-break-quote');
-      expect(combined).not.toContain("preview-1'break-quote");
-    } finally {
-      await fixture.cleanup();
-    }
-  });
-
-  it('materializes symlinked payload entries before copying them over scp', async () => {
-    const rootDir = await mkdtemp(join(tmpdir(), 'happier-remote-first-party-payload-'));
-    const capturedLocalPaths: string[] = [];
-
-    try {
-      const externalTargetPath = join(rootDir, 'external-tool.js');
-      const missingTargetPath = join(rootDir, 'missing-tool.js');
-      const payloadRoot = join(rootDir, 'payload-root');
-      const symlinkPath = join(payloadRoot, 'node_modules', '.bin', 'tool');
-      const brokenSymlinkPath = join(payloadRoot, 'node_modules', '.bin', 'tool-broken');
-
-      await writeFile(externalTargetPath, 'console.log("tool")\n', 'utf8');
       await mkdir(join(payloadRoot, 'node_modules', '.bin'), { recursive: true });
-      await writeFile(join(payloadRoot, 'happier'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
-      await symlink(externalTargetPath, symlinkPath);
-      await symlink(missingTargetPath, brokenSymlinkPath);
-
-      await installRemoteFirstPartyComponent(
-        {
-          componentId: 'happier-cli',
-          channel: 'preview',
-          ssh: {
-            target: 'dev@example.test',
-            auth: 'agent',
-          },
+      await writeFile(join(payloadRoot, 'happier-server'), 'custom-server');
+      await writeFile(join(root, 'external-tool.js'), 'custom-tool');
+      await symlink(join(root, 'external-tool.js'), join(payloadRoot, 'node_modules', '.bin', 'tool'));
+      await symlink('../missing-tool.js', join(payloadRoot, 'node_modules', '.bin', 'broken'));
+      const installed = await installRemoteFirstPartyComponent({
+        componentId: 'happier-server', channel: 'preview', ssh, localBinaryPath: join(payloadRoot, 'happier-server'),
+      }, {
+        // Only SSH transport boundaries are substituted; local payload preparation and archiving are real.
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'arm64' }),
+        runRemoteText: async ({ remoteCommand }) => {
+          remoteCommands.push(remoteCommand);
+          return { status: 0, stdout: '', stderr: '' };
         },
-        {
-          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
-          runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
-          copyLocalDirectoryToRemote: async ({ localPath }) => {
-            capturedLocalPaths.push(localPath);
-            const stageInfo = await lstat(localPath);
-            expect(stageInfo.isDirectory()).toBe(true);
-            const extracted = await extractTarFixture({ archivePath: join(localPath, 'payload-root.tar') });
-            try {
-              const copiedSymlinkPath = join(extracted.extractRoot, 'payload-root', 'node_modules', '.bin', 'tool');
-              const copiedBrokenSymlinkPath = join(extracted.extractRoot, 'payload-root', 'node_modules', '.bin', 'tool-broken');
-              expect((await lstat(copiedSymlinkPath)).isSymbolicLink()).toBe(false);
-              expect(await readFile(copiedSymlinkPath, 'utf8')).toBe('console.log("tool")\n');
-              await expect(lstat(copiedBrokenSymlinkPath)).rejects.toThrow();
-            } finally {
-              await extracted.cleanup();
-            }
-          },
-          preparePayload: async () => ({
-            componentId: 'happier-cli',
-            channel: 'preview',
-            versionId: 'preview-1',
-            payloadRoot,
-            source: 'https://example.test/payload.tar.gz',
-            cleanup: async () => undefined,
-          }),
-          now: () => 123,
+        copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
+          stages.push(localPath);
+          remotePaths.push(remotePath);
+          await execFileAsync('tar', ['-xf', join(localPath, 'payload-root.tar'), '-C', extractRoot]);
+          expect(await readFile(join(extractRoot, 'payload-root', 'happier-server'), 'utf8')).toBe('custom-server');
+          const tool = join(extractRoot, 'payload-root', 'node_modules', '.bin', 'tool');
+          expect((await lstat(tool)).isSymbolicLink()).toBe(false);
+          expect(await readFile(tool, 'utf8')).toBe('custom-tool');
+          await expect(lstat(join(extractRoot, 'payload-root', 'node_modules', '.bin', 'broken'))).rejects.toThrow();
         },
-      );
-
-      expect(capturedLocalPaths).toHaveLength(1);
-      expect(capturedLocalPaths[0]).not.toBe(payloadRoot);
-      await expect(lstat(capturedLocalPaths[0]!)).rejects.toThrow();
+        now: () => 123,
+      });
+      expect(installed).toMatchObject({ versionId: 'local-123', source: null });
+      expect(remotePaths).toEqual(['.happier/bootstrap-staging/happier-server-local-123-123']);
+      expect(remoteCommands.some((command) => command.includes('mkdir -p $HOME/.happier'))).toBe(true);
+      expect(remoteCommands.some((command) => command.includes('tar -xf') && command.includes('ln -sfn'))).toBe(true);
+      expect(remoteCommands.some((command) => command.includes('pipefail'))).toBe(false);
+      expect(stages).toHaveLength(1);
+      await expect(lstat(stages[0]!)).rejects.toThrow();
     } finally {
-      await rm(rootDir, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+      await rm(extractRoot, { recursive: true, force: true });
     }
   });
 
-  it('drops dangling payload symlinks before copying them over scp', async () => {
-    const rootDir = await mkdtemp(join(tmpdir(), 'happier-remote-first-party-dangling-'));
-    const capturedLocalPaths: string[] = [];
-
-    try {
-      const payloadRoot = join(rootDir, 'payload-root');
-      const symlinkPath = join(payloadRoot, 'node_modules', '.bin', 'tool');
-
-      await mkdir(join(payloadRoot, 'node_modules', '.bin'), { recursive: true });
-      await writeFile(join(payloadRoot, 'happier'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
-      await symlink('../missing-tool.js', symlinkPath);
-
-      await installRemoteFirstPartyComponent(
-        {
-          componentId: 'happier-cli',
-          channel: 'preview',
-          ssh: {
-            target: 'dev@example.test',
-            auth: 'agent',
-          },
-        },
-        {
-          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
-          runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
-          copyLocalDirectoryToRemote: async ({ localPath }) => {
-            capturedLocalPaths.push(localPath);
-            const extracted = await extractTarFixture({ archivePath: join(localPath, 'payload-root.tar') });
-            try {
-              await expect(lstat(join(extracted.extractRoot, 'payload-root', 'node_modules', '.bin', 'tool'))).rejects.toThrow();
-            } finally {
-              await extracted.cleanup();
-            }
-          },
-          preparePayload: async () => ({
-            componentId: 'happier-cli',
-            channel: 'preview',
-            versionId: 'preview-1',
-            payloadRoot,
-            source: 'https://example.test/payload.tar.gz',
-            cleanup: async () => undefined,
-          }),
-          now: () => 123,
-        },
-      );
-
-      expect(capturedLocalPaths).toHaveLength(1);
-    } finally {
-      await rm(rootDir, { recursive: true, force: true });
-    }
+  it('rejects shell-unsafe remote paths even for a supplied local custom payload', async () => {
+    const resolveRemoteReleaseTarget = vi.fn(async () => ({ os: 'linux' as const, arch: 'x64' as const }));
+    await expect(installRemoteFirstPartyComponent({
+      componentId: 'happier-cli', channel: 'preview', ssh, localBinaryPath: '/not-read/happier',
+      remoteHomeDir: '$HOME/.happier; rm -rf /',
+    }, {
+      resolveRemoteReleaseTarget,
+      runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
+      copyLocalDirectoryToRemote: async () => {},
+    })).rejects.toThrow(/remote home dir/i);
+    expect(resolveRemoteReleaseTarget).not.toHaveBeenCalled();
   });
 });

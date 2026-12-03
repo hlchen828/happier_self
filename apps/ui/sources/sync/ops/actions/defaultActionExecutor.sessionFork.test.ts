@@ -118,7 +118,8 @@ vi.mock('@/voice/tools/actionImpl/agentCatalogList', () => ({
   listAgentModelsForVoiceTool: vi.fn(),
 }));
 
-vi.mock('@/sync/ops/sessionExecutionRuns', () => ({
+vi.mock('@/sync/ops/sessionExecutionRuns', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/ops/sessionExecutionRuns')>(),
   sessionExecutionRunStart: vi.fn(),
   sessionExecutionRunList: vi.fn(),
   sessionExecutionRunGet: vi.fn(),

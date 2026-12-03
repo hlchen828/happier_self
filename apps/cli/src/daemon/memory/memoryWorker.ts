@@ -13,7 +13,7 @@ import { resolveMemoryIndexPaths } from './memoryIndexPaths';
 import { openSummaryShardIndexDb, type SummaryShardIndexDbHandle } from './summaryShardIndexDb';
 import { openDeepIndexDb, type DeepIndexDbHandle } from './deepIndex/deepIndexDb';
 import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, type RawSessionListRow, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import {
   resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
@@ -37,17 +37,22 @@ import {
   resolveOperationalMemoryEmbeddingsSettings,
   type OperationalMemoryEmbeddingsDiagnostics,
 } from './resolveOperationalMemoryEmbeddingsSettings';
+import { isLocalMemorySession, readTrustedSessionMachineId } from './sessionSource';
 import { selectSessionsForBackfill } from './inventory/selectSessionsForBackfill';
 import { enforceMemoryDiskBudgets } from './enforceMemoryDiskBudgets';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import type { EmbeddingsProviderResolution } from './deepIndex/embeddings/embeddingsProviderTypes';
+import { openNativeMemoryIndex, type NativeMemoryIndex } from './nativeSources/nativeMemoryIndex';
 import { isLegacyUnclassifiedTranscriptRow } from './semanticTranscript/legacyUnclassifiedTranscriptRows';
 import { extractMemoryIndexableTranscriptItemFromDecryptedRow } from './semanticTranscript/extractMemoryIndexableTranscriptItem';
 
 export type MemoryWorkerHandle = Readonly<{
   stop: () => void;
   reloadSettings: () => Promise<void>;
+  clearIndex: () => Promise<void>;
   ensureUpToDate: (sessionId?: string) => Promise<void>;
+  getSourceMachineId: () => string;
+  retainLocalSessionIds: (sessionIds: readonly string[]) => Promise<readonly string[]>;
   getSettings: () => MemorySettingsV1;
   getEmbeddingsDiagnostics: () => OperationalMemoryEmbeddingsDiagnostics;
   getWorkerStatus?: () => Readonly<{
@@ -59,6 +64,8 @@ export type MemoryWorkerHandle = Readonly<{
   }>;
   getTier1DbPath: () => string | null;
   getDeepDbPath: () => string | null;
+  getNativeMemoryIndex?: () => NativeMemoryIndex | null;
+  getNativeSourcesSignal?: () => AbortSignal;
 }>;
 
 function bestEffortChmod700(dir: string): void {
@@ -134,6 +141,9 @@ export async function startMemoryWorker(params: Readonly<{
   credentials: Credentials;
   machineId: string;
   env?: NodeJS.ProcessEnv;
+  sessionChanges?: Readonly<{
+    onSessionChange: (listener: (sessionId: string | null, signal?: AbortSignal) => Promise<void>) => () => void;
+  }>;
   deps?: Readonly<{
     fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number }>) => Promise<DecryptedTranscriptRow[]>;
     fetchCommittedSummaryShards?: (sessionId: string) => Promise<import('@happier-dev/protocol').SessionSummaryShardV1[]>;
@@ -144,17 +154,31 @@ export async function startMemoryWorker(params: Readonly<{
   let settings: MemorySettingsV1 = DEFAULT_MEMORY_SETTINGS;
   let tier1: SummaryShardIndexDbHandle | null = null;
   let deep: DeepIndexDbHandle | null = null;
-  let inventoryLoop: SingleFlightIntervalLoopHandle | null = null;
-  let inventoryLoopIntervalMs: number | null = null;
+  let native: NativeMemoryIndex | null = null;
+  let nativeController = new AbortController();
+  let nativeRefresh: Promise<void> | null = null;
+  const refreshNativeSources = async (): Promise<void> => {
+    if (stopped || !settings.enabled || !native) return;
+    if (nativeRefresh) return nativeRefresh;
+    const signal = nativeController.signal;
+    const refreshing = native.refresh(settings.nativeSources ?? [], signal).catch((error: unknown) => {
+      if (!signal.aborted) throw error;
+    }).finally(() => { if (nativeRefresh === refreshing) nativeRefresh = null; });
+    nativeRefresh = refreshing;
+    return refreshing;
+  };
+  let inventoryRefresh: Promise<void> | null = null;
+  let inventoryRead: AbortController | null = null;
+  let inventoryRequested = false;
+  const sessionObservations = new Map<string, RawSessionListRow | RawSessionRecord>();
+  const pendingSessionIds = new Set<string>();
+  const sessionReads = new Map<string, AbortController>();
+  let unsubscribeSessionChanges = () => {};
   let workLoop: SingleFlightIntervalLoopHandle | null = null;
   let workLoopIntervalMs: number | null = null;
   let candidateSessionIds: string[] = [];
   let candidateCursor = 0;
   const candidateAllowInitialBackfillSessionIds = new Set<string>();
-  let inventoryCursor: string | null = null;
-  let inventoryHasNext = true;
-  let inventoryBackfillPolicy: MemorySettingsV1['backfillPolicy'] = 'new_only';
-  const inventorySeenSessionIds = new Set<string>();
   const candidateObservedSeqBySessionId = new Map<string, number>();
   const sessionCtxCache = new Map<string, SessionEncryptionContext>();
   const sessionModeCache = new Map<string, SessionStoredContentEncryptionMode>();
@@ -208,9 +232,6 @@ export async function startMemoryWorker(params: Readonly<{
     });
     if (stopped) return null;
     if (settings !== requestedSettings) {
-      // A model download can finish writing after disable deleted its cache. Replay the
-      // same disabled-settings cleanup, without reviving the obsolete diagnostics.
-      if (!settings.enabled && settings.deleteOnDisable) await applySettings(settings);
       return null;
     }
     embeddingsDiagnostics = {
@@ -259,6 +280,57 @@ export async function startMemoryWorker(params: Readonly<{
     retryEmbeddingsAfterExternalStateChange('[memoryWorker] Embeddings initialization after runtime installation failed');
   });
 
+  const applySessionObservation = (sessionId: string, raw: RawSessionListRow | RawSessionRecord | null, enqueue = false): boolean => {
+    const previous = sessionObservations.get(sessionId);
+    const sourceMachineId = readTrustedSessionMachineId(raw);
+    tier1?.reconcileSessionSource(sessionId, sourceMachineId);
+    deep?.reconcileSessionSource(sessionId, sourceMachineId);
+    if (raw?.id !== sessionId || !isLocalMemorySession(raw, params.machineId) || raw.cloudCopyLeftAt != null) {
+      sessionObservations.delete(sessionId);
+      sessionCtxCache.delete(sessionId);
+      sessionModeCache.delete(sessionId);
+      pendingSessionIds.delete(sessionId);
+      return false;
+    }
+    sessionObservations.set(sessionId, raw);
+    sessionCtxCache.set(sessionId, resolveSessionEncryptionContextFromCredentials(params.credentials, raw));
+    sessionModeCache.set(sessionId, resolveSessionStoredContentEncryptionMode(raw));
+    if (enqueue && (!previous || previous.seq !== raw.seq || previous.dataEncryptionKey !== raw.dataEncryptionKey
+      || previous.encryptionMode !== raw.encryptionMode)) {
+      pendingSessionIds.add(sessionId);
+      if (!candidateSessionIds.includes(sessionId)) candidateSessionIds.push(sessionId);
+    }
+    candidateObservedSeqBySessionId.set(sessionId, raw.seq);
+    if (settings.backfillPolicy === 'new_only' && settings.enabledAtMs > 0 && readSessionCreatedAtMs(raw) >= settings.enabledAtMs) {
+      candidateAllowInitialBackfillSessionIds.add(sessionId);
+    }
+    return true;
+  };
+
+  // Background reads use the validated observation owned by the live inventory/change path.
+  // Explicit query/refresh admission still uses retainLocalSessionIds's current HTTP proof.
+  const retainObservedLocalSessionIds = async (sessionIds: readonly string[]): Promise<readonly string[]> => {
+    const missing = sessionIds.filter((id) => !sessionObservations.has(id));
+    if (missing.length > 0) await retainLocalSessionIds(missing);
+    return sessionIds.filter((id) => sessionObservations.has(id));
+  };
+
+  const retainLocalSessionIds = async (sessionIds: readonly string[]): Promise<readonly string[]> => {
+    const local: string[] = [];
+    for (const sessionId of new Set(sessionIds)) {
+      if (stopped || !settings.enabled) break;
+      let raw: Awaited<ReturnType<typeof fetchSessionById>> = null;
+      try {
+        raw = await fetchSessionById({ token: params.credentials.token, sessionId });
+      } catch (error) {
+        logMemoryWorkerServerEndpointFailure('source verification', error);
+      }
+      if (stopped || !settings.enabled) break;
+      if (applySessionObservation(sessionId, raw)) local.push(sessionId);
+    }
+    return local;
+  };
+
   const hasCustomDeps = Boolean(params.deps);
   const deps =
     params.deps ??
@@ -302,7 +374,7 @@ export async function startMemoryWorker(params: Readonly<{
           return decrypted;
         } catch (error) {
           logMemoryWorkerServerEndpointFailure('transcript page', error);
-          return [];
+          throw error;
         }
       },
     } as const);
@@ -358,35 +430,41 @@ export async function startMemoryWorker(params: Readonly<{
       });
     } catch (error) {
       logMemoryWorkerServerEndpointFailure('selected transcript rows', error);
-      return [];
+      throw error;
     }
   };
 
   const stopLoop = (): void => {
-    inventoryLoop?.stop();
-    inventoryLoop = null;
-    inventoryLoopIntervalMs = null;
+    inventoryRequested = false;
+    inventoryRead?.abort();
+    inventoryRead = null;
+    pendingSessionIds.clear();
+    for (const read of sessionReads.values()) read.abort();
+    sessionReads.clear();
+    sessionObservations.clear();
+    sessionCtxCache.clear();
+    sessionModeCache.clear();
     workLoop?.stop();
     workLoop = null;
     workLoopIntervalMs = null;
     candidateSessionIds = [];
     candidateCursor = 0;
     candidateAllowInitialBackfillSessionIds.clear();
-    inventoryCursor = null;
-    inventoryHasNext = true;
-    inventoryBackfillPolicy = 'new_only';
-    inventorySeenSessionIds.clear();
     candidateObservedSeqBySessionId.clear();
   };
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    unsubscribeSessionChanges();
     unsubscribeOptionalRuntimeInstallSuccess();
     unsubscribeOptionalRuntimeInstallSuccess = () => {};
     unsubscribeAccountSettingsSnapshot();
     unsubscribeAccountSettingsSnapshot = () => {};
     stopLoop();
+    nativeController.abort();
+    native?.close();
+    native = null;
     try {
       tier1?.close();
     } catch {
@@ -403,15 +481,24 @@ export async function startMemoryWorker(params: Readonly<{
 
   const syncHintsForSessions = async (
     sessionIds: readonly string[],
-    options?: Readonly<{ allowInitialBackfillWhenUninitializedSessionIds?: readonly string[] }>,
+    options?: Readonly<{ allowInitialBackfillWhenUninitializedSessionIds?: readonly string[]; background?: boolean }>,
   ): Promise<void> => {
     if (stopped) return;
     if (!settings.enabled) return;
     if (!tier1) return;
     if (sessionIds.length === 0) return;
 
-    await syncMemoryHintsForSessionsOnce({
-      sessionIds,
+    const requestedSettings = settings;
+    const activeTier1 = tier1;
+    const verifySources = options?.background ? retainObservedLocalSessionIds : retainLocalSessionIds;
+    const observations = sessionIds.map((id) => [id, sessionObservations.get(id)] as const);
+    const shouldContinue = () => !stopped && settings === requestedSettings && settings.enabled && tier1 === activeTier1
+      && (!options?.background || observations.every(([id, row]) => sessionObservations.get(id) === row));
+    const localSessionIds = await verifySources(sessionIds);
+    if (localSessionIds.length === 0 || !shouldContinue() || !tier1) return;
+    const pending = await syncMemoryHintsForSessionsOnce({
+      sessionIds: localSessionIds,
+      shouldContinue,
       ...(options?.allowInitialBackfillWhenUninitializedSessionIds
         ? { allowInitialBackfillWhenUninitializedSessionIds: options.allowInitialBackfillWhenUninitializedSessionIds }
         : {}),
@@ -442,16 +529,18 @@ export async function startMemoryWorker(params: Readonly<{
         },
       },
       now: () => Date.now(),
-      fetchRecentDecryptedRows: async (sessionId) => hasCustomDeps
-        ? await deps.fetchDecryptedTranscriptPageAfterSeq({
-          sessionId,
-          afterSeq: 0,
-          limit: configuration.memoryMaxTranscriptWindowMessages,
-        })
-        : await fetchSelectedDecryptedRowsForLightIndex(sessionId),
+      fetchRecentDecryptedRows: async (sessionId) => {
+        const rows = hasCustomDeps
+          ? await deps.fetchDecryptedTranscriptPageAfterSeq({ sessionId, afterSeq: 0, limit: configuration.memoryMaxTranscriptWindowMessages })
+          : await fetchSelectedDecryptedRowsForLightIndex(sessionId);
+        if (!shouldContinue()) return [];
+        return (await verifySources([sessionId])).length > 0 ? rows : [];
+      },
       fetchCommittedSummaryShards: async (sessionId) => {
         if (deps.fetchCommittedSummaryShards) {
-          return await deps.fetchCommittedSummaryShards(sessionId);
+          const shards = await deps.fetchCommittedSummaryShards(sessionId);
+          if (!shouldContinue()) return [];
+          return (await verifySources([sessionId])).length > 0 ? shards : [];
         }
         try {
           let ctx = sessionCtxCache.get(sessionId);
@@ -464,18 +553,16 @@ export async function startMemoryWorker(params: Readonly<{
             sessionCtxCache.set(sessionId, ctx);
             sessionModeCache.set(sessionId, mode);
           }
-          return await fetchMemorySummaryShardSystemRecords({
-            token: params.credentials.token,
-            sessionId,
-            mode,
-            ctx,
-          });
+          const shards = await fetchMemorySummaryShardSystemRecords({ token: params.credentials.token, sessionId, mode, ctx });
+          if (!shouldContinue()) return [];
+          return (await verifySources([sessionId])).length > 0 ? shards : [];
         } catch (error) {
           logMemoryWorkerServerEndpointFailure('summary system records', error);
-          return [];
+          throw error;
         }
       },
       runSummarizer: async (prompt, sessionId) => {
+        if (!shouldContinue() || (await verifySources([sessionId])).length === 0) throw new Error('Memory source unavailable');
         return await runMemoryHintsExecutionRun({
           cwd: configuration.activeServerDir,
           sessionId,
@@ -486,6 +573,7 @@ export async function startMemoryWorker(params: Readonly<{
         });
       },
       commitArtifacts: async ({ sessionId, shardPayload, synopsisPayload }) => {
+        if (!shouldContinue() || (await verifySources([sessionId])).length === 0) throw new Error('Memory source unavailable');
         let ctx = sessionCtxCache.get(sessionId);
         if (!ctx) {
           const raw = await fetchSessionById({ token: params.credentials.token, sessionId });
@@ -504,9 +592,12 @@ export async function startMemoryWorker(params: Readonly<{
         });
       },
     });
+    if (options?.background && !stopped && settings === requestedSettings && settings.enabled) {
+      for (const id of pending) if (sessionObservations.has(id)) pendingSessionIds.add(id);
+    }
   };
 
-  const syncDeepForSessions = async (sessionIds: readonly string[]): Promise<void> => {
+  const syncDeepForSessions = async (sessionIds: readonly string[], background = false): Promise<void> => {
     if (stopped) return;
     if (!settings.enabled) return;
     if (settings.indexMode !== 'deep') return;
@@ -514,11 +605,21 @@ export async function startMemoryWorker(params: Readonly<{
     if (!deep) return;
     if (sessionIds.length === 0) return;
 
+    const requestedSettings = settings;
+    const activeTier1 = tier1;
+    const activeDeep = deep;
+    const verifySources = background ? retainObservedLocalSessionIds : retainLocalSessionIds;
+    const observations = sessionIds.map((id) => [id, sessionObservations.get(id)] as const);
+    const shouldContinue = () => !stopped && settings === requestedSettings && settings.enabled && tier1 === activeTier1 && deep === activeDeep
+      && (!background || observations.every(([id, row]) => sessionObservations.get(id) === row));
     const embeddings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
     const embeddingsResolution = await refreshEmbeddingsDiagnostics();
-
-    await syncDeepIndexForSessionsOnce({
-      sessionIds,
+    if (!shouldContinue()) return;
+    const localSessionIds = await verifySources(sessionIds);
+    if (localSessionIds.length === 0 || !shouldContinue() || !tier1 || !deep) return;
+    const pending = await syncDeepIndexForSessionsOnce({
+      sessionIds: localSessionIds,
+      shouldContinue,
       tier1,
       deep,
       settings: {
@@ -537,12 +638,76 @@ export async function startMemoryWorker(params: Readonly<{
         ...(embeddings ? { embeddings } : {}),
       },
       now: () => Date.now(),
-      fetchDecryptedTranscriptPageAfterSeq: deps.fetchDecryptedTranscriptPageAfterSeq,
+      fetchDecryptedTranscriptPageAfterSeq: async (args) => {
+        const rows = await deps.fetchDecryptedTranscriptPageAfterSeq(args);
+        if (!shouldContinue()) return [];
+        return (await verifySources([args.sessionId])).length > 0 ? rows : [];
+      },
       ...(embeddingsResolution?.provider ? { embedDocuments: embeddingsResolution.provider.embedDocuments } : {}),
     });
+    if (background && !stopped && settings === requestedSettings && settings.enabled) {
+      for (const id of pending) if (sessionObservations.has(id)) pendingSessionIds.add(id);
+    }
   };
 
-  const applySettings = async (next: MemorySettingsV1): Promise<void> => {
+  const reconcileInventory = async (signal?: AbortSignal): Promise<void> => {
+    signal?.throwIfAborted();
+    inventoryRequested = true;
+    if (inventoryRefresh) {
+      const inFlight = inventoryRefresh;
+      const read = inventoryRead;
+      const cancel = () => read?.abort(signal?.reason);
+      signal?.addEventListener('abort', cancel, { once: true });
+      try { return await inFlight; }
+      finally { signal?.removeEventListener('abort', cancel); }
+    }
+    const controller = new AbortController();
+    inventoryRead = controller;
+    const readSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+    const run = async () => {
+      while (inventoryRequested && !stopped && settings.enabled) {
+        inventoryRequested = false;
+        const requestedSettings = settings;
+        workerState = 'inventorying';
+        currentPhase = 'inventory';
+        lastInventoryAtMs = Date.now();
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+        do {
+          const page = await fetchSessionsPage({ token: params.credentials.token, cursor,
+            activeOnly: false, limit: requestedSettings.worker.sessionListPageLimit, signal: readSignal });
+          readSignal.throwIfAborted();
+          if (stopped || settings !== requestedSettings || !settings.enabled) return;
+          const selected = selectSessionsForBackfill({ sessions: page.sessions,
+            backfillPolicy: requestedSettings.backfillPolicy, nowMs: Date.now() });
+          for (const row of page.sessions) {
+            if (!isLocalMemorySession(row, params.machineId)) continue;
+            seen.add(row.id);
+            applySessionObservation(row.id, row, requestedSettings.backfillPolicy === 'new_only' || selected.sessionIds.includes(row.id));
+          }
+          cursor = page.hasNext ? page.nextCursor ?? undefined : undefined;
+        } while (cursor);
+        for (const id of sessionObservations.keys()) {
+          if (!seen.has(id)) applySessionObservation(id, null);
+        }
+        workerState = 'idle';
+        currentPhase = null;
+      }
+    };
+    const refreshing = run().finally(() => {
+      if (inventoryRefresh === refreshing) inventoryRefresh = null;
+      if (inventoryRead === controller) inventoryRead = null;
+    });
+    inventoryRefresh = refreshing;
+    return refreshing;
+  };
+
+  const applySettings = async (next: MemorySettingsV1, options?: Readonly<{ triggerIndexing?: boolean }>): Promise<void> => {
+    const previousSettings = settings;
+    inventoryRead?.abort();
+    nativeController.abort();
+    nativeController = new AbortController();
+    nativeRefresh = null;
     settings = next;
     if (stopped) return;
 
@@ -552,6 +717,8 @@ export async function startMemoryWorker(params: Readonly<{
       currentPhase = null;
       embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(settings.embeddings);
       stopLoop();
+      native?.close();
+      native = null;
       if (tier1) {
         try {
           tier1.close();
@@ -568,9 +735,6 @@ export async function startMemoryWorker(params: Readonly<{
         }
         deep = null;
       }
-      if (settings.deleteOnDisable) {
-        await rm(paths.memoryDir, { recursive: true, force: true }).catch(() => {});
-      }
       return;
     }
 
@@ -582,11 +746,22 @@ export async function startMemoryWorker(params: Readonly<{
     mkdirSync(paths.modelsDir, { recursive: true });
     bestEffortChmod700(paths.modelsDir);
 
-    if (inventoryBackfillPolicy !== settings.backfillPolicy) {
-      inventoryBackfillPolicy = settings.backfillPolicy;
-      inventoryCursor = null;
-      inventoryHasNext = true;
-      inventorySeenSessionIds.clear();
+    if (!native && (settings.nativeSources ?? []).some((root) => root.enabled)) {
+      native = openNativeMemoryIndex({ dbPath: paths.nativeDbPath, sourceMachineId: params.machineId });
+    }
+    // Optional local-source inventory never holds daemon/core-session startup.
+    // Existing settings, tick and explicit refresh own its lifecycle.
+    if (options?.triggerIndexing !== false) {
+      void refreshNativeSources().catch(() => {
+        logger.warn('[memoryWorker] Native source reconciliation failed');
+      });
+    }
+
+    if (previousSettings.backfillPolicy !== settings.backfillPolicy || previousSettings.indexMode !== settings.indexMode) {
+      sessionObservations.clear();
+      sessionCtxCache.clear();
+      sessionModeCache.clear();
+      pendingSessionIds.clear();
       candidateSessionIds = [];
       candidateCursor = 0;
       candidateAllowInitialBackfillSessionIds.clear();
@@ -612,6 +787,11 @@ export async function startMemoryWorker(params: Readonly<{
       deep = null;
     }
 
+    const unverifiedSessionCount = tier1.getUnverifiedSessionCount() + (deep?.getUnverifiedSessionCount() ?? 0);
+    if (unverifiedSessionCount > 0) {
+      logger.warn('[memoryWorker] Retained index sources are quarantined until verified by inventory or explicit refresh', { unverifiedSessionCount });
+    }
+
     // Provider resolution coalesces initialization and owns failure/fallback diagnostics.
     // Do not hold daemon RPC registration or settings responses behind native/model downloads.
     void refreshEmbeddingsDiagnostics().catch((error: unknown) => {
@@ -624,99 +804,12 @@ export async function startMemoryWorker(params: Readonly<{
 
     // Background indexing runs only in daemon mode.
     if (configuration.isDaemonProcess) {
-      const inventoryIntervalMs = Math.max(5_000, Math.trunc(settings.worker.inventoryRefreshIntervalMs));
-      if (!inventoryLoop || inventoryLoopIntervalMs !== inventoryIntervalMs) {
-        inventoryLoop?.stop();
-        inventoryLoopIntervalMs = inventoryIntervalMs;
-        inventoryLoop = startSingleFlightIntervalLoop({
-          intervalMs: inventoryIntervalMs,
-          task: async () => {
-            if (stopped) return;
-            if (!settings.enabled) return;
-            workerState = 'inventorying';
-            lastInventoryAtMs = Date.now();
-            currentPhase = 'inventory';
-            if (settings.backfillPolicy === 'new_only') {
-              const page = await fetchSessionsPage({
-                token: params.credentials.token,
-                activeOnly: false,
-                limit: settings.worker.sessionListPageLimit,
-              });
-              const enabledAtMs = Math.max(0, Math.trunc(settings.enabledAtMs ?? 0));
-              candidateAllowInitialBackfillSessionIds.clear();
-              candidateObservedSeqBySessionId.clear();
-              candidateSessionIds = page.sessions
-                .map((session) => {
-                  const id = typeof session.id === 'string' ? String(session.id).trim() : '';
-                  if (!id) return null;
-                  const seq = typeof session.seq === 'number' && Number.isFinite(session.seq)
-                    ? Math.max(0, Math.trunc(session.seq))
-                    : 0;
-                  candidateObservedSeqBySessionId.set(id, seq);
-                  if (enabledAtMs > 0 && readSessionCreatedAtMs(session) >= enabledAtMs) {
-                    candidateAllowInitialBackfillSessionIds.add(id);
-                  }
-                  return id;
-                })
-                .filter((id): id is string => Boolean(id));
-              candidateCursor = 0;
-              inventoryCursor = null;
-              inventoryHasNext = true;
-              inventorySeenSessionIds.clear();
-              inventoryBackfillPolicy = settings.backfillPolicy;
-              workerState = 'idle';
-              currentPhase = null;
-              return;
-            }
-
-            candidateAllowInitialBackfillSessionIds.clear();
-            const cursor = inventoryHasNext ? inventoryCursor ?? undefined : undefined;
-            const page = await fetchSessionsPage({
-              token: params.credentials.token,
-              cursor,
-              activeOnly: false,
-              limit: settings.worker.sessionListPageLimit,
-            });
-
-            const selected = selectSessionsForBackfill({
-              sessions: page.sessions,
-              backfillPolicy: settings.backfillPolicy,
-              nowMs: Date.now(),
-            });
-
-            for (const id of selected.sessionIds) {
-              if (inventorySeenSessionIds.has(id)) continue;
-              inventorySeenSessionIds.add(id);
-              const row = page.sessions.find((session) => session.id === id);
-              const seq = typeof row?.seq === 'number' && Number.isFinite(row.seq)
-                ? Math.max(0, Math.trunc(row.seq))
-                : 0;
-              candidateObservedSeqBySessionId.set(id, seq);
-              candidateSessionIds.push(id);
-            }
-
-            if (inventoryHasNext) {
-              if (selected.shouldStopPaging) {
-                inventoryCursor = null;
-                inventoryHasNext = false;
-              } else {
-                inventoryCursor = page.nextCursor;
-                inventoryHasNext = Boolean(page.hasNext);
-              }
-            } else {
-              inventoryCursor = null;
-            }
-            workerState = 'idle';
-            currentPhase = null;
-          },
-          onError: (error) => {
-            workerState = 'error';
-            logger.debug('[memoryWorker] Inventory refresh failed (best-effort)', {
-              message: error instanceof Error ? error.message : String(error),
-            });
-          },
+      if (options?.triggerIndexing !== false) {
+        void reconcileInventory().catch((error: unknown) => {
+          if (stopped || settings !== next) return;
+          workerState = 'error';
+          logMemoryWorkerServerEndpointFailure('inventory', error);
         });
-        inventoryLoop.trigger();
       }
 
       const tickIntervalMs = Math.max(500, Math.trunc(settings.worker.tickIntervalMs));
@@ -728,7 +821,10 @@ export async function startMemoryWorker(params: Readonly<{
           task: async () => {
             if (stopped) return;
             if (!settings.enabled) return;
-            if (!tier1) return;
+            await refreshNativeSources();
+            if (stopped || !settings.enabled) return;
+            if (inventoryRequested) await reconcileInventory();
+            if (stopped || !settings.enabled || !tier1) return;
             if (candidateSessionIds.length === 0) return;
             workerState = 'indexing';
             lastTickAtMs = Date.now();
@@ -742,7 +838,8 @@ export async function startMemoryWorker(params: Readonly<{
               const idx = candidateCursor % candidateSessionIds.length;
               const id = candidateSessionIds[idx];
               candidateCursor = (candidateCursor + 1) % candidateSessionIds.length;
-              if (!id) continue;
+              if (!id || !pendingSessionIds.has(id)) continue;
+              pendingSessionIds.delete(id);
               sessionIds.push(id);
               currentSessionId = id;
               if (candidateAllowInitialBackfillSessionIds.has(id)) {
@@ -757,8 +854,8 @@ export async function startMemoryWorker(params: Readonly<{
               workerState = 'idle';
               return;
             }
-            await syncHintsForSessions(sessionIds, { allowInitialBackfillWhenUninitializedSessionIds });
-            await syncDeepForSessions(sessionIds);
+            await syncHintsForSessions(sessionIds, { allowInitialBackfillWhenUninitializedSessionIds, background: true });
+            await syncDeepForSessions(sessionIds, true);
 
             if (tier1) {
               const mbToBytes = (mb: number): number => Math.max(0, Math.trunc(mb)) * 1024 * 1024;
@@ -783,16 +880,42 @@ export async function startMemoryWorker(params: Readonly<{
             });
           },
         });
-        workLoop.trigger();
+        if (options?.triggerIndexing !== false) workLoop.trigger();
       }
     }
   };
 
-  const reloadSettings = async (): Promise<void> => {
-    if (stopped) return;
-    const next = await readMemorySettingsFromDisk();
-    await applySettings(next);
+  // Settings reload and explicit removal share the index lifecycle: no reload may reopen
+  // a SQLite handle while clear is removing its database and sidecars.
+  let lifecycleUpdate = Promise.resolve();
+  const updateIndexLifecycle = (update: () => Promise<void>): Promise<void> => {
+    const next = lifecycleUpdate.then(update);
+    lifecycleUpdate = next.catch(() => {});
+    return next;
   };
+
+  const reloadSettings = (): Promise<void> => updateIndexLifecycle(async () => {
+    if (stopped) return;
+    await applySettings(await readMemorySettingsFromDisk());
+  });
+
+  const clearIndex = (): Promise<void> => updateIndexLifecycle(async () => {
+    if (stopped) return;
+    const saved = settings;
+    // Invalidates current reads/writes and aborts native collection before closing handles.
+    await applySettings({ ...saved, enabled: false });
+    sessionCtxCache.clear();
+    sessionModeCache.clear();
+    try {
+      await Promise.all([paths.tier1DbPath, paths.deepDbPath, paths.nativeDbPath].flatMap((dbPath) =>
+        ['', '-wal', '-shm', '-journal'].map((suffix) => rm(`${dbPath}${suffix}`, { force: true }))));
+    } finally {
+      // Keep explicit roots, source files and downloaded models. Enabled collection may
+      // rebuild on the next regular tick or explicit refresh, never during this response.
+      await applySettings({ ...saved }, { triggerIndexing: false });
+      if (saved.enabled) inventoryRequested = true;
+    }
+  });
 
   const ensureSessionsUpToDate = async (sessionIds: readonly string[]): Promise<void> => {
     if (stopped) return;
@@ -823,6 +946,8 @@ export async function startMemoryWorker(params: Readonly<{
     if (stopped) return;
     await reloadSettings();
     if (!settings.enabled) return;
+    await refreshNativeSources();
+    if (stopped || !settings.enabled) return;
     if (!tier1) return;
 
     const sessionId = String(_sessionId ?? '').trim();
@@ -841,15 +966,48 @@ export async function startMemoryWorker(params: Readonly<{
       backfillPolicy: settings.backfillPolicy,
       nowMs: Date.now(),
     });
-    await ensureSessionsUpToDate(selected.sessionIds);
+    await ensureSessionsUpToDate(selected.sessionIds.filter((id) =>
+      isLocalMemorySession(page.sessions.find((session) => session.id === id), params.machineId)));
   };
 
+  unsubscribeSessionChanges = params.sessionChanges?.onSessionChange(async (sessionId, signal) => {
+    if (stopped || !settings.enabled) return;
+    signal?.throwIfAborted();
+    if (sessionId === null) {
+      await reconcileInventory(signal);
+      return;
+    }
+    const previous = sessionObservations.get(sessionId);
+    sessionReads.get(sessionId)?.abort();
+    const controller = new AbortController();
+    sessionReads.set(sessionId, controller);
+    sessionObservations.delete(sessionId);
+    sessionCtxCache.delete(sessionId);
+    sessionModeCache.delete(sessionId);
+    const readSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+    try {
+      const raw = await fetchSessionById({ token: params.credentials.token, sessionId, signal: readSignal });
+      // Local stop/supersession is not successful application of the caller's change cursor.
+      readSignal.throwIfAborted();
+      if (previous) sessionObservations.set(sessionId, previous);
+      applySessionObservation(sessionId, raw, true);
+      workLoop?.trigger();
+    } catch (error) {
+      if (!readSignal.aborted) logMemoryWorkerServerEndpointFailure('live source reconciliation', error);
+      throw error;
+    } finally {
+      if (sessionReads.get(sessionId) === controller) sessionReads.delete(sessionId);
+    }
+  }) ?? (() => {});
   await reloadSettings();
 
   return {
     stop,
     reloadSettings,
+    clearIndex,
     ensureUpToDate,
+    getSourceMachineId: () => params.machineId,
+    retainLocalSessionIds,
     getSettings: () => settings,
     getEmbeddingsDiagnostics: () => embeddingsDiagnostics,
     getWorkerStatus: () => ({
@@ -861,5 +1019,7 @@ export async function startMemoryWorker(params: Readonly<{
     }),
     getTier1DbPath: () => (tier1 ? paths.tier1DbPath : null),
     getDeepDbPath: () => (deep ? paths.deepDbPath : null),
+    getNativeMemoryIndex: () => settings.enabled ? native : null,
+    getNativeSourcesSignal: () => nativeController.signal,
   };
 }

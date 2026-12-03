@@ -11,7 +11,7 @@ import {
 } from '@/dev/testkit';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
 import { HappyError } from '@/utils/errors/errors';
-import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
+import { installSessionShellCommonModuleMocks, sessionShellAccountProfile } from './sessionShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -85,6 +85,7 @@ const sessionB = {
 const projectGroupKey = 'server:server_a:active:project:proj_a';
 
 installSessionShellCommonModuleMocks({
+    authenticated: true,
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -112,7 +113,7 @@ installSessionShellCommonModuleMocks({
         spies: { alert: modalAlertSpy },
     }).module,
     storage: async (importOriginal) => {
-        const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+        const { createStorageModuleMock, createReactiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleMock({
             importOriginal,
             overrides: {
@@ -128,18 +129,8 @@ installSessionShellCommonModuleMocks({
                 useSessionOrganizationProjection: () => sessionOrganizationProjection,
                 useHasUnreadMessages: () => false,
                 useSession: () => null,
-                useProfile: () => ({
-                    id: 'profile-1',
-                    timestamp: 0,
-                    firstName: null,
-                    lastName: null,
-                    username: null,
-                    avatar: null,
-                    linkedProviders: [],
-                    connectedServices: [],
-                    connectedServicesV2: [],
-                    connectedServiceCredentialRevisionsV1: [],
-                }),
+                useProfile: () => sessionShellAccountProfile,
+                storage: createReactiveStorageStoreMock({ profile: sessionShellAccountProfile }),
                 useAllMachines: () => mockMachinesState.current,
                 useMachineDisplayById: () => Object.fromEntries(mockMachinesState.current.map((machine) => [
                     machine.id,

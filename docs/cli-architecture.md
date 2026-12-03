@@ -143,10 +143,17 @@ structured-question projection to preserve Claude's exact displayed scopes;
 the original tool or plan remains in the transcript. Plan controls require a
 live matching request, including after reconnect.
 
+Native permission identity excludes Claude's changing unattended safety countdown.
+The displayed warning remains intact; a changed command, warning or permission
+scope still replaces the request and prevents answering an older prompt.
+The request retains the warning captured when published; Claude owns the timeout.
+
 The existing screen probe observes native rendering and the existing terminal
 drivers navigate verified forms. App question responses are acknowledged only
 after Claude's correlated structured result matches. Native tool results,
 including cancellation results without a completion hook, retire the app waiter.
+Native reviews match the hook-owned questions, requested answers and Submit/Cancel
+controls; the optional “Ready to submit your answers?” prose is not required.
 Terminal successes record the observed answer instead of a canceled request.
 Unknown forms and conflicting local drafts fail closed to terminal interaction.
 This is development source behavior, not a released-channel guarantee.
@@ -200,13 +207,17 @@ development source; they do not establish preview or stable availability.
 settlement. Closing a segment freezes its completion or interruption intent and
 separates it from subsequent output. A rejected terminal write retains the full
 snapshot for the next flush with the same local id; unresolved delivery is recorded
-in the default file log. While closed snapshots remain, the writer subscribes to
-the session's existing connection-state events and retries them when its transport
-comes online, including a reconnect that races an in-flight failed write. Retries
-reuse the same local id and terminal state through the session commit queue, without
-waiting for pending-input readiness or a new prompt. The subscription ends when
-the snapshots settle or the writer is discarded. This retention is process-local;
-it does not provide recovery after process exit or replacement of the session client.
+in the default file log. The session retries retained snapshots during connection
+convergence, after the replacement socket settles its Runtime Activity publisher
+registration on relays that support the publisher fence. The writer waits for
+any in-flight attempt, then retries with the original local id and terminal state.
+Pending input materialization becomes eligible once the replay attempt settles.
+
+The writer batches live appends on a 100 ms default interval. Set
+`HAPPIER_STREAM_LIVE_INTERVAL_MS` to tune it. Opening snapshots and terminal
+publications bypass the batching window.
+The subscription ends when the snapshots settle or the writer is discarded.
+Retention lasts for the lifetime of the session client in the current process.
 
 `createKeyedStreamedTranscriptBridge` keeps writers with active, in-flight, or failed
 segments and releases only drained writers. Codex tool boundaries wait for admission
@@ -314,18 +325,17 @@ strip it during writeback; this addition does not provide lossless old-editor
 round trips. The successor line translates the preference into its native
 preferred-Agent model rather than adding another default field.
 
-### Profile restoration on resume (development)
+### Profile environment on daemon launch (development)
 
 The daemon runtime snapshot restores the session's persisted `profileId` when a
 resume or respawn caller omits it. An explicit empty identity selects no profile.
-Before launching an existing session, the child-environment owner uses the same
-profile lookup, target compatibility, template expansion and saved-secret
-resolver as `--profile`. Explicit session environment values win; a selected
-saved-secret binding wins over ambient daemon credentials. Missing profiles,
-unavailable account settings, and unavailable bound secrets fail spawn validation
-instead of silently launching with native authentication. Sessions without a
-profile retain their existing behavior. This correction requires the updated
-CLI daemon; it does not change the resume RPC or session metadata format.
+For fresh and resumed sessions with a profile ID, the child-environment owner
+uses the same profile lookup, target compatibility, template expansion and
+saved-secret resolver as `--profile`. Explicit session environment values take
+precedence over the profile. A selected saved-secret binding takes precedence
+over ambient daemon credentials. Missing profiles, unavailable account settings,
+and unavailable bound secrets fail spawn validation. This behavior requires an
+updated CLI daemon and uses the existing spawn RPC and session metadata format.
 
 ## Automated session targets and permissions (development)
 
@@ -381,7 +391,7 @@ sequenceDiagram
     participant Relay
 
     App->>Hsetup: setup.thisComputer.v1 { relay, ring, account }
-    Hsetup->>CLI: acquire/install managed CLI, happier --version
+    Hsetup->>CLI: resolve already installed CLI, happier --version (refuse if missing)
     Hsetup->>CLI: daemon service install --dry-run --json
     Hsetup-->>App: prompt setup.serviceConsent (only if the CLI reports a conflict)
     App-->>Hsetup: respond { approved }
@@ -418,11 +428,10 @@ still return raw JSON objects rather than CLI envelopes.
 
 Registry handlers can emit live callback progress through their execution context while awaiting
 work; these callbacks use the same event validation, redaction, task identity, and timestamps as
-yielded events. In current development source, desktop status inspection and explicit setup share
-the acquisition producers and the `cli.acquisition.progress` payload owned by
-`packages/protocol/src/systemTasks/acquisitionProgress.ts`. See
-[Desktop-initiated CLI acquisition](binary-runtime.md#desktop-initiated-cli-acquisition) for its
-progress, retry, and cancellation boundaries.
+yielded events. In the unreleased custom branch, desktop status inspection and explicit setup only resolve
+already installed CLIs. Product acquisition is refused before progress, writes or network effects.
+The protocol's historical acquisition progress shape remains for compatibility and optional helpers,
+not as an active product downloader. See [Desktop-initiated CLI acquisition](binary-runtime.md#desktop-initiated-cli-acquisition).
 
 The prompt payloads are one wire contract, not a per-side transcription:
 `packages/protocol/src/systemTasks/setupThisComputerTaskContract.ts` owns the shapes, the builders
@@ -443,8 +452,8 @@ runtime inspection and machine capability RPC after success. Nothing resumes acr
 In current 0.2 development source, Update all retains its supplied plan, progress and Stop intent
 beside the existing `machineUpdateRuns` action owner, scoped to the initiating server/account.
 Closing Updates releases its detail subscriptions, not the batch; reopening adopts the same work.
-The queued local CLI action captures its initiating task and completion scope before other items
-run. Detail discovery remains lazy, and no batch resumes across app restarts.
+Only third-party Agent/helper items remain in this batch; local/remote Happier CLI and app update
+items and their executors are removed. Detail discovery remains lazy, and no batch resumes across app restarts.
 
 ### Managed-CLI install ownership: silent vs attended approval
 
@@ -458,10 +467,10 @@ that merely exists at `<installRoot>/current` with no install behind it.
 
 **`managed` is an ownership record, not verified publisher provenance.** The marker is a plain text
 file in the user's own home; any process running as the user can write it and the binary beside it.
-Release verification (minisign-checked checksums in
-`prepareFirstPartyComponentPayloadFromGitHubRelease`) happens at download time and is not re-proved
-on resolve. So the fact `managed` establishes is "this app's install path put it there", not "this
-binary is official Happier".
+Ownership resolution does not re-prove publisher provenance. In this custom branch, product
+downloads through `prepareFirstPartyComponentPayloadFromGitHubRelease` are refused; external
+deployment must establish package integrity separately. A `managed` layout is not proof that a
+binary is official or an approved custom build.
 
 That fact is still the right one to act on, because it selects the approval mode rather than
 asserting authenticity:
@@ -491,8 +500,8 @@ Later same-user filesystem tampering with an already-installed managed CLI is **
 the threat model**: there is no runtime attestation, per-launch hashing, or signed receipt, because
 a process running as the user could defeat any of them. `happierCli.ts` additionally enforces one version floor
 (`SETUP_CLI_VERSION_FLOOR`) so setup drives a CLI whose command contract it knows; below the floor
-an installed managed CLI uses the recoverable update transaction in current development source,
-and an override CLI fails immediately. The prepared target must satisfy the floor before activation.
+both managed and override CLIs fail below the floor without acquiring or upgrading a runtime.
+Repair requires an externally deployed compatible custom CLI before retrying.
 
 ### One default channel per Happier home
 
@@ -504,24 +513,22 @@ that channel's `~/.happier/bin/happier` shim). Two rules keep a second channel f
   recorded default channel (marker and `happier` shim) whenever that channel's managed CLI is
   installed; the installed channel only gets its own shim (`hprev`, `hdev`). It becomes the default
   on a first install into an empty home, or when the user chose it explicitly — the official
-  installers' `self __install-payload --channel` passes `selectAsDefaultReleaseChannel`. So a desktop
-  app, a `self update` or any other acquisition of a second channel never changes which CLI the
-  user's terminal and the service run.
+  installers' `self __install-payload --channel` passes `selectAsDefaultReleaseChannel`. An explicit local payload
+  deployment of a second channel therefore does not change which CLI the user's terminal and
+  service run unless default selection was explicitly requested; built-in acquisition is removed.
 - **An app of another channel adopts the default channel's CLI.** hsetup resolves the CLI through
   `resolveLocalHappierCliReleaseRing` (`apps/bootstrap/src/systemTasks/happierCli.ts`): while the
   default channel's managed CLI is installed, a preview app on a stable home drives status, relay,
   pairing and service commands through the stable CLI. Every ownership and version check therefore
   compares the running daemon with the CLI its service actually runs, and the install dry-run never
-  proposes replacing the default channel's service. With no managed CLI of the default channel, the
-  app's own channel is acquired (and, being the first install, becomes the default). An env override
-  (`HAPPIER_BOOTSTRAP_CLI_PATH`) still wins over both.
+  proposes replacing the default channel's service. With no usable installed CLI, setup refuses rather than acquiring the app's channel or writing a new
+  default choice. An explicit installed env override (`HAPPIER_BOOTSTRAP_CLI_PATH`) remains supported.
 
-`daemon.service.status.v1` reports the answering CLI's update state as `cli.update`
-(`{ currentVersion, latestVersion, updateAvailable, managed }` plus the K5 facts below, from
-`happier daemon status --json` → `cliUpdate` — never a network read on that path; a stale cache is
-refreshed by the existing detached `self check`). A `start` issued while the service's own daemon
-still runs another CLI version is promoted to `restart` on every platform (`systemctl start` on an
-active unit is a no-op).
+Custom bootstrap status no longer publishes `cli.update`. The CLI's retained diagnostic shape
+reports installed identity only: latest version, update command and last result are null;
+update availability and remote update capability are false. It does not read stale updater caches.
+A `start` issued while the service's own daemon runs another installed CLI version still promotes
+to `restart` on every platform (`systemctl start` on an active unit is a no-op).
 
 ### One daemon per relay on one machine
 
@@ -555,7 +562,7 @@ holding its `daemon.state.json` and `daemon.state.json.lock` — and only that s
   (`listDaemonStatusesForAllKnownServers`) reports for each relay the service that serves it: its
   pinned service, else — for the persisted selection only — the default-following one.
 - **Background-service repair** (`buildBackgroundServiceRepairPlan`, used by `service repair`,
-  `doctor repair`, the guided repair `self update` offers and the 0.2.3 migration) removes a pinned
+  `doctor repair` and the 0.2.3 migration) removes a pinned
   service only when it serves the current relay (the legacy per-server unit, or a duplicate under
   another profile id), through the same `daemonServiceRelaysMayMatch` rule. A pinned service for
   another relay is never repaired away. Every service a repair removes is listed before consent and
@@ -581,6 +588,12 @@ from a missing saved Session. CLI and UI both report `already_stopped` with
 that the saved Session is inactive. An active Session or an unavailable read
 leaves termination unconfirmed; cached UI activity and transport errors do not
 prove that a process stopped.
+
+After a daemon restart, explicit Stop and the Resume repair path can retire
+a legacy plain or Windows terminal attachment using persisted runner markers
+from the current daemon scope. A Windows attachment must name the same runner
+PID. Stop requires positive evidence that the runner exited and removes the
+captured attachment only if it still matches the record on disk.
 
 ### Confirmed daemon stop outcomes (development)
 
@@ -620,160 +633,40 @@ through the default file logger, and requires its existing distinct running iden
 
 ### One CLI update transaction (plan R13 f)
 
-In development source, the post-update repair handoff also runs when the canonical doctor relay
-inventory finds an installed local relay, even if background services need no repair. The newly
-activated CLI owns the diagnosis: repair displays installed relay versions, checks the matching
-channel against the published server release, and asks before updating. Relay update commands
-preserve the installed channel and user/system scope; CLI activation itself does not update relays.
+The transaction described by the upstream R13 design is retired in the unreleased custom
+branch. `runManagedCliUpdate` is a rejecting compatibility entry point, not an updater:
+`happier_updates_disabled` is raised before locks, admission/progress callbacks, release lookup,
+download, activation, record writes, pruning, or service restarts. Legacy record readers and
+watchers return null, so old `last-update.json` cannot revive update facts.
 
-`runManagedCliUpdate` (`packages/cli-common/src/firstPartyRuntime/runManagedCliUpdate.ts`) is the
-only way a managed first-party CLI is updated in place. `happier self update`, the desktop's
-bootstrap `cli.update.v1` and the daemon-hosted remote `cli.update.v1` all run it, always from the
-version being replaced. Current development source also uses it for desktop setup's replacement
-of an installed managed CLI below the setup floor; the bootstrap adapter rejects a below-floor
-target before activation and shares the explicit update's service observation/restart planner:
+The CLI no longer dispatches `self check`, `self update`, or the `self-update` alias. Bootstrap
+and daemon task registries no longer advertise `cli.update.v1` or relay install/update tasks.
+Doctor does not query newer CLI/relay releases, classify an available release as a repair, or
+recommend an upgrade command. CLI startup does not re-exec a newer legacy home/runtime cache.
+The shared legacy npm dist-tag/install and detached updater helpers are inert.
 
-1. **Admission.** The transaction first takes both locks described in step 4 — before it downloads
-   anything — so a concurrent update is refused at once and never downloads, and a caller learns
-   the attempt was admitted (`onAdmitted`) before it waits for the download. One update per Happier
-   home runs at a time; its download is the only one.
-2. **One target version.** The ring's newest release (or `--to <exact version>`, tag
-   `cli-v<version>`) is resolved once by the acquisition owner
-   (`prepareFirstPartyComponentPayloadFromGitHubRelease`, every OS including Windows) and downloaded
-   with its minisign-verified checksums; every later step is bound to that version.
-3. **Smoke.** The staged executable's `--version` must equal the target, or nothing is activated
-   (`cli_update_smoke_failed`).
-4. **Capture, then activate without pruning,** under two locks
-   (`withFirstPartyPayloadMutationLock.ts`): the install root's (`<installRoot>.mutation.lock`) and
-   the home-wide activation lock (`<home>/first-party-activation.lock`), because launchers
-   (`<home>/bin`) and the default-channel record are shared by every channel.
-   `installVersionedPayload` takes both for any component with launchers or the default-channel
-   record. A busy lock fails at once (`FIRST_PARTY_PAYLOAD_MUTATION_IN_PROGRESS`); a lock whose
-   holder process died is reclaimed under `<lock>.reclaim`, so two reclaimers can never both remove
-   it, and a holder only ever removes its own lock (token). A lock release that fails after the
-   outcome is settled never changes it: it is reported as a diagnostic (`onWarning`, stderr by
-   default), and the lock left behind names a pid that the next holder reclaims once it has exited.
-   The capture
-   (`restoreInstalledPayloadState.ts`) records the `current`/`previous` markers (which name the
-   pointer targets) and the default-channel record, and moves every launcher the activation will
-   rewrite into this transaction's own `<home>/bin/.update-rollback/<id>/` (renaming works on a
-   running Windows `.exe` where deleting it does not). If moving one fails, the ones already moved
-   are put back first. Nothing removes another transaction's set-aside entries.
-5. **Restart and prove** every service daemon that ran before the update — this home's and ring's
-   default-following service and each pinned service (one daemon per relay) — through the CLI
-   service owner (`daemon service restart` run by the activated binary, addressed to that service —
-   its ownership wait is the budget); then each must report the target version. Every daemon is
-   attempted before a failure is reported by service label. Only the services the update owns —
-   the default-following one and pinned services the desktop manages (`managedBy: desktop`) —
-   decide success: their failure rolls back. A user-owned pinned service is restarted too, but a
-   failure there is named (stderr for the CLI, a `cli.update.restartServices` progress event for
-   the desktop) and the update is kept. `last-update.json` says `pendingReconnect` meanwhile.
-6. **Commit** (drop this transaction's set-aside launchers, prune to current + previous) **or
-   recover:** restore everything captured, restart the previous binary and prove it, and only then
-   report. Rollback happens only when activation or that local proof failed — never because the
-   relay is unreachable: a machine that is offline after a good local restart has updated.
-   `rolledBack` means the previous daemon is back and proven (or none was running); a restore that
-   failed, or a restored version whose service did not come back, is `failed` and says which.
-7. **Record every end** in `<installRoot>/last-update.json` (`CliUpdateLastResultSchema`) through
-   its one writer — failures before activation included (release, download, verification, unpack,
-   smoke; `targetVersion` is `null` only when no release could be resolved). A refusal because
-   another update holds the lock records nothing: the record belongs to the attempt in progress. A
-   record that cannot be written never blocks recovery; it is reported on stderr (the updater's log
-   for a remote update).
+**Stack initialization and source setup.** `apps/stack/scripts/init.mjs` writes directory/env/shim plumbing, but does not acquire or reinstall a runtime; `--force-runtime` cannot restore acquisition. `install.mjs` consumes an existing source checkout without cloning, fetching, checking out a branch, or implicitly syncing mirrors. Missing source fails explicitly even with historical clone flags/environment. Normal dependency preparation and local builds remain. `setup.mjs` uses this existing-only bootstrap for selfhost/dev profiles; local-repo setup only pins existing source.
 
-In current development source, admitted post-update service repair runs through the activated
-managed CLI. A successful update ends the invoking guided repair walk, discarding its remaining
-stale findings and pending plan and directing the user to rerun repair against the updated CLI. The service row
-displays the same inventory version used by the report's findings; it does not override that value
-with the independently gathered daemon snapshot.
+The current `bin/hstack.mjs` dispatches its own implementation instead of automatically re-executing a historical CLI root. The outer shell shim retains explicit existing-source/runtime selection used by `self use-cli`; a missing nonempty selection fails rather than falling back to another runtime. This selector is not an updater or publisher attestation. E6 must verify the actual deployed shim target and binary/source identity separately; already installed official code does not acquire the custom source's policy.
 
-**What recovery covers — and what it does not.** Recovery covers activation and restart failures
-this process catches. It does **not** cover the updater itself being killed or the machine losing
-power mid-transaction (a set-aside directory may then be the only copy of a launcher, which is why
-nothing deletes other transactions' entries), it proves the previous binary's compatibility with
-state a failing new daemon wrote only for the supported predecessor transition below, and it does
-not supervise the service manager beyond the one restart it performs (systemd/launchd/Task
-Scheduler restart policy is theirs).
+**Per-machine facts.** Current executable version, channel and installation source remain
+available for runtime identity. Update answers are not inferred from old cache:
+`latestVersion`, `updateCommand` and `lastUpdate` are null and `canUpdateRemotely` is false.
+Daemon metadata no longer publishes an update surface; ordinary version/convergence checks
+still prove which installed runtime answers. Third-party Agent/helper update rows are separate.
 
-Which daemons come back is one rule, `planServiceDaemonsRestartAfterCliUpdate`
-(`packages/cli-common/src/firstPartyRuntime/serviceDaemonsToRestartAfterCliUpdate.ts`): the
-default-following service and every pinned service of this home and ring whose own service ran its
-daemon before the update — never a manual daemon or another ring's service. Only the observation
-differs per caller: the CLI (`planServiceDaemonsRestartAfterUpdate`, used by `self update` and, on
-Windows, `self __install-payload`) reads the installed definitions and each service's lifecycle
-directory in-process; bootstrap reads `daemon status --json` through `createSelectedCliInvocation`
-(inherited relay selectors cleared) plus each pinned service's status from `daemon service list
---json`.
+**External custom deployment.** `installVersionedPayload` and the CLI's explicit
+`self __install-payload` local-payload promotion remain available to a separately authorized
+external deployment procedure. Windows ancestry/quiescing and installed-service restoration
+apply to that local promotion, not an online update. Save active work before a deployment that
+ends processes. Credentials, machine identity and session data must be preserved; restoring a
+binary alone does not prove rollback compatibility with a changed persistence schema.
 
-**Windows.** The two local paths differ. `happier self update` stops the payload's processes before
-activation (`quiesceInstalledCliWindowsPayloadOwners`: `service stop`, `daemon stop --all
---kill-sessions`, `taskkill /T` — **running sessions are ended**, on every relay), as the installer
-does; each service daemon observed before that stop is restarted afterwards (above), a manual
-daemon is not. The
-desktop's `cli.update.v1` does not pass that step: it relies on the launcher move-aside and does
-not end sessions, but it is unverified on a real Windows host. Remote update is disabled on Windows
-(below).
-
-In current development source (not yet released), self-update and direct `self __install-payload` CLI promotion reject
-invocations below a Happier daemon or daemon-started session before downloads, locks, launcher
-capture or service shutdown. The update owner uses the daemon's Windows process inspection and
-shared session-command classification to walk the calling process's ancestors. Run the update
-from an independent terminal after saving work. Failure to inspect ancestry also refuses the
-update without modifying the installation. `self update --help` and `-h` print help before update
-dispatch. This prevents self-termination during quiescing; the recovery limits above still apply.
-
-**Rolling back across a migration.** The previous version must read whatever the new one wrote
-before it failed. CLI self-update callers are ≥ 0.2.13; current desktop hsetup can also replace
-an installed 0.2.12 CLI to satisfy its 0.2.13 setup floor. The persisted
-formats a new daemon may migrate at start are forward-tolerant within 0.2 (settings
-`SUPPORTED_SCHEMA_VERSION` 6 is unchanged since 0.2.12 and a newer schema only logs a warning). No
-0.2 release forbids rollback; the first release whose migration an older reader cannot read must add
-a rollback floor to this transaction before it ships.
-
-**K5 — per-machine update facts.** `readCliUpdateFacts` (`apps/cli/src/cli/runtime/update/cliUpdateFacts.ts`,
-schema `CliUpdateFactsSchema` in `@happier-dev/protocol`) reports `currentVersion`, the ring-filtered
-cached `latestVersion`, `channel`, `installSource` (`managed` only when the running executable is
-inside its ring's recorded install; npm/brew name their own update command), `updateCommand`,
-`canUpdateRemotely` and `lastUpdate`. Every daemon publishes it in its encrypted machine metadata
-as `cliUpdate` on its first connect after start and again whenever `last-update.json` changes
-(the daemon watches its install root — no poller; `watchLastCliUpdateResult`), and
-`daemon status --json` extends `cliUpdate` with it. The update-check cache has one writer (`self check`, `recordCliUpdateCheck`) and one
-ring-filtered reader (`readCachedCliUpdateState`, `packages/cli-common/src/update`) used by the
-notice, the status, doctor repair and K5; doctor never writes it or calls npm itself.
-
-The development Updates UI labels these CLI release answers as cached, with their channel when
-known, on both the local-computer and remote-machine rows. Its Check for updates action refreshes
-app and machine-capability checks, not this cached CLI lookup. A cached version equal to or older
-than the running CLI therefore leaves the row's latest-version status unknown; it cannot certify
-that no newer release exists. A known newer cached version still offers the existing update path.
-Manual-only rows retain the producer's command and warn that services and sessions may stop.
-No new release lookup, cache writer, updater, or remote Windows update path is introduced.
-The popover keeps unknown and unchecked rows visible instead of counting them as current.
-Remote completion still follows the changed update outcome and running target version; a cached
-release answer no longer doubles as the completion proof.
-
-An explicit Updates check stays busy until the app check and every requested machine fact refresh settle. Agent/helper update runs and the local desktop CLI action keep their running state through the canonical post-update capability refresh or desktop inspection, so stale versions cannot briefly restore Update before the refreshed facts arrive. Remote CLI admission remains distinct from completion: its row stays reconnecting until daemon-owned metadata reports the result and running version.
-
-**Remote.** The daemon's `tool.systemTasks` capability lists `cli.update.v1` only when
-`canUpdateRemotely` (presence = capability; older daemons never list it). The kind starts
-`self update` detached from the daemon's own binary (output to `logs/cli-update-<ms>.log`) and
-answers `{ started: true, currentVersion, channel, logPath }` only once the updater reported on
-its admission pipe (`updaterAdmission.ts`: fd 3, one JSON line, then closed — stdout/stderr stay on
-the log) that it holds the locks; an updater refused admission (`cli_update_in_progress`, whose
-outcome another attempt owns) or ending before it reports (`cli_update_start_failed`, naming the log)
-fails the task instead, so a refused attempt is never shown as started. The updater outlives the
-service restart because systemd uses `KillMode=process` and launchd `AbandonProcessGroup`. The
-outcome is observed when the machine reconnects: its metadata carries the new (or restored)
-version and `lastUpdate`; an attempt that ended without a restart (e.g. the download failed) is
-republished by the still-running daemon when the updater records it. npm/Homebrew installs are refused with their exact update command
-(`cli_not_managed`). Windows reports `canUpdateRemotely: false`: its update stops the payload's
-processes with `taskkill /T`, which would end the updater (a descendant of the daemon), and Task
-Scheduler's treatment of a detached descendant across `/End` is unverified.
-
-Current development UI preserves an explicit failed outcome even when its target version is the
-version answering now; version equality can settle a pending reconnect, but does not prove service
-recovery. The Updates row's session-restart note follows the item's machine identity, including
-this computer.
+Normal service start/restart, login startup, reconnect and crash recovery use already installed
+custom runtimes. They must not be converted into a release acquisition. Store/OS deployment
+policies and old OS updater jobs require separate rollout inspection; this source change does
+not mutate a user's installed jobs. See [Desktop-initiated CLI acquisition](binary-runtime.md#desktop-initiated-cli-acquisition)
+and the [custom update policy](../apps/docs/content/docs/releases/updates.mdx).
 
 ### App → CLI, with no ambient fallback
 
@@ -799,7 +692,7 @@ for this home's persisted selection — before `server set` the relay the defaul
 serves (the lifecycle observation), from `server set` on the target (pairing, service
 install/start). One context rule covers reads and writes: every other command bootstrap issues
 about this computer — the app's status read `daemon.service.status.v1`, service
-start/stop/autostart, `cli.update.v1`'s restart and verification — runs with the same cleared
+start/stop/autostart — runs with the same cleared
 selectors (`createSelectedCliInvocation`, the default for any invocation without an explicit
 environment), so the app proves ready exactly the relay setup wrote even under a stack pin. PATH
 exposure keeps the process environment (it is not relay-scoped).
@@ -847,8 +740,8 @@ In current development source, when the active relay is served by a user-owned p
 adds `cliOnly: true` to the same bundled executor. It asks and records the home-wide CLI choice,
 resolves the selected CLI and uses the existing PATH owner, then skips relay, authentication and
 service convergence. The result reports `machineId: null` and `serviceAction: none`; it supplies
-no readiness proof. `cliOnly` requires `reconsiderCli: true`. Managed acquisition and any required
-below-floor upgrade retain their existing owners and update/restart contract.
+no readiness proof. `cliOnly` requires `reconsiderCli: true`. Only usable already installed choices
+are offered; missing or below-floor CLIs fail without acquisition or upgrade.
 
 `auth status` and the daemon status block of `happier daemon status` name the relay by host and the
 signed-in account by its readable label (profile username, else display name) and a short id, and
@@ -906,7 +799,7 @@ login start the mode exists to remove — at the deliberate cost of no crash rel
 on-demand.
 
 In current development source (not yet released), the same shared planner gives current-user
-tasks (daemon, relay host, stack self-host and its auto-updater) a native action instead of `powershell.exe`: Task
+tasks (daemon, relay host and stack self-host) a native action instead of `powershell.exe`: Task
 Scheduler starts `services/<label>/launcher-<build>-<sha256 prefix>/happier-service-launcher.exe
 --wrapper "<services/<label>.ps1>" --diagnostic-log "<services/<label>.launcher.log>"`. It is a
 GUI-subsystem program, so no console window is created for the task; it starts the unchanged
@@ -930,8 +823,8 @@ PowerShell action, and refuses any other registered action. A task still registe
 action keeps working for start, stop and restart, and service status reports it as a launcher
 upgrade (`windowsLauncherUpgradeNeeded`), which doctor and background-service repair treat as needing
 a reinstall. Only `install` rewrites the action and verifies it afterwards; start/restart drift
-refresh rewrites the wrapper but never the task action. CLI self-update repairs a discovered legacy
-user task through that installer before its version-proven restart. It preserves the definition's
+refresh rewrites the wrapper but never the task action. Explicit installed-service repair can upgrade a discovered legacy
+user task through that installer; the removed CLI self-updater cannot do so. It preserves the definition's
 autostart and Desktop ownership, and preserves an external CLI command. A custom command prefix
 that the installer cannot represent is left unchanged with a warning. SYSTEM tasks still use the
 PowerShell action.
@@ -948,12 +841,9 @@ quits. The desktop app's own login item is no longer a separate setting: it **fo
 is unknown the login item is left as it is. A login item written by an earlier version (no arguments)
 is rewritten with `--menu-bar` the first time the setting is seen on. Debug builds never write it.
 
-An app update still opens the main window after a login start. The native updater writes
-`updater-relaunch.json` beside `tray-state.json` before calling the platform installer, because
-the Windows updater exits inside that call. The file records `{ "fromVersion": "<app version>" }`;
-startup consumes and deletes it before window registration, overriding `--menu-bar` only when
-the running version differs. Failed installs clear the file and retain the downloaded package
-for Retry; malformed or same-version intent never turns a normal login start into a window.
+The custom branch removes native updater installation and the `updater-relaunch.json` owner.
+A stale updater relaunch intent does not override ordinary `--menu-bar` login startup.
+Normal user launch, tray recreation and the installed service's autostart behavior remain.
 
 Both directions go through the CLI that owns the service definition, sequenced by two hsetup kinds
 that extend the existing `daemon.service.*` family (`apps/bootstrap/src/systemTasks/kinds/daemonService.ts`):
@@ -994,8 +884,8 @@ ever observed): on keeps the tray and touches nothing; off owes the stop, which 
 so no session visible — is asked about before anything stops. The asymmetry is deliberate — leaving the
 daemon running costs nothing the user did not already have, while stopping it can end in-flight
 agent work — so the service is only ever stopped by an answer that was actually reached. A force
-quit, an OS shutdown or a logout that kills the app part-way through leaves it running, and an
-update relaunch never asks at all. Nothing waits on a timer: a quit the webview cannot finish is
+quit, an OS shutdown or a logout that kills the app part-way through leaves it running.
+There is no built-in updater relaunch in this custom branch. Nothing waits on a timer: a quit the webview cannot finish is
 finished by pressing Quit again.
 
 **Which quit gestures reach the handoff.** Only `app.exit` produces `RunEvent::ExitRequested`, so a
@@ -1102,7 +992,7 @@ This is unreleased development behavior; compatibility with ActualTitleButtons h
 On Windows and Linux, `window_frame.rs` owns the main window's remembered physical position,
 inner size and maximized state in `window-state/main-window-frame.json`. One app-lifetime tracker
 survives tray-driven window recreation, debounces changes and flushes pending state on destruction,
-actual app exit and Windows updater installation. Failed writes remain pending for the next flush.
+actual app exit. Native updater installation is removed in the custom branch. Failed writes remain pending for the next flush.
 Controls and persistence share the chrome owner's native presentation-state read; Linux uses
 current GDK flags so stale GTK/Tao flags cannot classify maximized geometry as normal.
 Minimized and fullscreen geometry does not replace the last normal frame. Restoration rejects
@@ -1176,7 +1066,7 @@ background service per relay (`happier daemon service list --json` / `daemon sta
     treating missing fields as unknown; they must not reconstruct them from relay rows.
   - The CLI discovery owner classifies enumeration failures as `service_inventory_unavailable`,
     with a named diagnostic and the underlying OS error as its cause. Startup preflight, service
-    install and self-update restart planning consume this same failure; only a missing directory
+    install and explicit local payload restart planning consume this same failure; only a missing directory
     (`ENOENT`) proves an empty inventory.
 - **One selector.** `packages/cli-common/src/service/serving.ts#resolveServingThisComputerService`
   selects the eligible installed pin first, otherwise the available default-following service
@@ -1254,9 +1144,9 @@ background service per relay (`happier daemon service list --json` / `daemon sta
     "Remove anyway" question, saying this computer's service for that relay may keep running. If
     the app knows its own service serves the relay, it keeps the relay.
   - A service the user set up is left in place and the confirmation says so.
-- **CLI update.** `cli.update.v1` restarts and proves every running service daemon of this home and
-  ring through the shared `planServiceDaemonsRestartAfterCliUpdate`. It names any relay service it
-  could not read.
+- **CLI replacement.** The `cli.update.v1` registration and app executor are removed. Separately
+  authorized explicit local payload deployment retains installed-service restart planning and
+  names relay services it cannot inspect; it does not acquire a release.
 
 "Keep it as is" is remembered on this device for the daemon it was said about — its relay and
 validated account — through the same device-local settings owner as "always move". While the daemon
@@ -1684,16 +1574,28 @@ inventory withdraws its choices; a failed discovery retains the last published
 choices. This accommodates V2's initially empty plugin inventory without polling
 or weakening validation against the server's current model inventory.
 
-Herdr-specific transport lives in `integrations/herdr`. The adapter uses direct argv
+Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
+Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
+names regardless of prefix casing. This transport correction does not enable Windows direct terminal
+attach; the terminal-host resolver still refuses that mode.
+The adapter uses direct argv
 launch, styled screen capture, input, process inspection, and terminal attachment.
 Runtime detection requires a stable Herdr release at or after `0.9.2`, and attach
 and startup also verify the running server's version before using it.
+In development source, Stop and liveness checks for an existing Herdr pane use the
+recorded socket and terminal ID independently of executable detection.
 In the development source, standalone Claude unified uses the default Herdr server,
 matching `happier herdr`; recovery of a retained attachment keeps its recorded server namespace. Daemon
 requests retain their explicitly selected namespace. Generated agent names label
 the panes rather than creating separate Herdr servers.
 Claude unified reuses the existing composer parser and prompt-submission verifier;
 successful terminal writes are not provider acceptance acknowledgements.
+The development parser recognizes Claude's bordered `↑ N more` composer viewport
+when a small terminal hides the prompt marker. The parser accepts labels such as the
+session name or `↓ N more` in the horizontal rules. A scrolled viewport requires an
+`↑ N more` label delimited by rule glyphs in its top row. Submission verifies the visible
+prompt text through that same parser, without requiring a terminal attachment or
+resize; an unrelated visible draft remains protected.
 In development source, normal and shell prompts share one active-input selection and
 wrapped-text reader. Shell input is verification-only: it cannot make the terminal
 ready for an ordinary message, and only a request starting with `!` can authorize
@@ -1786,6 +1688,12 @@ deadlines and cancellation remain available. A guarded refusal to signal never
 authorizes an unsafe kill: Stop rechecks positive runner exit before deciding
 that termination is incomplete. Transport timeout or disconnect still does not
 prove physical termination.
+When a hosted launch reports a separate runner PID, Stop and planned restart
+use that runner's own process witness for signaling and exit observation. The
+launcher remains the tracking key until exit or promotion, so cleanup settles
+the original tracked session. On POSIX, a terminal hangup now enters the runner's
+existing shutdown path, giving it a chance to close its publisher before the
+terminal host forcibly terminates the process.
 In current 0.2 development source, Stop actions retain the original tool caller
 through approval replay and carry optional diagnostic source fields to the daemon.
 The authenticated HTTP and machine-RPC receivers record their own transport;
@@ -1809,10 +1717,17 @@ remote serviceability projection does not block retirement of the old local
 evidence. That projection remains untouched. Remote-only recovery without captured
 local custody still refuses a changed target; transport failures remain retryable.
 
-On Linux, startup migration always considers explicitly tracked daemon-owned
-session processes. Sweeping untracked processes from the daemon's cgroup additionally
-requires a service-managed startup in an actual service cgroup; a manually started
-daemon must not transfer unrelated processes from a shared SSH or editor scope.
+On Linux, new daemon-spawned runners use a systemd user scope when the provisioned
+`happier-jobs.slice` policy is available. Otherwise the runner launches directly
+and inherits the launching process's cgroup. The scope sets `OOMPolicy=continue`:
+when the kernel OOM-kills one process inside it, such as a tool command, only that
+process fails and the runner and its agent keep running. With systemd's default
+`stop`, one such kill stopped the whole Session. The installed daemon service uses
+`KillMode=process` so direct children can survive a daemon restart. Reattachment
+tracks existing sessions in their current cgroups.
+
+The daemon strips the retired self-migration flag from child environments and masks
+it in tmux windows so an older runner snapshot cannot reactivate cgroup writes.
 
 For child-owned same-pane launches, the shared terminal runtime owns the native
 process. Claude unified, runner-managed Codex/OpenCode TUIs, and standalone native
@@ -2003,6 +1918,13 @@ marker evidence. Visible-console startup reports the early exit immediately;
 the tracked exit owner completes retirement separately and logs cleanup failure
 without discarding the remaining custody evidence.
 
+In current development, routine `writeSessionMarker` refreshes preserve the existing
+marker’s `activeTurnId` for the same Session under the marker mutation lock.
+`updateSessionMarkerActiveTurn` owns lifecycle changes to that field. A delayed
+metadata webhook therefore cannot resurrect a completed turn or erase an active
+one before daemon reattachment; the webhook does not copy volatile turn state.
+The marker format and restart-admission rules are unchanged.
+
 Development startup recovery uses `daemonProcessScopeIdentity.ts` to keep runners
 within their owning Happier home and daemon lifecycle. Markerless recovery requires
 recorded home and lifecycle identity; older runners without an explicit lifecycle
@@ -2022,10 +1944,13 @@ network, timeout, inventory-conflict and server failures retry until activation 
 shutdown. Delays use the existing quota failure-backoff bounds and jitter through
 the daemon's backoff calculator; activation does not hold machine connection open.
 Authentication and invalid-content failures leave the policy disabled and emit a
-warning. Shutdown cancels retry waits and prevents late coordinator creation.
+warning. Shutdown cancels retry waits and prevents late activation.
 
-Late activation assigns the same coordinator, schedules current-source refresh and
-starts the same quota loop as successful startup. Connectivity pause/resume reads
+When quota support is enabled, the daemon can redeem a manually selected reset
+while inventory hydration is pending or has failed. The quota coordinator checks
+the selected credential and fresh provider eligibility and owns the receipt for
+manual and automatic use. After hydration, the daemon uses that same coordinator
+to schedule current-source refresh and start the quota loop. Connectivity pause/resume reads
 the current loop handle, so a loop created after machine connection still follows
 connectivity changes. Session credential hot-apply warnings include the Session,
 service, available profile/group/generation, mapped failure code and sanitized
@@ -2201,10 +2126,32 @@ continues to require the exact captured issue. The arming-time check cannot esta
 the original failure across a restart or re-arming. A superseded live turn or
 archived session settles the old recovery
 terminally instead of waiting for provider proof after suppressing admission.
+Claude's public usage-limit issue is projected through the protocol schema's own
+field set without validating provider values before failure publication. Provider
+observation time, account attribution, sidechain attribution and note kind remain
+internal evidence. Invalid values reach the existing durable admission reduction
+below rather than throwing before local turn failure and recovery reporting. At durable
+mutation validation, an invalid issue on an otherwise valid terminal failure loses
+only the deepest invalid fields or unknown keys first. The same owner revalidates
+before dropping an affected top-level field, then falls back to the shared generic
+failure issue if necessary, with a warning in the default file log. Valid reset and
+account-association details survive optional-field errors. The terminal transition
+remains authoritative; malformed mutation fields still fail validation. Historical
+invalid-issue failures retained only as recovery evidence remain quarantined at
+startup; this admission correction does not replay them. Existing recovery of other
+supported dead-letter shapes is unchanged. The server may settle delayed terminal
+evidence for an older turn without replacing a later-begun current turn, including
+when that current turn has completed. Lists, badges, presence and socket updates
+continue to consume the canonical current-turn projection.
+Runtime-state revision and generation conflicts retry under the existing recovery
+scheduler budget and backoff, rather than immediately cancelling recovery.
 Failure reporting does not wait for its durable projection.
-An unresolved projection is retryable while the live turn matches the projected
-in-progress turn. Without that witness, or when the projected turn is already
-completed or cancelled, recovery settles terminally without admitting a continuation.
+An unresolved in-progress projection remains retryable when there is no local
+active turn, or when the local active turn matches the projection. This allows a
+locally failed turn to publish its durable terminal mutation before continuation
+admission. A conflicting local turn, an archived session or a failure after arming
+still supersedes recovery; completed or cancelled projections settle terminally.
+Projection waits consume the existing recovery attempt budget and backoff.
 Completed projections omit both the failed issue and input origin; they cannot
 distinguish provider task notifications from newer human work. The terminal
 recovery event appears in the session transcript, but cancelled usage-limit
@@ -2512,6 +2459,8 @@ Sessions can be started by:
 - Remote requests over RPC (from mobile/web via machine connection).
 
 Daemon session spawning uses `registerCommonHandlers` to expose a controlled RPC surface (shell commands, file operations, search/diff helpers).
+
+In development builds, the regular daemon runner inherits the daemon's D-Bus session address and the tmux runner carries it in its essential window environment. Claude's Agent SDK and unified-terminal launches both use `buildClaudeSubprocessEnv`, which preserves that address. `resolveSpawnChildEnvironment` takes named defaults from the daemon's `HAPPIER_SESSION_FORWARD_ENV` setting and uses the existing explicit environment handoff so the same values reach hosted runners and filtered provider launches. Profile and session values take precedence. Selected values stay in the process launch environment.
 
 In development builds, Claude's metadata producer supplies its explicit non-secret native account-directory override to `createSessionMetadata`, which publishes it in `nativeAgentEnvironmentV1`. `resolveSessionRuntimeSnapshot` restores it before spawn environment validation, with explicit incoming overrides taking precedence. `sessionNativeEnvironment` owns the allowlist also consumed by durable respawn descriptors; arbitrary shell variables and credentials are not copied into metadata. The shared factory does not infer native directories from another Agent's ambient environment. Older session metadata without this optional field retains its existing behavior.
 

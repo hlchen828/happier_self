@@ -1,3 +1,4 @@
+import { getSessionListViewportDemandedIds } from '@/sync/domains/session/listing/sessionListViewportDemand';
 import {
     V2SessionListResponseSchema,
     isSessionEncryptionModeAllowedByClientRequirement,
@@ -17,12 +18,11 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import {
     buildSessionListRenderableFromSession,
     readRollbackEligibleTurnStarts,
-    type SessionListRenderableMetadata,
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resolveSessionRuntimePresenceFields } from '@/sync/domains/session/attention/deriveSessionRuntimePresentationState';
 import { resolveSessionPresence } from '@/sync/domains/session/sessionLifecycleProjection';
 import type { SessionListCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
-import { isSessionListCacheEntryMetadataUsable } from '@/sync/domains/state/warmCacheAdapters';
+import { readSessionListRenderableMetadataFromCacheEntry } from '@/sync/domains/state/warmCacheAdapters';
 import {
     createSessionDataKeyHydrationPlan,
     hydrateSessionDataKeys,
@@ -244,19 +244,7 @@ function buildRenderableFromRowAndCache(
         && currentRenderable.metadata != null;
     const currentAgentStateMatches = row.encryptionMode === 'plain'
         && currentRenderable?.agentStateVersion === row.agentStateVersion;
-    const metadataFromCache: SessionListRenderableMetadata | null = isSessionListCacheEntryMetadataUsable(cachedEntry)
-        ? {
-            name: cachedEntry.name,
-            summaryText: cachedEntry.summaryText ?? null,
-            path: cachedEntry.path,
-            homeDir: cachedEntry.homeDir ?? null,
-            host: cachedEntry.host ?? null,
-            machineId: cachedEntry.machineId ?? null,
-            flavor: cachedEntry.flavor ?? null,
-            directSessionV1: cachedEntry.directSessionV1 ?? null,
-            hiddenSystemSession: cachedEntry.hiddenSystemSession === true,
-        }
-        : null;
+    const metadataFromCache = readSessionListRenderableMetadataFromCacheEntry(cachedEntry);
     // A compact cache may predate canonical identity projection even at the same
     // metadata version. Prefer full metadata, which retains the runtime evidence.
     const useExistingSessionMetadata = existingMetadataMatches;
@@ -370,6 +358,7 @@ function buildRenderableFromRowAndCache(
         active: row.active,
         activeAt: row.activeAt,
         archivedAt: row.archivedAt ?? null,
+        cloudCopyLeftAt: row.cloudCopyLeftAt ?? null,
         pendingCount: row.pendingCount,
         pendingBlockedCount: row.pendingBlockedCount,
         pendingVersion: row.pendingVersion,
@@ -420,6 +409,7 @@ function isCurrentRenderableCompleteForWarmHydration(
     if (currentRenderable.metadataVersion < row.metadataVersion) return false;
     if (currentRenderable.agentStateVersion < row.agentStateVersion) return false;
     if ((currentRenderable.archivedAt ?? null) !== (row.archivedAt ?? null)) return false;
+    if ((currentRenderable.cloudCopyLeftAt ?? null) !== (row.cloudCopyLeftAt ?? null)) return false;
     if ((currentRenderable.runtimeActivityState ?? null) !== (row.runtimeActivityState ?? null)) return false;
     if ((currentRenderable.runtimeActivityActiveCount ?? null) !== (row.runtimeActivityActiveCount ?? null)) return false;
     if ((currentRenderable.runtimeActivityObservedAt ?? null) !== (row.runtimeActivityObservedAt ?? null)) return false;
@@ -1632,6 +1622,7 @@ export async function fetchAndApplySessions(params: {
     if (shouldApplyRenderables) {
         const priorityHydrationSessionIds = new Set([
             ...normalizeSessionListHydrationSessionIds(params.priorityHydrationSessionIds),
+            ...getSessionListViewportDemandedIds(params.serverId),
         ]);
         for (const row of sessions) {
             if (isSessionListRowAttentionHydrationPriority(row)) {

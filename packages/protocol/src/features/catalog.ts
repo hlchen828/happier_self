@@ -375,6 +375,18 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'client',
   },
+  plans: {
+    description: 'Plan limits, usage and offers for this server (Plans & Supporter page).',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  supporter: {
+    description: 'Supporter offer, avatar ring, credits, the GitHub star ask and the supporter prompt.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
   bugReports: {
     description: 'Bug report submission and diagnostics capability.',
     defaultFailMode: 'fail_closed',
@@ -430,10 +442,10 @@ const FEATURE_CATALOG_DEFINITION = {
     representation: 'client',
   },
   'memory.search': {
-    description: 'Local memory search UI entry and configuration surfaces.',
+    description: 'Account-consented distributed memory search and machine configuration.',
     defaultFailMode: 'fail_closed',
     dependencies: [],
-    representation: 'client',
+    representation: 'server',
   },
   'sessions.direct': {
     description: 'Direct sessions (provider-backed transcript).',

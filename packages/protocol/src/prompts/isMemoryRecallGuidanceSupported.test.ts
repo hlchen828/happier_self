@@ -16,7 +16,7 @@ describe('isMemoryRecallGuidanceSupported', () => {
     expect(enabled).toBe(false);
   });
 
-  it('returns true when one requested surface exposes both memory actions', () => {
+  it('does not advertise unavailable tools even when action preferences enable them', () => {
     const enabled = isMemoryRecallGuidanceSupported({
       surfaces: ['voice_tool', 'voice_action_block'],
       isActionEnabled: (actionId, surface) => {
@@ -25,6 +25,6 @@ describe('isMemoryRecallGuidanceSupported', () => {
       },
     });
 
-    expect(enabled).toBe(true);
+    expect(enabled).toBe(false);
   });
 });

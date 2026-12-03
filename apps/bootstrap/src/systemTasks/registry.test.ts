@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { executeSystemTask } from '@happier-dev/cli-common/systemTasks';
+import { writeHappierCliChoice } from '@happier-dev/cli-common/firstPartyRuntime';
+import { installManagedCliFixture } from './localHappierCliFixture.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createDefaultInteractiveKinds } from '../bin/hsetup.js';
@@ -371,6 +373,20 @@ if (argv[0] === 'status' && argv[1] === '--json') {
 }
 
 describe('createHsetupSystemTaskRegistry', () => {
+  it('does not expose built-in Happier update or relay acquisition tasks', async () => {
+    const registry = createHsetupSystemTaskRegistry();
+    for (const kind of ['cli.update.v1', 'relay.runtime.installOrUpdate.v1']) {
+      expect(registry.has(kind)).toBe(false);
+      expect(await executeSystemTask({
+        spec: { protocolVersion: 1, kind, params: {} }, taskId: 'disabled-update', registry, emitEvent() {},
+      })).toMatchObject({ ok: false });
+    }
+    expect(registry.has('relay.runtime.status.v1')).toBe(true);
+    expect(registry.has('relay.runtime.start.v1')).toBe(true);
+    expect(registry.has('daemon.service.autostart.set.v1')).toBe(true);
+    expect(registry.has('secureAccess.tailscale.v1')).toBe(true);
+  });
+
   it('dispatches local setup only through the interactive map, and no longer answers the deleted relay repair kind', () => {
     const registry = createHsetupSystemTaskRegistry();
     const interactiveKinds = createDefaultInteractiveKinds();
@@ -944,12 +960,19 @@ posixDescribe('createHsetupSystemTaskRegistry cli.pathExposure kinds', () => {
     const previousPath = process.env.PATH;
     const zshrcPath = join(homeDir, '.zshrc');
     writeFileSync(zshrcPath, '# mine\n', 'utf8');
+    const foreignBin = join(homeDir, 'external-bin');
+    const foreignCommand = join(foreignBin, 'happier');
+    mkdirSync(foreignBin);
+    writeFileSync(foreignCommand, '#!/bin/sh\nexit 0\n');
+    chmodSync(foreignCommand, 0o755);
     try {
       process.env.HOME = homeDir;
       process.env.SHELL = '/bin/zsh';
       process.env.HAPPIER_HOME_DIR = join(homeDir, '.happier');
-      process.env.PATH = '';
+      process.env.PATH = foreignBin;
       delete process.env.HAPPIER_NO_PATH_UPDATE;
+      await installManagedCliFixture({ processEnv: process.env });
+      await writeHappierCliChoice({ choice: { mode: 'managed' }, processEnv: process.env });
       const registry = createHsetupSystemTaskRegistry();
       const params = { surface: 'desktop.ui', target: { kind: 'local' }, mode: 'user' };
 
@@ -968,7 +991,7 @@ posixDescribe('createHsetupSystemTaskRegistry cli.pathExposure kinds', () => {
           changed: true,
           shellReloadHint: expect.stringContaining(zshrcPath),
           failure: null,
-          existingCommand: null,
+          existingCommand: foreignCommand,
         },
       });
       expect(readFileSync(zshrcPath, 'utf8')).toContain(`export PATH="${join(homeDir, '.happier', 'bin')}:$PATH"`);

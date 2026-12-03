@@ -2,7 +2,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import {
   formatPublicReleaseChannel,
@@ -27,28 +26,11 @@ function parseBool(value, name) {
   fail(`${name} must be 'true' or 'false' (got: ${value})`);
 }
 
-/**
- * @param {{ dryRun: boolean }} opts
- * @param {string} cmd
- * @param {string[]} args
- * @param {{ cwd?: string; stdio?: 'inherit' | 'pipe'; env?: Record<string, string> }} [extra]
- * @returns {string}
- */
-function run(opts, cmd, args, extra) {
-  const cwd = extra?.cwd ? path.resolve(extra.cwd) : process.cwd();
-  const printable = `${cmd} ${args.map((a) => (a.includes(' ') ? JSON.stringify(a) : a)).join(' ')}`;
-  if (opts.dryRun) {
-    console.log(`[dry-run] (cwd: ${cwd}) ${printable}`);
-    return '';
-  }
-
-  return execFileSync(cmd, args, {
-    cwd,
-    env: { ...process.env, ...(extra?.env ?? {}) },
-    encoding: 'utf8',
-    stdio: extra?.stdio ?? 'inherit',
-    timeout: 30 * 60_000,
-  });
+/** @param {string} name */
+function isManualDeploymentArtifact(name) {
+  return !name.endsWith('.sig') && name !== 'latest.json'
+    && !/\.(?:app|AppImage|appimage)\.tar\.gz$/.test(name)
+    && !/\.(?:msi|exe|nsis)\.zip$/.test(name);
 }
 
 /**
@@ -64,8 +46,11 @@ function copyDir(repoRoot, fromDir, toDir, opts) {
     console.log(`[dry-run] copy dir: ${path.relative(repoRoot, src)} -> ${path.relative(repoRoot, dst)}`);
     return;
   }
+  if (fs.existsSync(dst) && fs.readdirSync(dst).length > 0) {
+    fail(`Refusing to reuse a non-empty desktop deployment asset directory: ${path.relative(repoRoot, dst)}. Use an empty destination to avoid carrying historical updater assets.`);
+  }
   fs.mkdirSync(dst, { recursive: true });
-  fs.cpSync(src, dst, { recursive: true });
+  fs.cpSync(src, dst, { recursive: true, filter: (file) => fs.statSync(file).isDirectory() || isManualDeploymentArtifact(path.basename(file)) });
 }
 
 /**
@@ -100,7 +85,7 @@ function copyDirFlattened(repoRoot, fromDir, toDir, opts) {
         queue.push(fromPath);
         continue;
       }
-      if (!entry.isFile()) continue;
+      if (!entry.isFile() || !isManualDeploymentArtifact(entry.name)) continue;
       if (seenNames.has(entry.name)) {
         fail(`Cannot flatten desktop release assets with duplicate filename: ${entry.name}`);
       }
@@ -113,23 +98,6 @@ function copyDirFlattened(repoRoot, fromDir, toDir, opts) {
   for (const { fromPath, name } of files) {
     fs.copyFileSync(fromPath, path.join(dst, name));
   }
-}
-
-/**
- * @param {string} repoRoot
- * @param {string} fromFile
- * @param {string} toFile
- * @param {{ dryRun: boolean }} opts
- */
-function copyFile(repoRoot, fromFile, toFile, opts) {
-  const src = path.resolve(repoRoot, fromFile);
-  const dst = path.resolve(repoRoot, toFile);
-  if (opts.dryRun) {
-    console.log(`[dry-run] copy file: ${path.relative(repoRoot, src)} -> ${path.relative(repoRoot, dst)}`);
-    return;
-  }
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
-  fs.copyFileSync(src, dst);
 }
 
 /**
@@ -192,43 +160,8 @@ async function main() {
   const version = environment === 'production' ? uiVersion : computeRollingVersion(uiVersion, /** @type {'preview' | 'publicdev'} */ (environment));
   const releaseTag =
     environment === 'preview' ? 'ui-desktop-preview' : environment === 'publicdev' ? 'ui-desktop-dev' : `ui-desktop-v${uiVersion}`;
-  const notes =
-    environment === 'preview'
-      ? 'Rolling preview build.'
-      : environment === 'publicdev'
-        ? 'Rolling dev build.'
-        : 'See the UI release notes for details.';
-  const pubDate = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-
   console.log(
     `[pipeline] tauri publish assets: env=${formatPublicReleaseChannel(environment === 'production' ? 'stable' : environment, { stableAlias: 'production' })} ui_version=${uiVersion} version=${version} release_tag=${releaseTag}`
-  );
-
-  const latestJsonRel = path.join(publishDir, 'latest.json');
-
-  run(
-    opts,
-    process.execPath,
-    [
-      'apps/ui/tools/tauri/make-latest-json.mjs',
-      '--channel',
-      environment,
-      '--version',
-      version,
-      '--pub-date',
-      pubDate,
-      '--notes',
-      notes,
-      '--repo',
-      repo,
-      '--release-tag',
-      releaseTag,
-      '--artifacts-dir',
-      artifactsDir,
-      '--out',
-      latestJsonRel,
-    ],
-    { cwd: repoRoot },
   );
 
   // Assemble per-release payloads (folder names intentionally stable and public).
@@ -238,10 +171,8 @@ async function main() {
   const versionedDir = path.join(publishDir, 'ui-desktop-v');
 
   if (environment === 'preview') {
-    copyFile(repoRoot, latestJsonRel, path.join(previewDir, 'latest.json'), opts);
     copyDir(repoRoot, artifactsDir, previewDir, opts);
   } else if (environment === 'publicdev') {
-    copyFile(repoRoot, latestJsonRel, path.join(publicdevDir, 'latest.json'), opts);
     copyDir(repoRoot, artifactsDir, publicdevDir, opts);
   } else {
     if (opts.dryRun) {
@@ -249,7 +180,6 @@ async function main() {
       return;
     }
     copyDirFlattened(repoRoot, artifactsDir, versionedDir, opts);
-    copyFile(repoRoot, latestJsonRel, path.join(versionedDir, 'latest.json'), opts);
     const assetNames = fs.readdirSync(versionedDir, { withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => entry.name)

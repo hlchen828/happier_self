@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -217,6 +217,27 @@ test('installed SwiftBar assets resolve server-scoped daemon state without HAPPI
     JSON.stringify({ pid: process.pid }) + '\n',
     'utf8'
   );
+
+  // The real menu installer makes its wrapper executable.
+  await chmod(join(installedSwiftbarDir, 'hstack.sh'), 0o755);
+  await mkdir(join(fakeHome, 'cache'));
+  await writeFile(join(fakeHome, 'cache', 'update.json'), JSON.stringify({ updateAvailable: true, current: '1.2.3', latest: '99.0.0' }));
+  await writeExecutable(join(fakeBin, 'tailscale'), '#!/bin/sh\nexit 1\n');
+  const menu = runSwiftbar(join(installedSwiftbarDir, 'hstack.5s.sh'), { env: {
+    HOME: fakeHome,
+    PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+    HAPPIER_STACK_HOME_DIR: fakeHome,
+    HAPPIER_STACK_CANONICAL_HOME_DIR: fakeHome,
+    HAPPIER_STACK_RUNTIME_DIR: join(fakeHome, 'runtime'),
+    HAPPIER_STACK_STORAGE_DIR: storageDir,
+    HAPPIER_STACK_ENV_FILE: envFile,
+    HAPPIER_STACK_SWIFTBAR_PRIMARY_STACK: stackName,
+    HAPPIER_STACK_STACK: stackName,
+    HAPPIER_STACK_MENUBAR_MODE: 'selfhost',
+  } });
+  assert.equal(menu.status, 0, menu.stderr);
+  assert.match(menu.stdout, /param1=doctor/);
+  assert.doesNotMatch(menu.stdout, /param1=self param2=(?:check|update)|Update available|Updates: up to date|99\.0\.0/);
 
   const helperRes = runBashInline(
     [

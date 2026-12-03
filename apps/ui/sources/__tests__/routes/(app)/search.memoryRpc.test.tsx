@@ -1,6 +1,15 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installMemoryAccountBoundaryMocks } from '@/dev/testkit/harness/memoryAccountHarness';
+
+let account: ReturnType<typeof installMemoryAccountBoundaryMocks>;
+beforeEach(() => {
+    account ??= installMemoryAccountBoundaryMocks();
+    account.state.enabled = true;
+    account.store.setState({ profile: { ...account.store.getState().profile, memorySearchEnabled: true }, machineListByServerId: { srv_1: machinesState } });
+    for (const machine of machinesState) machine.activeAt = Date.now();
+});
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import {
@@ -107,7 +116,9 @@ installSearchRouteCommonModuleMocks({
         return createStorageModuleMock({
             importOriginal,
             overrides: {
-                useAllMachines: () => machinesState,
+                storage: account.store,
+                getStorage: () => account.store,
+                useAllMachines: () => account.store((state) => state.machineListByServerId.srv_1 ?? machinesState),
             },
         });
     },
@@ -122,6 +133,12 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
         },
     ),
 }));
+
+vi.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+vi.mock('@shopify/flash-list', async () => {
+    const { createCapturingFlashListMock } = await import('@/dev/testkit/mocks/flashList');
+    return createCapturingFlashListMock({ memoizeItems: true }).module;
+});
 
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: (featureId: string) => featureEnabledState[featureId] === true,
@@ -226,6 +243,91 @@ async function settleMemorySearchScreen() {
 }
 
 describe('Memory search screen', () => {
+    it('sends machine, kind, agent, project and configuration filters through the existing RPC', async () => {
+        machineRpcSpy.mockImplementation(async (params) => params.method === 'daemon.memory.status' ? createMemoryStatusResponse(true) : { v: 1, ok: true, sourceMachineId: params.machineId, hits: [] });
+        const screen = await renderMemorySearchScreen();
+        await settleMemorySearchScreen();
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-machine-trigger').props.onSelect('m2'); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-kind-trigger').props.onSelect('instruction'); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-agent-trigger').props.onSelect('codex'); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-project').props.onChangeText('project-a'); findRequiredTestNode(screen, 'memory-search-config-root').props.onChangeText('work'); findRequiredTestNode(screen, 'memory-search-query').props.onChangeText('synthetic'); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-submit').props.onPress(); });
+        const calls = machineRpcSpy.mock.calls.filter(([args]) => args.method === 'daemon.memory.search');
+        expect(calls).toHaveLength(1);
+        expect(calls[0][0]).toMatchObject({ machineId: 'm2', payload: { source: { kinds: ['instruction'], agentIds: ['codex'], projects: ['project-a'], configRootIds: ['work'] } } });
+    });
+
+    it('removes a revoked machine detail and ignores its in-flight detail response', async () => {
+        const source = { sourceId: 'opaque-revoked', sourceMachineId: 'm1', agentId: 'codex', configRootId: 'work', project: null, kind: 'instruction', relativePath: 'AGENTS.md', contentVersion: 'v1', updatedAtMs: 10 };
+        let finishDetail: ((value: unknown) => void) | undefined;
+        machineRpcSpy.mockImplementation((params) => {
+            if (params.method === 'daemon.memory.status') return Promise.resolve(createMemoryStatusResponse(true));
+            if (params.method === 'daemon.memory.getWindow') return new Promise((resolve) => { finishDetail = resolve; });
+            return Promise.resolve({ v: 1, ok: true, sourceMachineId: params.machineId, hits: [], nativeHits: params.machineId === 'm1' ? [{ ...source, summary: 'Synthetic private source', score: 1 }] : [] });
+        });
+        const screen = await renderMemorySearchScreen();
+        await settleMemorySearchScreen();
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-query').props.onChangeText('synthetic'); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-submit').props.onPress(); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-native-m1-opaque-revoked').props.onPress(); });
+        expect(screen.findByTestId('memory-search-native-detail')).toBeTruthy();
+        await act(async () => { account.store.setState({ machineListByServerId: { srv_1: [machinesState[1]] } }); });
+        await act(async () => { finishDetail?.({ v: 1, sourceMachineId: 'm1', snippets: [], citations: [], nativeDocument: { source, content: 'Late revoked text' } }); });
+        expect(screen.findAllByTestId('memory-search-native-detail')).toHaveLength(0);
+        expect(screen.findAllByTestId('memory-search-native-m1-opaque-revoked')).toHaveLength(0);
+    });
+    it('does not commit already opened native content after its machine is revoked', async () => {
+        const source = { sourceId: 'opaque-ready', sourceMachineId: 'm1', agentId: 'codex', configRootId: 'work', project: null, kind: 'instruction', relativePath: 'AGENTS.md', contentVersion: 'v1', updatedAtMs: 10 };
+        machineRpcSpy.mockImplementation(async (params) => {
+            if (params.method === 'daemon.memory.status') return createMemoryStatusResponse(true);
+            if (params.method === 'daemon.memory.getWindow') return { v: 1, sourceMachineId: 'm1', snippets: [], citations: [], nativeDocument: { source, content: 'Synthetic native content' } };
+            return { v: 1, ok: true, sourceMachineId: params.machineId, hits: [], nativeHits: params.machineId === 'm1' ? [{ ...source, summary: 'Synthetic native summary', score: 1 }] : [] };
+        });
+        const Screen = (await import('@/app/(app)/search')).default;
+        let inspectCommit: (() => void) | undefined;
+        const screen = await renderScreen(<React.Profiler id="memory-search" onRender={() => inspectCommit?.()}><Screen /></React.Profiler>);
+        await settleMemorySearchScreen();
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-query').props.onChangeText('synthetic'); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-submit').props.onPress(); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-native-m1-opaque-ready').props.onPress(); });
+        expect(findRequiredTestNode(screen, 'memory-search-native-content').props.children).toBe('Synthetic native content');
+
+        // A final-tree assertion alone misses the commit before passive effects clear the detail.
+        const visibleAtCommit: boolean[] = [];
+        inspectCommit = () => { visibleAtCommit.push(Boolean(screen.findByTestId('memory-search-native-content'))); };
+        await act(async () => { account.store.setState({ machineListByServerId: { srv_1: [machinesState[1]] } }); });
+        expect(visibleAtCommit.length).toBeGreaterThan(0);
+        expect(visibleAtCommit).not.toContain(true);
+    });
+
+    it('keeps successful native results while another machine is unavailable, reads opaque details, and clears on consent revocation', async () => {
+        const source = { sourceId: 'opaque-1', sourceMachineId: 'm1', agentId: 'codex', configRootId: 'work', project: 'project-a', kind: 'instruction', relativePath: 'AGENTS.md', contentVersion: 'v1', updatedAtMs: 10 };
+        let finishSlow: ((value: unknown) => void) | undefined;
+        machineRpcSpy.mockImplementation((params: { method: string; machineId: string }) => {
+            if (params.method === 'daemon.memory.status') return Promise.resolve(createMemoryStatusResponse(true));
+            if (params.method === 'daemon.memory.getWindow') return Promise.resolve({ v: 1, sourceMachineId: 'm1', snippets: [], citations: [], nativeDocument: { source, content: 'Synthetic native document' } });
+            if (params.method === 'daemon.memory.search' && params.machineId === 'm1') return Promise.resolve({ v: 1, ok: true, sourceMachineId: 'm1', hits: [], nativeHits: [{ ...source, summary: 'Synthetic native summary', score: 0.8 }], nativeCoverage: [{ rootId: 'root-a', status: 'pending', indexedCount: 0 }] });
+            if (params.method === 'daemon.memory.search') return new Promise((resolve) => { finishSlow = resolve; });
+            throw new Error('unexpected rpc');
+        });
+        const screen = await renderMemorySearchScreen();
+        await settleMemorySearchScreen();
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-query').props.onChangeText('synthetic'); });
+        await act(async () => { findRequiredTestNode(screen, 'memory-search-submit').props.onPress(); });
+        await settleMemorySearchScreen();
+        expect(machineRpcSpy.mock.calls.filter(([args]) => args.method === 'daemon.memory.search').map(([args]) => args.machineId)).toEqual(['m1', 'm2']);
+        expect(findRequiredTestNode(screen, 'memory-search-coverage-root-a').props.children).toContain('memorySearchSettings.distributed.coverage.pending');
+        const hit = findRequiredTestNode(screen, 'memory-search-native-m1-opaque-1');
+        await act(async () => { hit.props.onPress(); });
+        await settleMemorySearchScreen();
+        expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({ method: 'daemon.memory.getWindow', payload: { sourceId: 'opaque-1', contentVersion: 'v1' } }));
+        expect(findRequiredTestNode(screen, 'memory-search-native-content').props.children).toBe('Synthetic native document');
+        await act(async () => { account.store.getState().applyProfile({ ...account.store.getState().profile, memorySearchEnabled: false }); });
+        await act(async () => { finishSlow?.({ v: 1, ok: true, sourceMachineId: 'm2', hits: [], nativeHits: [{ ...source, sourceMachineId: 'm2', summary: 'Late private result', score: 1 }] }); });
+        expect(screen.findAllByTestId('memory-search-native-m1-opaque-1')).toHaveLength(0);
+        expect(screen.findAllByTestId('memory-search-native-content')).toHaveLength(0);
+        expect(screen.findAllByTestId('memory-search-native-m2-opaque-1')).toHaveLength(0);
+    });
     it('loads daemon.memory.status for the selected machine', async () => {
         machineRpcSpy.mockImplementation(async (params: any) => {
             if (params?.method === 'daemon.memory.status') {
@@ -305,7 +407,7 @@ describe('Memory search screen', () => {
                 return createMemoryStatusResponse(true);
             }
             if (params?.method === 'daemon.memory.search') {
-                return { v: 1, ok: true, hits: [] };
+                return { v: 1, ok: true, sourceMachineId: params.machineId, hits: [] };
             }
             throw new Error('unexpected rpc');
         });

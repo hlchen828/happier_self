@@ -80,14 +80,17 @@ test('applyStackTauriOverrides disables updater artifacts when signing key is mi
     productName: 'Happier',
     identifier: 'dev.happier.app',
     bundle: { createUpdaterArtifacts: true },
+    plugins: { updater: { endpoints: ['https://example.invalid/latest.json'], pubkey: 'stale-key' }, shell: {} },
   };
 
   const out = applyStackTauriOverrides({ tauriConfig: structuredClone(base), env: {} });
 
   assert.equal(out.bundle.createUpdaterArtifacts, false);
+  assert.equal(out.plugins.updater, undefined);
+  assert.deepEqual(out.plugins.shell, {});
 });
 
-test('applyStackTauriOverrides keeps updater artifacts enabled when signing key is present', () => {
+test('applyStackTauriOverrides disables updater artifacts even when signing key is present', () => {
   const base = {
     productName: 'Happier',
     identifier: 'dev.happier.app',
@@ -99,7 +102,7 @@ test('applyStackTauriOverrides keeps updater artifacts enabled when signing key 
     env: { TAURI_SIGNING_PRIVATE_KEY: 'fake-key-for-test' },
   });
 
-  assert.equal(out.bundle.createUpdaterArtifacts, true);
+  assert.equal(out.bundle.createUpdaterArtifacts, false);
 });
 
 test('applyStackTauriOverrides allows explicit updater-artifacts override via env', () => {
@@ -119,5 +122,5 @@ test('applyStackTauriOverrides allows explicit updater-artifacts override via en
     tauriConfig: structuredClone(base),
     env: { HAPPIER_STACK_TAURI_CREATE_UPDATER_ARTIFACTS: '1' },
   });
-  assert.equal(outEnabled.bundle.createUpdaterArtifacts, true);
+  assert.equal(outEnabled.bundle.createUpdaterArtifacts, false);
 });

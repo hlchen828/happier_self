@@ -10,11 +10,13 @@ const executionRunAction = vi.fn(async () => ({ ok: true }));
 const listAgentBackendsForVoiceTool = vi.fn(async () => ({ items: [] }));
 const listAgentModelsForVoiceTool = vi.fn(async () => ({ items: [] }));
 const sessionRpcWithServerScopeMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ ok: true }));
+const machineRpcWithServerScopeMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ v: 1, ok: true, hits: [] }));
 const patchSessionMetadataWithRetry = vi.fn(async (_sessionId: string, updater: (metadata: any) => any) => {
   updater({ path: '/tmp/project', host: 'localhost' });
 });
 
-vi.mock('@/sync/ops/sessionExecutionRuns', () => ({
+vi.mock('@/sync/ops/sessionExecutionRuns', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/ops/sessionExecutionRuns')>(),
   sessionExecutionRunStart: executionRunStart,
   sessionExecutionRunList: executionRunList,
   sessionExecutionRunGet: executionRunGet,
@@ -38,7 +40,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMes
 }));
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-  machineRpcWithServerScope: vi.fn(),
+  machineRpcWithServerScope: machineRpcWithServerScopeMock,
 }));
 
 vi.mock('@/voice/activity/voiceActivityController', () => ({
@@ -160,6 +162,24 @@ vi.mock('@/sync/domains/state/storage', async () => {
 await import('./defaultActionExecutor');
 
 describe('createDefaultActionExecutor plan mode integration', () => {
+  it.each([
+    ['memory.search', { machineId: 'machine-B', query: { v: 1, query: 'private', scope: { type: 'global' }, mode: 'hints' } }],
+    ['memory.get_window', { machineId: 'machine-B', sessionId: 'private-session', seqFrom: 1, seqTo: 2 }],
+    ['memory.ensure_up_to_date', { machineId: 'machine-B' }],
+  ] as const)('refuses %s from voice and session actions without caller/audience binding', async (actionId, input) => {
+    const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+    const executor = createDefaultActionExecutor();
+    for (const surface of ['voice_tool', 'session_agent'] as const) {
+      const result = await executor.execute(actionId, input, {
+        surface,
+        defaultSessionId: 's1',
+        defaultSessionMachineId: 'machine-A',
+        callerPermissionMode: 'safe-yolo',
+      });
+      expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+    }
+  });
   it('publishes generic config Actions through the real override owner and preserves exact ids', async () => {
     let metadata: Record<string, unknown> = { path: '/tmp/project', host: 'localhost' };
     // The existing harness substitutes the outbound metadata-write boundary;

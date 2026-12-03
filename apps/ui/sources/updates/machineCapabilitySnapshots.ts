@@ -43,14 +43,3 @@ export function readCapabilityResultData(snapshot: MachineCapabilitiesSnapshot |
     if (!result || !result.ok || !result.data || typeof result.data !== 'object') return null;
     return result.data as Record<string, unknown>;
 }
-
-
-/**
- * K5 — the daemon lists `cli.update.v1` among its `tool.systemTasks` kinds (presence = capability).
- * `null` while no detect of that machine is cached: unknown, not absent.
- */
-export function readRemoteCliUpdateAdvertised(snapshot: MachineCapabilitiesSnapshot | null): boolean | null {
-    const data = readCapabilityResultData(snapshot, 'tool.systemTasks');
-    if (!data) return null;
-    return Array.isArray(data.kinds) && data.kinds.includes('cli.update.v1');
-}

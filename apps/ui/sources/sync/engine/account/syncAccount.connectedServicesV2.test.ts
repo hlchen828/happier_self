@@ -22,6 +22,24 @@ vi.mock('@/sync/encryption/secretSettings', async (importOriginal) => {
 });
 
 describe('handleUpdateAccountSocketUpdate connectedServicesV2', () => {
+  it('applies account memory revocation and preserves consent on unrelated account updates', async () => {
+    const { handleUpdateAccountSocketUpdate } = await import('./syncAccount');
+    const applyProfile = vi.fn();
+    const currentProfile = { ...profileDefaults, memorySearchEnabled: true };
+    const params = {
+      updateCreatedAt: 124,
+      currentProfile,
+      // No content decryption is involved in an own-account consent update.
+      encryption: {} as import('@/sync/encryption/encryption').Encryption,
+      applyProfile,
+      applySettings: vi.fn(),
+      log: { log: vi.fn() },
+    };
+    await handleUpdateAccountSocketUpdate({ ...params, accountUpdate: { memorySearchEnabled: false } });
+    expect(applyProfile).toHaveBeenLastCalledWith(expect.objectContaining({ memorySearchEnabled: false }));
+    await handleUpdateAccountSocketUpdate({ ...params, accountUpdate: { firstName: 'Updated' } });
+    expect(applyProfile).toHaveBeenLastCalledWith(expect.objectContaining({ memorySearchEnabled: true }));
+  });
   it('applies connectedServicesV2 from account socket updates', async () => {
     const { handleUpdateAccountSocketUpdate } = await import('./syncAccount');
 

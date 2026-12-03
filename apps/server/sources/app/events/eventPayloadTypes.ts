@@ -11,6 +11,7 @@ import type {
     SessionDraftSocketUpdateV1,
     SessionStoredMessageContent,
     ManagedAccessChangedUpdateBody,
+    SessionBroadcastBody,
 } from "@happier-dev/protocol";
 
 // === CONNECTION TYPES ===
@@ -26,6 +27,8 @@ export interface UserScopedConnection {
     connectionType: 'user-scoped';
     socket: Socket;
     userId: string;
+    sessionUpdateInterest?: string;
+    liveTranscriptDisabled?: true;
 }
 
 export interface MachineScopedConnection {
@@ -164,6 +167,7 @@ export type UpdateEvent = {
 } | {
     type: 'update-account';
     userId: string;
+    memorySearchEnabled?: boolean;
     settings?: {
         value: string | null;
         version: number;
@@ -370,7 +374,7 @@ export interface UpdatePayload {
     id: string;
     seq: number;
     body: {
-        t: UpdateEvent['type'] | ManagedAccessChangedUpdateBody['t'];
+        t: UpdateEvent['type'] | ManagedAccessChangedUpdateBody['t'] | SessionBroadcastBody['t'];
         [key: string]: any;
     };
     createdAt: number;

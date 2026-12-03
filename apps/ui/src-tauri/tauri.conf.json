@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Happier",
   "mainBinaryName": "happier-desktop",
-  "version": "0.2.21",
+  "version": "0.2.24",
   "identifier": "dev.happier.app",
   "build": {
     "frontendDist": "../dist",
@@ -54,8 +54,12 @@
         "installerHooks": "installer/windows/uninstall-hooks.nsh"
       },
       "wix": {
-        "fragmentPaths": ["installer/windows/desktop-uninstall.wxs"],
-        "componentGroupRefs": ["HappierDesktopCleanupIntegration"]
+        "fragmentPaths": [
+          "installer/windows/desktop-uninstall.wxs"
+        ],
+        "componentGroupRefs": [
+          "HappierDesktopCleanupIntegration"
+        ]
       }
     },
     "icon": [
@@ -93,12 +97,6 @@
           "happier"
         ]
       }
-    },
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCRTk2MjE4RjNCMEYxRUYKUldUdjhiRHpHR0xwcTFIUjMvb1FBbW5HOUFYSkd5aGlHa204MWZuRk50ekF5WVZQdU1mVkRWWnkK",
-      "endpoints": [
-        "https://github.com/happier-dev/happier/releases/download/ui-desktop-stable/latest.json"
-      ]
     }
   }
 }

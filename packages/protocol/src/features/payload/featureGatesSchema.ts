@@ -12,11 +12,16 @@ const VoiceGateSchema = lazySchema(() => z.object({
 }));
 
 export const FeatureGatesSchema = lazySchema(() => z.object({
+  memory: z.object({
+    search: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
+  }).optional().default({ search: DEFAULT_GATE_DISABLED }),
   accounts: z.object({
     machineAccess: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
     inviteMachineAssignment: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
   }).optional().default({ machineAccess: DEFAULT_GATE_DISABLED, inviteMachineAssignment: DEFAULT_GATE_DISABLED }),
   bugReports: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
+  plans: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
+  supporter: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
   e2ee: z
     .object({
       keylessAccounts: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),

@@ -7,10 +7,6 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { publicShareRoutes } from "./publicShareRoutes";
 
-vi.mock("@/app/share/accessControl", () => ({
-    isSessionOwner: vi.fn(async () => true),
-}));
-
 const { emitUpdate, buildPublicShareCreatedUpdate, buildPublicShareUpdatedUpdate, buildPublicShareDeletedUpdate, randomKeyNaked, markAccountChanged } =
     vi.hoisted(() => ({
         emitUpdate: vi.fn(),

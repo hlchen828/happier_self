@@ -33,7 +33,7 @@ function machine(id: string, metadata: Partial<NonNullable<Machine['metadata']>>
 const NO_RUNS = new Map();
 
 describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () => {
-    it('counts a remote CLI update from machine metadata alone, before Updates was ever opened (K5)', () => {
+    it('ignores available Happier CLI updates in cached machine metadata', () => {
         const studio = machine('studio', {
             cliUpdate: {
                 currentVersion: '0.2.12',
@@ -49,11 +49,11 @@ describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () =>
         const { groups } = buildMachineUpdateGroups({
             machines: [studio],
             thisMachineId: null,
-            thisComputerItem: null,
             runs: NO_RUNS,
             snapshots: new Map(),
         });
-        expect(buildUpdatesSummary(groups.flatMap((group) => group.items))).toMatchObject({ actionableCount: 1, phase: 'available' });
+        expect(groups.flatMap((group) => group.items).some((item) => item.subject.kind === 'happier-cli')).toBe(false);
+        expect(buildUpdatesSummary(groups.flatMap((group) => group.items))).toMatchObject({ actionableCount: 0, visible: false });
     });
 
     it('does not offer the remote update once the daemon is known not to list cli.update.v1', () => {
@@ -67,7 +67,7 @@ describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () =>
             response: { protocolVersion: 1, results: { 'tool.systemTasks': { ok: true, checkedAt: 1, data: { kinds: ['relay.runtime.status.v1'] } } } },
         };
         const { groups } = buildMachineUpdateGroups({
-            machines: [studio], thisMachineId: null, thisComputerItem: null, runs: NO_RUNS, snapshots: new Map([['studio', snapshot]]),
+            machines: [studio], thisMachineId: null, runs: NO_RUNS, snapshots: new Map([['studio', snapshot]]),
         });
         expect(buildUpdatesSummary(groups.flatMap((group) => group.items)).actionableCount).toBe(0);
     });
@@ -88,7 +88,6 @@ describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () =>
         const { groups } = buildMachineUpdateGroups({
             machines: [machine('laptop')],
             thisMachineId: 'laptop',
-            thisComputerItem: null,
             runs: NO_RUNS,
             snapshots: new Map([['laptop', snapshot]]),
         });
@@ -100,7 +99,6 @@ describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () =>
         const { groups, uncheckedMachineCount } = buildMachineUpdateGroups({
             machines: [machine('laptop'), machine('studio')],
             thisMachineId: 'laptop',
-            thisComputerItem: null,
             runs: NO_RUNS,
             snapshots: new Map(),
         });
@@ -114,7 +112,7 @@ describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () =>
             response: { protocolVersion: 1, results: { 'cli.claude': { ok: false, checkedAt: 1, error: { message: 'probe failed' } } } },
         };
         const { groups } = buildMachineUpdateGroups({
-            machines: [machine('laptop')], thisMachineId: 'laptop', thisComputerItem: null, runs: NO_RUNS, snapshots: new Map([['laptop', snapshot]]),
+            machines: [machine('laptop')], thisMachineId: 'laptop', runs: NO_RUNS, snapshots: new Map([['laptop', snapshot]]),
         });
         const claude = groups.flatMap((group) => group.items).find((item) => item.id === 'laptop:agent:claude');
         expect(claude).toMatchObject({ state: 'unknown', failure: { kind: 'latestUnknown' }, action: { kind: 'none' } });
@@ -135,7 +133,7 @@ describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () =>
             },
         };
         const { uncheckedMachineCount } = buildMachineUpdateGroups({
-            machines: [machine('laptop')], thisMachineId: 'laptop', thisComputerItem: null, runs: NO_RUNS, snapshots: new Map([['laptop', snapshot]]),
+            machines: [machine('laptop')], thisMachineId: 'laptop', runs: NO_RUNS, snapshots: new Map([['laptop', snapshot]]),
         });
         expect(uncheckedMachineCount).toBe(1);
     });
@@ -147,7 +145,7 @@ describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () =>
             response: { protocolVersion: 1, results: { [helper.capabilityId]: { ok: false, checkedAt: 1, error: { message: 'probe failed' } } } },
         };
         const { groups } = buildMachineUpdateGroups({
-            machines: [machine('laptop')], thisMachineId: 'laptop', thisComputerItem: null, runs: NO_RUNS, snapshots: new Map([['laptop', snapshot]]),
+            machines: [machine('laptop')], thisMachineId: 'laptop', runs: NO_RUNS, snapshots: new Map([['laptop', snapshot]]),
         });
         const row = groups.flatMap((group) => group.items).find((item) => item.id === `laptop:installable:${helper.key}`);
         expect(row).toMatchObject({ state: 'unknown', failure: { kind: 'latestUnknown' }, action: { kind: 'none' } });
@@ -155,10 +153,10 @@ describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () =>
 
     it('reports when the machines\' update facts were last checked (the header\'s "Checked …" line)', () => {
         const at = (checkedAt: number): MachineCapabilitiesSnapshot => ({
-            response: { protocolVersion: 1, results: { 'tool.systemTasks': { ok: true, checkedAt, data: { kinds: [] } } } },
+            response: { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt, data: { available: false } } } },
         });
         const { checkedAt } = buildMachineUpdateGroups({
-            machines: [machine('laptop'), machine('studio')], thisMachineId: 'laptop', thisComputerItem: null, runs: NO_RUNS,
+            machines: [machine('laptop'), machine('studio')], thisMachineId: 'laptop', runs: NO_RUNS,
             snapshots: new Map([['laptop', at(1_000)], ['studio', at(5_000)]]),
         });
         expect(checkedAt).toBe(5_000);

@@ -26,7 +26,6 @@ import { handleSessionCliCommand } from './commands/session/index';
 import { handleServerCliCommand } from './commands/server';
 import { handleServiceCliCommand } from './commands/service';
 import { handleSelfCliCommand } from './commands/self';
-import { handleSelfUpdateCliCommand } from './commands/selfUpdate';
 import { handleSetupCliCommand } from './commands/setup';
 import { handleStatusCliCommand } from './commands/status';
 import { handleToolsCliCommand } from './commands/tools';
@@ -87,7 +86,6 @@ export const commandRegistry: Readonly<Record<string, CommandHandler>> = {
   sessions: handleSessionCliCommand,
   server: handleServerCliCommand,
   self: handleSelfCliCommand,
-  'self-update': handleSelfUpdateCliCommand,
   setup: handleSetupCliCommand,
   status: handleStatusCliCommand,
   tools: handleToolsCliCommand,

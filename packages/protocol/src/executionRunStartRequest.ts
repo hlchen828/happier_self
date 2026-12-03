@@ -11,6 +11,7 @@ import {
   HappierReplayWireMaxSeedCharsSchema,
 } from './replaySeedBudget.js';
 import { lazySchema } from './lazySchema.js';
+import { MAX_EXECUTION_RUN_OBSERVATION_TIMEOUT_SECONDS } from './executionRunObservationTimeout.js';
 
 export const ExecutionRunIntentSchema = lazySchema(() => z.enum([
   'review',
@@ -133,6 +134,9 @@ export const ExecutionRunStartRequestSchema = lazySchema(() => z.object({
    * reconciliation/idempotency; it is not launch provenance and is never shown as user-facing state.
    */
   startRequestId: z.string().trim().min(1).max(1000).optional(),
+  /** Observe on this same caller RPC; ending observation does not stop the run. */
+  waitForCompletion: z.boolean().optional(),
+  waitTimeoutSeconds: z.number().int().min(1).max(MAX_EXECUTION_RUN_OBSERVATION_TIMEOUT_SECONDS).optional(),
   intent: ExecutionRunIntentSchema,
   backendTarget: BackendTargetRefSchema,
   instructions: z.string().optional(),

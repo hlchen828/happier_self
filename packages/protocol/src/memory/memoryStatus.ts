@@ -63,6 +63,7 @@ export type MemoryIndexLastRunStatusV1 = z.infer<typeof MemoryIndexLastRunStatus
 export const MemoryStatusV1Schema = lazySchema(() => z
   .object({
     v: z.literal(1),
+    sourceMachineId: z.string().min(1).optional(),
     enabled: z.boolean(),
     indexMode: z.enum(['hints', 'deep']),
     hintsIndexReady: z.boolean(),
@@ -78,6 +79,7 @@ export const MemoryStatusV1Schema = lazySchema(() => z
     embeddingsModelId: z.string().trim().min(1).nullable(),
     embeddingsRuntimeState: z.enum(['ready', 'downloading', 'unavailable', 'error']),
     embeddingsUsingFallback: z.boolean(),
+    // Legacy V1 fields still accept older senders. Current daemon status emits null.
     tier1DbPath: z.string().min(1).nullable(),
     deepDbPath: z.string().min(1).nullable(),
     tier1DbBytes: z.number().int().nonnegative().nullable(),

@@ -6,7 +6,10 @@ import {
   type RemoteFirstPartyCommandResult,
   type RemoteFirstPartyInstallDeps,
   type SystemTaskSshConnectionConfig,
+  SystemTaskExecutionError,
 } from '@happier-dev/cli-common/systemTasks';
+
+import { HappierUpdatesDisabledError } from '@happier-dev/cli-common/firstPartyRuntime';
 
 import { buildScpCommand, buildSshCommand, redactSshText } from '../ssh/index.js';
 import { parseFirstJsonObject, resolveDefaultKnownHostsPath, runCommandCapture } from './taskRuntime.js';
@@ -106,8 +109,13 @@ export async function installRemoteFirstPartyComponent(params: Readonly<{
   ssh: SshConnectionConfig;
   knownHostsMode?: 'app' | 'system';
   installerBinaryPath?: string;
+  localBinaryPath?: string;
   remoteHomeDir?: string;
 }>, deps: Partial<RemoteFirstPartyInstallDeps> = {}): Promise<Readonly<{ binaryPath: string; versionId: string; source: string | null }>> {
+  if (!String(params.localBinaryPath ?? '').trim()) {
+    const error = new HappierUpdatesDisabledError();
+    throw new SystemTaskExecutionError(error.code, error.message);
+  }
   return await installRemoteFirstPartyComponentShared(params, {
     resolveRemoteReleaseTarget: async (innerParams) => await (deps.resolveRemoteReleaseTarget ?? resolveRemoteReleaseTargetDefault)(innerParams),
     runRemoteText: async (innerParams) => await (deps.runRemoteText ?? runRemoteTextDefault)(innerParams),

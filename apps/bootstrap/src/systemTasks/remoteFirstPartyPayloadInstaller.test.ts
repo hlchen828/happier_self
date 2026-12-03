@@ -2,84 +2,51 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { installRemoteFirstPartyComponent } from './remoteFirstPartyPayloadInstaller.js';
 
-function createPayloadRootFixture(): Readonly<{
-    payloadRoot: string;
-    cleanup: () => void;
-}> {
-    const rootDir = mkdtempSync(join(tmpdir(), 'hsetup-remote-first-party-fixture-'));
-    const payloadRoot = join(rootDir, 'payload-root');
-    mkdirSync(payloadRoot, { recursive: true });
-    writeFileSync(join(payloadRoot, 'happier'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
-    return {
-        payloadRoot,
-        cleanup: () => {
-            rmSync(rootDir, { recursive: true, force: true });
-        },
-    };
-}
+describe('remote first-party payload adapter', () => {
+  it('rejects absent local custom payloads before SSH probing, copying or an old acquisition callback', async () => {
+    const effects: string[] = [];
+    await expect(installRemoteFirstPartyComponent({
+      componentId: 'happier-cli', channel: 'preview', ssh: { target: 'dev@example.test', auth: 'agent' },
+    }, {
+      // Process/network adapters are system boundaries; the forbidden legacy preparation callback is a trap.
+      resolveRemoteReleaseTarget: async () => { effects.push('probe'); return { os: 'linux', arch: 'x64' }; },
+      copyLocalDirectoryToRemote: async () => { effects.push('copy'); },
+      runRemoteText: async () => { effects.push('ssh'); return { status: 0, stdout: '', stderr: '' }; },
+      preparePayload: async () => { effects.push('acquire'); throw new Error('must not acquire'); },
+    })).rejects.toMatchObject({ code: 'happier_updates_disabled' });
+    expect(effects).toEqual([]);
+  });
 
-describe('installRemoteFirstPartyComponent', () => {
-    it('uploads a verified payload and installs it with staged payload extraction instead of curl bash', async () => {
-        const remoteCommands: string[] = [];
-        const copiedPaths: Array<Readonly<{ localPath: string; remotePath: string }>> = [];
-        const fixture = createPayloadRootFixture();
-
-        try {
-            const result = await installRemoteFirstPartyComponent({
-                componentId: 'happier-cli',
-                channel: 'preview',
-                ssh: {
-                    target: 'dev@example.test',
-                    auth: 'agent',
-                },
-                knownHostsMode: 'system',
-            }, {
-                now: () => 1700000000000,
-                resolveRemoteReleaseTarget: async () => ({
-                    os: 'linux',
-                    arch: 'x64',
-                }),
-                preparePayload: async () => ({
-                    componentId: 'happier-cli',
-                    channel: 'preview',
-                    versionId: '1.2.3',
-                    payloadRoot: fixture.payloadRoot,
-                    source: 'https://example.test/happier.tgz',
-                    cleanup: async () => undefined,
-                }),
-                copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
-                    copiedPaths.push({ localPath, remotePath });
-                },
-                runRemoteText: async ({ remoteCommand }) => {
-                    remoteCommands.push(remoteCommand);
-                    return {
-                        status: 0,
-                        stdout: '',
-                        stderr: '',
-                    };
-                },
-            });
-
-            expect(copiedPaths).toEqual([
-                {
-                    localPath: expect.stringContaining('/happier-first-party-scp-'),
-                    remotePath: '.happier/bootstrap-staging/happier-cli-1.2.3-1700000000000',
-                },
-            ]);
-            expect(remoteCommands.join('\n')).not.toContain('curl -fsSL https://happier.dev/install');
-            expect(remoteCommands.join('\n')).toContain('tar -xf');
-            expect(remoteCommands.join('\n')).toContain('ln -sfn');
-            expect(result).toEqual({
-                binaryPath: '$HOME/.happier/cli-preview/current/happier',
-                versionId: '1.2.3',
-                source: 'https://example.test/happier.tgz',
-            });
-        } finally {
-            fixture.cleanup();
-        }
-    });
+  it('keeps externally supplied local custom payload promotion without any online acquisition', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'hsetup-external-custom-payload-'));
+    const payloadRoot = join(root, 'custom');
+    mkdirSync(payloadRoot);
+    writeFileSync(join(payloadRoot, 'happier'), '#!/bin/sh\nexit 0\n');
+    const remoteCommands: string[] = [];
+    const copiedPaths: string[] = [];
+    const acquire = vi.fn(async () => { throw new Error('must not acquire'); });
+    try {
+      const result = await installRemoteFirstPartyComponent({
+        componentId: 'happier-cli', channel: 'preview', localBinaryPath: join(payloadRoot, 'happier'),
+        ssh: { target: 'dev@example.test', auth: 'agent' }, knownHostsMode: 'system',
+      }, {
+        now: () => 1700000000000,
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        preparePayload: acquire,
+        copyLocalDirectoryToRemote: async ({ remotePath }) => { copiedPaths.push(remotePath); },
+        runRemoteText: async ({ remoteCommand }) => { remoteCommands.push(remoteCommand); return { status: 0, stdout: '', stderr: '' }; },
+      });
+      expect(result).toEqual({ binaryPath: '$HOME/.happier/cli-preview/current/happier', versionId: 'local-1700000000000', source: null });
+      expect(acquire).not.toHaveBeenCalled();
+      expect(copiedPaths).toHaveLength(1);
+      expect(remoteCommands.join('\n')).toContain('tar -xf');
+      expect(remoteCommands.join('\n')).not.toContain('https://');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

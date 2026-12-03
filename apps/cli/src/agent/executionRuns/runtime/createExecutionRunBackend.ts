@@ -17,6 +17,7 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { createRunScopedExecutionPermissionHandler } from './runScopedExecutionPermissionHandler';
+import type { ExecutionRunBackendFactoryOptions } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 
 export { createRunScopedExecutionPermissionHandler } from './runScopedExecutionPermissionHandler';
 
@@ -258,6 +259,7 @@ export function createExecutionRunBackend(opts: Readonly<{
    */
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   permissionMode: string;
+  authorizeMemory?: ExecutionRunBackendFactoryOptions['authorizeMemory'];
   accountSettings?: Readonly<Record<string, unknown>> | null;
   start?: Readonly<{ intentInput?: unknown; retentionPolicy?: string; intent?: string }> | null;
   /**
@@ -399,6 +401,7 @@ export function createExecutionRunBackend(opts: Readonly<{
       modelId: opts.modelId,
       ...(opts.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides } : {}),
       permissionMode: opts.permissionMode,
+      ...(opts.authorizeMemory ? { authorizeMemory: opts.authorizeMemory } : {}),
       accountSettings,
       resolveMcpServers,
       permissionHandler,

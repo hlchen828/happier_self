@@ -1,36 +1,22 @@
-import { realpathSync } from 'node:fs';
-
 import type { CliInstallSource, CliUpdateFacts } from '@happier-dev/protocol';
 import {
   describeHappierCliOrigin,
+  doesCliLauncherUseInstallation,
   type HappierCliOrigin,
   readInstalledVersionMarkersSync,
-  readLastCliUpdateResult,
   resolveFirstPartyInstallLayout,
-  resolveManagedCliToolNameForRing,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { readCachedCliUpdateState, resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
 import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration } from '@/configuration';
 
 import packageJson from '../../../../package.json';
 
-function comparablePath(path: string, platform: NodeJS.Platform): string {
-  let resolved = path;
-  try {
-    resolved = realpathSync(path);
-  } catch {
-    // A path that does not resolve is compared as given.
-  }
-  const normalized = resolved.replace(/\\/g, '/').replace(/\/+$/, '');
-  return platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
 /**
  * Where the running CLI came from. `managed` only when this process runs a version the managed
- * install of its own ring recorded (`current.version` present and the executable inside that
- * install's `versions/`) — the install the one update transaction can replace and restore.
+ * install of its own ring recorded (`current.version` present and the canonical launcher owner
+ * matches the executable to that install, including its home bin shortcuts) — the install the
+ * one update transaction can replace and restore.
  */
 function resolveRunningCliInstallSource(params: Readonly<{
   homeDir: string;
@@ -39,21 +25,21 @@ function resolveRunningCliInstallSource(params: Readonly<{
   invokedPath: string;
   platform: NodeJS.Platform;
   npmPackageName: string;
-}>): Readonly<{ installSource: CliInstallSource; packageManagerCommand: string | null }> {
+}>): CliInstallSource {
   const layout = resolveFirstPartyInstallLayout({
     componentId: 'happier-cli',
     channel: params.publicReleaseRing,
     processEnv: { HAPPIER_HOME_DIR: params.homeDir },
   });
   const { currentVersionId } = readInstalledVersionMarkersSync(layout);
-  const versionsDir = `${comparablePath(layout.versionsDir, params.platform)}/`;
-  if (currentVersionId && comparablePath(params.execPath, params.platform).startsWith(versionsDir)) {
-    return { installSource: 'managed', packageManagerCommand: null };
+  if (currentVersionId && doesCliLauncherUseInstallation({
+    launcher: [params.execPath],
+    installationRoots: [layout.installRoot],
+  })) {
+    return 'managed';
   }
   const origin = resolveRunningCliPackageManagerOrigin(params);
-  return origin
-    ? { installSource: origin.kind, packageManagerCommand: origin.updateCommand }
-    : { installSource: 'other', packageManagerCommand: null };
+  return origin?.kind ?? 'other';
 }
 
 /** This CLI's Homebrew formulae: `happier`, and its versioned/channel variants (`happier@preview`). */
@@ -86,17 +72,8 @@ export function resolveRunningCliPackageManagerOrigin(params: Readonly<{
   return null;
 }
 
-/**
- * K5 — this CLI's update facts, from files it already keeps (no network read): the running
- * version, the ring-filtered cached daily check, the install source with the exact command that
- * updates it, whether its daemon can run the update itself, and the last update outcome.
- *
- * `canUpdateRemotely` is false on Windows: the daemon-started updater must outlive the service
- * restart, which systemd (`KillMode=process`) and launchd (`AbandonProcessGroup`) allow for a
- * detached child, but the Windows update path stops the payload's processes with `taskkill /T`
- * (which ends the updater, a descendant of the daemon) and Task Scheduler's handling of a detached
- * descendant across `/End` is unverified.
- */
+/** Installed identity in the legacy wire shape. Release caches and previous update results
+ * are deliberately not read: custom builds have no online Happier update channel. */
 export function readCliUpdateFacts(params: Readonly<{
   homeDir: string;
   publicReleaseRing: PublicReleaseRingId;
@@ -104,35 +81,22 @@ export function readCliUpdateFacts(params: Readonly<{
   execPath: string;
   invokedPath: string;
   platform: NodeJS.Platform;
-  /** The npm package this CLI is published as (an npm origin of any other package is not this CLI). */
   npmPackageName: string;
 }>): CliUpdateFacts {
-  const cached = readCachedCliUpdateState({
-    homeDir: params.homeDir,
-    publicReleaseRing: params.publicReleaseRing,
-    currentVersion: params.currentVersion,
-  });
-  const { installSource, packageManagerCommand } = resolveRunningCliInstallSource(params);
-  const managed = installSource === 'managed';
   return {
     currentVersion: params.currentVersion,
-    latestVersion: cached?.latestVersion ?? null,
+    latestVersion: null,
     channel: getReleaseRingCatalogEntry(params.publicReleaseRing).publicLabel,
-    installSource,
-    updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : packageManagerCommand,
-    canUpdateRemotely: managed && params.platform !== 'win32',
-    lastUpdate: managed
-      ? readLastCliUpdateResult({ channel: params.publicReleaseRing, processEnv: { HAPPIER_HOME_DIR: params.homeDir } })
-      : null,
+    installSource: resolveRunningCliInstallSource(params),
+    updateCommand: null,
+    canUpdateRemotely: false,
+    lastUpdate: null,
   };
 }
 
-/** The npm package this CLI is published as (the update-package override, else its own name). */
+/** Installed package identity is independent of retired update environment overrides. */
 export function resolveThisCliNpmPackageName(): string {
-  return resolveNpmPackageNameOverride({
-    envValue: process.env.HAPPIER_CLI_UPDATE_PACKAGE_NAME,
-    fallback: String(packageJson.name ?? '').trim(),
-  });
+  return packageJson.name;
 }
 
 /** The running CLI's own K5 facts. */

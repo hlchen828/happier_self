@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import { normalizeMemorySettings } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { openDeepIndexDb } from '@/daemon/memory/deepIndex/deepIndexDb';
@@ -24,6 +25,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
       const dbPath = join(dir, 'deep.sqlite');
       const db = openDeepIndexDb({ dbPath });
       db.init();
+      db.reconcileSessionSource('s1', 'machine_1');
       db.insertChunk({
         sessionId: 's1',
         seqFrom: 0,
@@ -41,10 +43,14 @@ describe('rpcHandlers.memory (deep search routing)', () => {
         },
       } as any;
 
+      const stableSettings = normalizeMemorySettings({ v: 1, enabled: true, enabledAtMs: 1, indexMode: 'deep', deep: { previewChars: 240 }, embeddings: { mode: 'disabled', presetId: 'balanced' } });
       const memoryWorker = {
         stop: () => {},
         reloadSettings: async () => {},
+        clearIndex: async () => {},
         ensureUpToDate: async () => {},
+        getSourceMachineId: () => 'machine_1',
+        retainLocalSessionIds: async (ids: readonly string[]) => ids,
         getEmbeddingsDiagnostics: () => ({
           mode: 'disabled' as const,
           presetId: null,
@@ -53,73 +59,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
           runtimeState: 'unavailable' as const,
           usingFallback: false,
         }),
-        getSettings: () => ({
-          v: 1,
-          enabled: true,
-          enabledAtMs: 1,
-          indexMode: 'deep' as const,
-          defaultScope: { type: 'global' as const },
-          backfillPolicy: 'new_only' as const,
-          deleteOnDisable: false,
-          coveragePolicy: { type: 'full' as const },
-          contentPolicy: {
-            includeUserMessages: true,
-            includeAssistantMessages: true,
-            includeReasoning: false,
-            includeToolSummaries: false,
-            includeToolOutputs: false,
-          },
-          hints: {
-            summarizerBackendId: 'claude',
-            summarizerModelId: 'default',
-            summarizerPermissionMode: 'no_tools',
-            windowSizeMessages: 40,
-            targetShardMessages: 40,
-            minShardMessages: 1,
-            targetShardChars: 8_000,
-            maxShardChars: 12_000,
-            maxSummaryChars: 500,
-            paddingMessagesOnVerify: 8,
-            updateMode: 'onIdle',
-            idleDelayMs: 15_000,
-            maxRunsPerHour: 12,
-            failureBackoffBaseMs: 60_000,
-            failureBackoffMaxMs: 3_600_000,
-            maxShardsPerSession: 250,
-            maxKeywords: 12,
-            maxEntities: 12,
-            maxDecisions: 12,
-          },
-          deep: {
-            recentDays: 30,
-            maxChunkChars: 12_000,
-            maxChunkMessages: 50,
-            targetChunkMessages: 50,
-            minChunkMessages: 5,
-            includeAssistantAcpMessage: true,
-            includeToolOutput: false,
-            candidateLimit: 200,
-            previewChars: 240,
-            failureBackoffBaseMs: 60_000,
-            failureBackoffMaxMs: 3_600_000,
-          },
-          embeddings: {
-            mode: 'disabled' as const,
-            presetId: 'balanced' as const,
-            custom: null,
-            blend: {
-              ftsWeight: 0.7,
-              embeddingWeight: 0.3,
-            },
-          },
-          budgets: { maxDiskMbLight: 250, maxDiskMbDeep: 1500 },
-          worker: {
-            tickIntervalMs: 10_000,
-            inventoryRefreshIntervalMs: 60_000,
-            maxSessionsPerTick: 2,
-            sessionListPageLimit: 50,
-          },
-        } as const),
+        getSettings: () => stableSettings,
         getTier1DbPath: () => null,
         getDeepDbPath: () => dbPath,
       };
@@ -151,6 +91,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
       const dbPath = join(dir, 'deep.sqlite');
       const db = openDeepIndexDb({ dbPath });
       db.init();
+      db.reconcileSessionSource('s1', 'machine_1');
       db.insertChunk({
         sessionId: 's1',
         seqFrom: 0,
@@ -168,10 +109,14 @@ describe('rpcHandlers.memory (deep search routing)', () => {
         },
       } as any;
 
+      const stableSettings = normalizeMemorySettings({ v: 1, enabled: true, enabledAtMs: 1, indexMode: 'deep', deep: { previewChars: 240 }, embeddings: { mode: 'preset', presetId: 'balanced' } });
       const memoryWorker = {
         stop: () => {},
         reloadSettings: async () => {},
+        clearIndex: async () => {},
         ensureUpToDate: async () => {},
+        getSourceMachineId: () => 'machine_1',
+        retainLocalSessionIds: async (ids: readonly string[]) => ids,
         getEmbeddingsDiagnostics: () => ({
           mode: 'preset' as const,
           presetId: 'balanced' as const,
@@ -180,73 +125,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
           runtimeState: 'unavailable' as const,
           usingFallback: false,
         }),
-        getSettings: () => ({
-          v: 1,
-          enabled: true,
-          enabledAtMs: 1,
-          indexMode: 'deep' as const,
-          defaultScope: { type: 'global' as const },
-          backfillPolicy: 'new_only' as const,
-          deleteOnDisable: false,
-          coveragePolicy: { type: 'full' as const },
-          contentPolicy: {
-            includeUserMessages: true,
-            includeAssistantMessages: true,
-            includeReasoning: false,
-            includeToolSummaries: false,
-            includeToolOutputs: false,
-          },
-          hints: {
-            summarizerBackendId: 'claude',
-            summarizerModelId: 'default',
-            summarizerPermissionMode: 'no_tools',
-            windowSizeMessages: 40,
-            targetShardMessages: 40,
-            minShardMessages: 1,
-            targetShardChars: 8_000,
-            maxShardChars: 12_000,
-            maxSummaryChars: 500,
-            paddingMessagesOnVerify: 8,
-            updateMode: 'onIdle',
-            idleDelayMs: 15_000,
-            maxRunsPerHour: 12,
-            failureBackoffBaseMs: 60_000,
-            failureBackoffMaxMs: 3_600_000,
-            maxShardsPerSession: 250,
-            maxKeywords: 12,
-            maxEntities: 12,
-            maxDecisions: 12,
-          },
-          deep: {
-            recentDays: 30,
-            maxChunkChars: 12_000,
-            maxChunkMessages: 50,
-            targetChunkMessages: 50,
-            minChunkMessages: 5,
-            includeAssistantAcpMessage: true,
-            includeToolOutput: false,
-            candidateLimit: 200,
-            previewChars: 240,
-            failureBackoffBaseMs: 60_000,
-            failureBackoffMaxMs: 3_600_000,
-          },
-          embeddings: {
-            mode: 'preset' as const,
-            presetId: 'balanced' as const,
-            custom: null,
-            blend: {
-              ftsWeight: 0.7,
-              embeddingWeight: 0.3,
-            },
-          },
-          budgets: { maxDiskMbLight: 250, maxDiskMbDeep: 1500 },
-          worker: {
-            tickIntervalMs: 10_000,
-            inventoryRefreshIntervalMs: 60_000,
-            maxSessionsPerTick: 2,
-            sessionListPageLimit: 50,
-          },
-        } as const),
+        getSettings: () => stableSettings,
         getTier1DbPath: () => null,
         getDeepDbPath: () => dbPath,
       };

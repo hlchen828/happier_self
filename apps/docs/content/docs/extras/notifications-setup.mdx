@@ -52,6 +52,8 @@ Platform details:
 - **iOS** can show the tool/request name as a notification subtitle
 - **Android** uses dedicated channels for permission requests and action requests so users can tune them separately at the OS level
 
+Starting with app 0.2.23, server 0.2.22 and CLI 0.2.22, Android shows app-rendered action buttons on remote permission and input requests. This requires the new Android app build; with an older app, server or CLI, notifications use the previous delivery path.
+
 ## Webhook notifications
 
 Expo push is not the only delivery channel. You can send the same remote activity events to your own HTTP endpoint — a bot, an internal dashboard, a home-automation hook — from **Settings → Notifications → Webhook notifications**.

@@ -28,6 +28,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
         const user = await db.account.findUniqueOrThrow({
             where: { id: userId },
             select: {
+                memorySearchEnabled: true,
                 firstName: true,
                 lastName: true,
                 username: true,
@@ -43,6 +44,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
         return reply.send({
             id: userId,
             timestamp: Date.now(),
+            memorySearchEnabled: user.memorySearchEnabled,
             firstName: user.firstName,
             lastName: user.lastName,
             username: user.username,

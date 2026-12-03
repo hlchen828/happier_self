@@ -71,8 +71,8 @@ function buildAutomaticMigrationArgv(params: Readonly<{
   // In a TTY, drop --yes so the user walks the guided flow with migration-scope
   // auto-apply on safe findings (dedupe / stale / legacy-channel-scoped) while
   // still getting prompted for material choices (legacy-pinned → default,
-  // channel switches). Without a TTY (install-payload promotion,
-  // non-interactive self-update) keep --yes so headless convergence succeeds.
+  // channel switches). Without a TTY (externally supplied install-payload promotion)
+  // keep --yes so headless convergence succeeds.
   if (!params.interactive && !argv.includes('--yes')) {
     argv.push('--yes');
   }

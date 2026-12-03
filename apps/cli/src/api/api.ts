@@ -421,7 +421,7 @@ export class ApiClient {
     const sessionsUrl = withConnectedServiceReaderSupport(`${resolveServerHttpBaseUrl()}/v1/sessions`);
 
     const serverBaseUrl = resolveServerHttpBaseUrl();
-    const { desiredSessionEncryptionMode, serverSupportsFeatureSnapshot, managedMachineId } = await resolveSessionCreateEncryptionMode({
+    const { desiredSessionEncryptionMode, serverSupportsFeatureSnapshot, machineId } = await resolveSessionCreateEncryptionMode({
       token: this.credential.token,
       serverBaseUrl,
       machineId: opts.metadata.machineId,
@@ -485,7 +485,7 @@ export class ApiClient {
                   ? encodeBase64(encryptionContext.dataEncryptionKey)
                   : null,
             ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
-            ...(managedMachineId ? { machineId: managedMachineId } : {}),
+            ...(machineId ? { machineId: machineId } : {}),
           },
           {
             headers: {
@@ -801,8 +801,10 @@ export class ApiClient {
       serviceManaged?: boolean;
       serviceLabel?: string;
     }>,
+    initialKeptDueAtMs?: number | null,
   ): ApiMachineClient {
     return new ApiMachineClient(this.credential.token, machine, ownershipMetadata, {
+      initialKeptDueAtMs,
       connectedAccounts: this.createConnectedAccountCredentialResolver(),
       connectedServiceImportAccount: { api: this, credentials: this.credential },
     });

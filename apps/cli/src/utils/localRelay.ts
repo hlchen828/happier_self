@@ -115,7 +115,7 @@ export async function resolveLocalRelay(params: Readonly<{
  */
 export async function buildMissingLocalRelayError(channel: 'stable' | 'preview' | 'dev'): Promise<string> {
   const others = (await listAllInstalledLocalRelays()).filter((e) => e.channel !== channel);
-  const base = `No local relay installed on the ${channel} channel. Run \`happier relay host install --channel ${channel}\` first.`;
+  const base = `No local relay installed on the ${channel} channel. Deploy an authorized custom relay externally or select an existing relay URL.`;
   if (others.length === 0) return base;
   const list = others.map((e) => `${e.channel} (${e.url})`).join(', ');
   return `${base}\n  Other installed relays: ${list}. Pass --local-channel <stable|preview|dev> to target one explicitly.`;

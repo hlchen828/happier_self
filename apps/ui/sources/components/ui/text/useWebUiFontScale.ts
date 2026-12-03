@@ -47,23 +47,6 @@ function installObserverOnce() {
     webOverrideObserverInstalled = true;
 
     try {
-        // Some CSS-in-JS engines (including Unistyles) add new rules via `CSSStyleSheet.insertRule`,
-        // which does not mutate DOM nodes. Patch insertRule to schedule a rescan when new rules land.
-        const g = globalThis as any;
-        if (!g.__HAPPIER_WEB_UI_FONT_SCALE_INSERT_RULE_PATCHED__ && typeof CSSStyleSheet !== 'undefined') {
-            const proto = (CSSStyleSheet as any)?.prototype;
-            const original = proto?.insertRule;
-            if (typeof original === 'function') {
-                g.__HAPPIER_WEB_UI_FONT_SCALE_INSERT_RULE_PATCHED__ = true;
-                proto.insertRule = function patchedInsertRule(this: CSSStyleSheet, ...args: any[]) {
-                    const result = original.apply(this, args);
-                    scheduleSync();
-                    return result;
-                };
-            }
-        }
-
-        // Fallback: observe bounded stylesheet source changes in case the engine swaps sheets.
         observeWebUnistylesFontMetricSources(document, scheduleSync);
     } catch {
         // ignore

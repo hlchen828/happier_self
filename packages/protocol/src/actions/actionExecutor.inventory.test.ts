@@ -273,8 +273,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       undefined,
     );
     const startRequest = (deps.executionRunStart as any).mock.calls[0][1];
-    expect(startRequest).not.toHaveProperty('waitForCompletion');
-    expect(startRequest).not.toHaveProperty('waitTimeoutSeconds');
+    expect(startRequest).toMatchObject({ waitForCompletion: true, waitTimeoutSeconds: 12 });
     expect(startRequest.intentInput).not.toHaveProperty('waitForCompletion');
     expect(startRequest.intentInput).not.toHaveProperty('waitTimeoutSeconds');
     expect(res).toMatchObject({
@@ -341,6 +340,22 @@ describe('createActionExecutor (inventory/discovery)', () => {
         },
       },
     });
+  });
+
+  it.each(['direct', 'fanout'] as const)('consumes the original start RPC wait result for a %s start', async (kind) => {
+    const deps = createDeps();
+    const wait = { ok: true, status: 'running', disposition: 'observation_timeout', runId: 'run_1', timeoutMs: 1000, observedAtMs: 2000, deadlineAtMs: 2000 };
+    deps.executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'side_1', wait }));
+    const executor = createActionExecutor(deps);
+    const common = { instructions: 'Delegate.', permissionMode: 'default', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true, waitTimeoutSeconds: 1 };
+    const result = kind === 'direct'
+      ? await executor.execute('execution.run.start', { ...common, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }, { defaultSessionId: 'session_1', surface: 'session_agent', callerPermissionMode: 'default' })
+      : await executor.execute('subagents.delegate.start', { ...common, backendTargetKeys: ['agent:codex'] }, { defaultSessionId: 'session_1', surface: 'session_agent', callerPermissionMode: 'default' });
+    expect(result).toMatchObject(kind === 'direct'
+      ? { ok: true, result: { runId: 'run_1', wait } }
+      : { ok: true, result: { results: [{ ok: true, result: { runId: 'run_1', wait } }] } });
+    expect(deps.executionRunWait).not.toHaveBeenCalled();
+    expect(deps.executionRunStart).toHaveBeenCalledWith('session_1', expect.objectContaining({ waitForCompletion: true, waitTimeoutSeconds: 1 }), undefined);
   });
 
   it('does not call the waiter when start-and-wait is omitted', async () => {
@@ -1105,7 +1120,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);
 
-    const res = await executor.execute('action.spec.search', { query: '', limit: 50 }, { surface: 'mcp' });
+    const res = await executor.execute('action.spec.search', { query: '', limit: 100 }, { surface: 'mcp' });
     expect(res.ok).toBe(true);
     expect((res as any).result.actionSpecs.some((spec: any) => spec.id === 'session.mode.set')).toBe(true);
     expect((res as any).result.actionSpecs.some((spec: any) => spec.id === 'ui.voice_global.reset')).toBe(false);

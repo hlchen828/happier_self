@@ -6,11 +6,14 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionStatus } from '@/utils/sessions/sessionUtils';
 import { vi } from 'vitest';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
 import {
     resolveSessionRowAttentionState,
     resolveSessionRowPresentation,
 } from './row/resolveSessionRowPresentation';
 import type { SessionListRowModel } from './row/sessionListRowModelTypes';
+
+export const sessionShellAccountProfile = { ...profileDefaults, id: 'profile-1' };
 
 type SessionItemTestSession = (Session | SessionListRenderableSession) & Readonly<{
     archivedAt?: number | null;
@@ -180,6 +183,7 @@ type SessionShellImportOriginal = <T = unknown>() => Promise<T>;
 type SessionShellStorageModuleFactory = (importOriginal: SessionShellImportOriginal) => unknown | Promise<unknown>;
 
 type InstallSessionShellCommonModuleMocksOptions = Readonly<{
+    authenticated?: boolean;
     reactNative?: SessionShellModuleFactory;
     unistyles?: SessionShellModuleFactory;
     text?: SessionShellModuleFactory;
@@ -191,6 +195,7 @@ type InstallSessionShellCommonModuleMocksOptions = Readonly<{
 
 const sessionShellModuleState = vi.hoisted(() => ({
     options: {
+        authenticated: false,
         reactNative: undefined as SessionShellModuleFactory | undefined,
         unistyles: undefined as SessionShellModuleFactory | undefined,
         text: undefined as SessionShellModuleFactory | undefined,
@@ -205,6 +210,7 @@ export function installSessionShellCommonModuleMocks(
     options: InstallSessionShellCommonModuleMocksOptions = {},
 ) {
     sessionShellModuleState.options = {
+        authenticated: options.authenticated ?? false,
         reactNative: options.reactNative,
         unistyles: options.unistyles,
         text: options.text,
@@ -213,6 +219,17 @@ export function installSessionShellCommonModuleMocks(
         router: options.router,
         storage: options.storage,
     };
+
+    vi.mock('@/auth/context/AuthContext', async (importOriginal) => {
+        if (!sessionShellModuleState.options.authenticated) return importOriginal();
+
+        const { createMemoryAccountAuthModuleMock, createMemoryAccountToken } = await import('@/dev/testkit/harness/memoryAccountHarness');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        return createMemoryAccountAuthModuleMock({
+            token: createMemoryAccountToken(sessionShellAccountProfile.id),
+            secret: 'session-shell-test-secret',
+        }, getActiveServerSnapshot());
+    });
 
     vi.mock('react-native', async () => {
         const activeOptions = sessionShellModuleState.options;
@@ -299,7 +316,10 @@ export function installSessionShellCommonModuleMocks(
             return await activeOptions.storage(importOriginal);
         }
 
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({});
+        const { createStorageModuleStub, createReactiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+        return createStorageModuleStub(activeOptions.authenticated ? {
+            storage: createReactiveStorageStoreMock({ profile: sessionShellAccountProfile }),
+            useProfile: () => sessionShellAccountProfile,
+        } : {});
     });
 }

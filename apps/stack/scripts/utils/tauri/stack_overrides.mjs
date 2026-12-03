@@ -27,8 +27,6 @@ export function resolveStackTauriIdentity({ env = {}, baseProductName = 'Happier
 }
 
 export function applyStackTauriOverrides({ tauriConfig, env }) {
-  const createUpdaterArtifactsOverride = getTrimmedEnv(env, 'HAPPIER_STACK_TAURI_CREATE_UPDATER_ARTIFACTS');
-  const signingPrivateKey = getTrimmedEnv(env, 'TAURI_SIGNING_PRIVATE_KEY');
   const identity = resolveStackTauriIdentity({
     env,
     baseProductName: tauriConfig.productName || 'Happier',
@@ -44,19 +42,13 @@ export function applyStackTauriOverrides({ tauriConfig, env }) {
     }));
   }
 
-  // Tauri's updater artifact bundling requires a signing private key at build time.
-  // For local user builds we keep the updater plugin configured (pubkey/endpoints) but skip generating updater artifacts
-  // unless signing is explicitly enabled.
-  if (tauriConfig.bundle && typeof tauriConfig.bundle === 'object') {
-    const shouldCreateUpdaterArtifacts =
-      createUpdaterArtifactsOverride !== ''
-        ? createUpdaterArtifactsOverride !== '0'
-        : signingPrivateKey !== ''
-          ? (tauriConfig.bundle.createUpdaterArtifacts ?? true)
-          : false;
+  return disableStackTauriUpdater(tauriConfig);
+}
 
-    tauriConfig.bundle.createUpdaterArtifacts = shouldCreateUpdaterArtifacts;
-  }
-
+export function disableStackTauriUpdater(tauriConfig) {
+  // Historical signing/configuration cannot reactivate this custom build's updater.
+  tauriConfig.bundle ??= {};
+  tauriConfig.bundle.createUpdaterArtifacts = false;
+  if (tauriConfig.plugins) delete tauriConfig.plugins.updater;
   return tauriConfig;
 }

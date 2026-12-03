@@ -145,7 +145,7 @@ async function printRelayReachabilityNextSteps(reachability: SetupRelayReachabil
         console.log(gray('  nothing behind them. Start it and re-run the install to publish this relay:'));
         console.log('');
         console.log(`    ${cmd('tailscale up')}`);
-        console.log(`    ${cmd('happier relay host install')}`);
+        console.log(`    ${cmd('happier relay host install --server-binary <local-custom-server-binary>')}`);
         console.log('');
         return;
     }
@@ -153,7 +153,7 @@ async function printRelayReachabilityNextSteps(reachability: SetupRelayReachabil
         console.log(gray('  Tailscale is running, but the relay was not published on it. Re-run the'));
         console.log(gray('  canonical install command to retry or review the Tailscale result:'));
         console.log('');
-        console.log(`    ${cmd('happier relay host install')}`);
+        console.log(`    ${cmd('happier relay host install --server-binary <local-custom-server-binary>')}`);
         console.log('');
         return;
     }
@@ -196,7 +196,7 @@ async function offerTailscaleSetup(): Promise<void> {
     console.log(gray('and select the address through the same checked path setup uses:'));
     console.log('');
     console.log(`    ${cmd('tailscale up')}`);
-    console.log(`    ${cmd('happier relay host install')}`);
+    console.log(`    ${cmd('happier relay host install --server-binary <local-custom-server-binary>')}`);
     console.log('');
 }
 

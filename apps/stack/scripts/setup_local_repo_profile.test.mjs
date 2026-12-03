@@ -6,6 +6,51 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensureMinimalMonorepoLayout } from './testkit/core/minimal_monorepo_layout.mjs';
 import { runNodeCapture as runNode } from './testkit/core/run_node_capture.mjs';
+import { createTempFixture } from './testkit/core/temp_fixture.mjs';
+import { writeLoggedJsonBin, buildStackHarnessEnv } from './testkit/core/fake_bin_harness.mjs';
+
+test('guided selfhost setup refuses missing product source without clone acquisition, including default profile', { skip: process.platform === 'win32' }, async (t) => {
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  for (const explicitProfile of [false, true]) {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-guided-existing-source-' });
+    const gitLog = fixture.path('git.log');
+    const git = writeLoggedJsonBin({ root: fixture.root, name: 'git', logEnvVar: 'GIT_BOUNDARY_LOG', body: "if (process.argv.includes('--version')) process.stdout.write('git version 2.45.0'); else if (process.argv[2] === 'clone') process.exit(23);" });
+    const env = buildStackHarnessEnv({ binDirs: [git.binDir], extraEnv: { HOME: fixture.root,
+      HAPPIER_STACK_HOME_DIR: fixture.path('home'), HAPPIER_STACK_CANONICAL_HOME_DIR: fixture.path('canonical'),
+      HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_REPO_DIR: fixture.path('missing-source'),
+      HAPPIER_STACK_WORKSPACE_DIR: fixture.path('workspace'), HAPPIER_STACK_CLONE_MISSING: '1',
+      HAPPIER_STACK_TEST_TTY: '0', GIT_BOUNDARY_LOG: gitLog,
+    } });
+    const result = await runNode([join(rootDir, 'scripts/setup.mjs'), ...(explicitProfile ? ['--profile=selfhost'] : []), '--server=happier-server-light', '--non-interactive', '--no-auth', '--no-start-now', '--no-autostart', '--no-menubar', '--no-tailscale'], { cwd: fixture.root, env });
+    assert.notEqual(result.code, 0, 'setup cannot construct a product from missing source');
+    assert.match(`${result.stdout}\n${result.stderr}`, /manually.*authorized custom|externally.*custom/i);
+    const commands = (await readFile(gitLog, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    assert.equal(commands.some(({ argv }) => argv.some((arg) => ['clone', 'fetch', 'checkout'].includes(arg))), false);
+  }
+});
+
+test('real local-repo setup pins existing custom source without installing dependencies or changing Git state', { skip: process.platform === 'win32' }, async (t) => {
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const fixture = await createTempFixture(t, { prefix: 'hstack-existing-local-source-' });
+  const repoDir = fixture.path('custom-source');
+  await ensureMinimalMonorepoLayout(repoDir, { writeGitDirMarker: true });
+  const gitLog = fixture.path('git.log');
+  const git = writeLoggedJsonBin({ root: fixture.root, name: 'git', logEnvVar: 'GIT_BOUNDARY_LOG', body: "if (process.argv.includes('--version')) process.stdout.write('git version 2.45.0');" });
+  const npm = writeLoggedJsonBin({ root: fixture.root, name: 'npm', logEnvVar: 'PM_BOUNDARY_LOG', body: 'process.exit(23);' });
+  const pmLog = fixture.path('pm.log');
+  const env = buildStackHarnessEnv({ binDirs: [git.binDir, npm.binDir], extraEnv: { HOME: fixture.root,
+    HAPPIER_STACK_HOME_DIR: fixture.path('home'), HAPPIER_STACK_CANONICAL_HOME_DIR: fixture.path('canonical'),
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_WORKSPACE_DIR: fixture.path('workspace'),
+    HAPPIER_STACK_TEST_TTY: '0', GIT_BOUNDARY_LOG: gitLog, PM_BOUNDARY_LOG: pmLog,
+  } });
+  const result = await runNode([join(rootDir, 'scripts/setup.mjs'), '--profile=local-repo', `--repo-dir=${repoDir}`, '--stack=pinned-source', '--server=happier-server-light', '--non-interactive', '--no-auth', '--no-start-now', '--no-autostart', '--no-menubar', '--no-tailscale'], { cwd: fixture.root, env });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal((await readFile(fixture.path('stacks/pinned-source/env'), 'utf8')).split('\n').includes(`HAPPIER_STACK_REPO_DIR=${repoDir}`), true);
+  assert.equal(await readFile(join(repoDir, '.git'), 'utf8'), 'gitdir: dummy\n');
+  assert.equal(await readFile(pmLog, 'utf8').catch(() => ''), '');
+  const commands = (await readFile(gitLog, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.equal(commands.some(({ argv }) => argv.some((arg) => ['clone', 'fetch', 'checkout'].includes(arg))), false);
+});
 
 function toDataUrl(source) {
   return `data:text/javascript,${encodeURIComponent(source)}`;

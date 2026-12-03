@@ -231,6 +231,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     active: z.boolean(),
     activeAt: z.number(),
     archivedAt: z.number().nullable(),
+    cloudCopyLeftAt: z.number().nullable().optional(),
     lastViewedSessionSeq: z.number().int().nonnegative().nullable().optional(),
     pendingCount: z.number().int().nonnegative().optional(),
     pendingBlockedCount: z.number().int().nonnegative().optional(),
@@ -258,6 +259,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     host: z.string().nullable().optional(),
     machineId: z.string().nullable().optional(),
     flavor: z.string().nullable().optional(),
+    directTranscriptPendingV1: z.literal(true).optional().catch(undefined),
     directSessionV1: z.object({
         v: z.literal(1),
         providerId: z.string().optional(),

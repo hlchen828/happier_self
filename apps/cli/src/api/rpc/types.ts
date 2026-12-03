@@ -2,6 +2,8 @@ import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol';
 import type {
     SocketRpcRequestPayload,
     SocketRpcTransportAcknowledgementV1,
+    SocketRpcMemoryAuthorization,
+    SocketRpcMemoryRoot,
 } from '@happier-dev/protocol/socketRpc';
 
 /**
@@ -26,6 +28,8 @@ export type RpcHandlerContext = Readonly<{
     signal: AbortSignal;
     /** Validated relay-minted transport correlation for this target request. */
     transportRequestId?: string;
+    /** Revalidates this original active transport occurrence; absence never authorizes memory. */
+    authorizeMemory?: () => Promise<Readonly<{ machineId: string; sessionId: string }>>;
 }>;
 
 export type RpcHandlerRegistrar = Readonly<{
@@ -77,10 +81,13 @@ export interface RpcHandlerConfig {
     onRegistrationError?: (error: unknown) => void;
     onRegistrationAcknowledged?: (method: string) => void;
     nowMs?: () => number;
+    /** Optional relay transport adapter; domain admission remains at the relay, never here. */
+    authorizeMemoryRoot?: (reference: SocketRpcMemoryRoot, signal: AbortSignal) => Promise<unknown>;
     authorizeRequest?: (request: Readonly<{
         method: string;
         params: unknown;
         authorization?: SocketRpcAuthorizationContext;
+        memoryAuthorization?: SocketRpcMemoryAuthorization;
         transportResponseEnvelopeVersion?: 1;
     }>) => RpcAuthorizationResult | Promise<RpcAuthorizationResult>;
     projectTransportAcknowledgement?: (request: Readonly<{

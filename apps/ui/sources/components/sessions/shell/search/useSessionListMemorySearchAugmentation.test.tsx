@@ -1,5 +1,13 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { storage } from '@/sync/domains/state/storage';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
+import { createMemoryAccountToken } from '@/dev/testkit/harness/memoryAccountHarness';
+const authBoundary = vi.hoisted(() => ({ token: '' }));
+beforeEach(() => {
+    authBoundary.token = createMemoryAccountToken('account-a');
+    storage.setState({ profile: { ...profileDefaults, id: 'account-a', memorySearchEnabled: true } });
+});
 import renderer, { act } from 'react-test-renderer';
 import { RPC_METHODS } from '@happier-dev/protocol';
 
@@ -37,11 +45,19 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
     machineRpcWithServerScope: machineRpcWithServerScopeMock,
 }));
 
+vi.mock('@/auth/context/AuthContext', async () => {
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const credentials = { get token() { return authBoundary.token; } };
+    const auth = () => ({ credentials, credentialsScope: getActiveServerSnapshot() });
+    return { useAuth: auth, getCurrentAuth: auth };
+});
+
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: (featureId: string) => featureId === 'memory.search' && featureEnabledState.memorySearch,
 }));
 
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
+    subscribeActiveServer: () => () => {},
     getActiveServerSnapshot: () => ({ serverId: activeServerState.serverId, generation: 1 }),
 }));
 
@@ -131,6 +147,40 @@ afterEach(() => {
 });
 
 describe('useSessionListMemorySearchAugmentation', () => {
+    it('removes matches and refuses future queries when account consent is revoked', async () => {
+        vi.useFakeTimers();
+        machineRpcWithServerScopeMock.mockImplementation(async (params) => params.method === RPC_METHODS.DAEMON_MEMORY_STATUS
+            ? createMemoryStatusResponse(true)
+            : { v: 1, ok: true, sourceMachineId: 'machine-a', hits: [createMemorySearchHit('session-1')] });
+        const getCandidateSessionKeys = () => new Set(['server-a:session-1']);
+        const hook = await renderMemoryAugmentationHook({ searchQuery: 'vector', getCandidateSessionKeys });
+        await flushHookEffects({ advanceTimersMs: 500, cycles: 2 });
+        expect(hook.getCurrent().memoryMatchedSessionKeys.has('server-a:session-1')).toBe(true);
+        await act(async () => { storage.setState({ profile: { ...storage.getState().profile, memorySearchEnabled: false } }); });
+        expect(hook.getCurrent().memoryMatchedSessionKeys.size).toBe(0);
+        machineRpcWithServerScopeMock.mockClear();
+        await hook.rerender({ searchQuery: 'different', getCandidateSessionKeys });
+        await flushHookEffects({ advanceTimersMs: 500, cycles: 2 });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+    it('does not start search when credentials change while daemon status is awaiting', async () => {
+        vi.useFakeTimers();
+        const originalToken = authBoundary.token;
+        const status = createDeferred<unknown>();
+        machineRpcWithServerScopeMock.mockImplementation((params) => params.method === RPC_METHODS.DAEMON_MEMORY_STATUS
+            ? status.promise : Promise.resolve({ v: 1, ok: true, sourceMachineId: 'machine-a', hits: [createMemorySearchHit('session-1')] }));
+        const hook = await renderMemoryAugmentationHook({ searchQuery: 'vector', getCandidateSessionKeys: () => new Set(['server-a:session-1']) });
+        try {
+            await flushHookEffects({ advanceTimersMs: 300, cycles: 2 });
+            authBoundary.token = createMemoryAccountToken('account-b');
+            await act(async () => { status.resolve(createMemoryStatusResponse(true)); });
+            expect(machineRpcWithServerScopeMock.mock.calls.filter(([params]) => params.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toHaveLength(0);
+        } finally {
+            authBoundary.token = originalToken;
+            await hook.unmount();
+        }
+    });
+
     it('does not call the daemon when the list surface is not data-active', async () => {
         vi.useFakeTimers();
         const getCandidateSessionKeys = vi.fn(() => new Set(['server-a:session-1']));
@@ -254,6 +304,7 @@ describe('useSessionListMemorySearchAugmentation', () => {
                 return {
                     v: 1,
                     ok: true,
+                    sourceMachineId: 'machine-a',
                     hits: [
                         createMemorySearchHit('session-1'),
                         createMemorySearchHit('session-2', 'Out of scope summary'),
@@ -288,6 +339,7 @@ describe('useSessionListMemorySearchAugmentation', () => {
                 return {
                     v: 1,
                     ok: true,
+                    sourceMachineId: 'machine-a',
                     hits: searchCallCount === 1
                         ? [createMemorySearchHit('session-1', 'Initial summary')]
                         : [
@@ -362,6 +414,7 @@ describe('useSessionListMemorySearchAugmentation', () => {
                 return Promise.resolve({
                     v: 1,
                     ok: true,
+                    sourceMachineId: 'machine-a',
                     hits: [createMemorySearchHit('session-2', 'Fresh summary')],
                 });
             }
@@ -404,6 +457,7 @@ describe('useSessionListMemorySearchAugmentation', () => {
                 return Promise.resolve({
                     v: 1,
                     ok: true,
+                    sourceMachineId: 'machine-a',
                     hits: [createMemorySearchHit('session-1', 'Resumed summary')],
                 });
             }

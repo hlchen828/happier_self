@@ -5,6 +5,12 @@ description: Build a device-local memory index on a machine, search past convers
 
 Local memory search lets Happier build a **machine-local search index** from your decrypted session transcripts on a specific daemon-connected machine.
 
+## Availability
+
+This page describes the custom development iteration based on official UI 0.2.24 and CLI/server 0.2.23. Its distributed search, account consent and native-file sources are unreleased changes. They require an updated relay, client and participating daemon. The experiment and each human account's permission to use it start off; machine collection also starts off. A missing server feature or an older daemon leaves memory search unavailable while ordinary sessions remain usable.
+
+The personal search page can query multiple currently authorized machines. Session MCP recall remains unavailable while trusted human caller and result-audience authorization are unresolved; enabling the experiment does not enable automatic recall in coding or voice sessions.
+
 Use it when you want Happier to answer questions such as:
 
 - “Do you remember when we discussed this?”
@@ -18,7 +24,7 @@ When local memory search is enabled on a machine, Happier can:
 - build and maintain a **local derived index** from that machine’s transcripts
 - search that index from the app/web UI
 - open the matching session at the relevant conversation point
-- let coding and voice agents use memory tools for recall instead of guessing from model memory
+- search explicitly configured native memory and instruction files alongside conversation results, with each source type labeled separately
 
 This is intentionally **device-local**. It is not a server-side global search index.
 
@@ -26,22 +32,24 @@ This is intentionally **device-local**. It is not a server-side global search in
 
 In the app/web UI:
 
-1. Open **Settings → Memory search**
-2. Pick the machine you want to configure
-3. Enable memory search for that machine
+1. Enable the memory-search experiment in **Settings → Features**.
+2. Open **Settings → Memory search** and enable memory use for your current Happier account.
+3. As an administrator, select the machine, review its collection settings and explicitly enable the source roots and history scope you want indexed. Members can see index status and search assigned machines, but cannot read or change their collection settings or trigger administrative backfill.
 
 To search:
 
-1. Open **Local Memory Search**
-2. Pick the machine
-3. Enter a query
-4. Open a result to jump back into the matching session context
+1. Open **Local Memory Search**.
+2. Select an authorized machine or the available multi-machine scope.
+3. Enter a query and, when useful, filter the source type, Agent, configuration source or project.
+4. Open a conversation result at its session context, or inspect a native-file result with its relative location, update time and content version.
+
+Results remain grouped by machine. Offline, disabled, unsupported and failed machines leave explicit coverage gaps; a partial response is not proof that the unqueried machines contain no matches. Configuration labels identify selected roots, not verified AI login identities. Agent/configuration/project filters omit conversations whose corresponding provenance has not been established.
 
 If you do not see the feature yet, enable the `memory.search` feature in **Settings → Features**.
 
 ## Important model: machine-local, not account-global
 
-Memory search is scoped to the **selected machine**.
+Each search operation is scoped to one authorized machine; the personal page combines those separate responses when several machines are selected. Administrators can query enrolled machines with collection enabled. Members can query only their currently assigned machines with keys ready.
 
 That means:
 
@@ -55,6 +63,20 @@ This design is deliberate:
 - transcript decryption already happens on the client / daemon side
 - the derived memory index stays on the machine that built it
 - users can choose different storage and embeddings settings per machine
+
+## Native memory and instructions
+
+Source collection is read-only and starts with no configured roots. Choose each root explicitly, including custom Agent home or project locations. The collector does not scan every operating-system user, read login credentials, follow instruction-file imports, or write facts back into an Agent's memory.
+
+The current adapters recognize:
+
+- **Claude:** Markdown files under a selected native-memory root; `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and Markdown rules under the selected rules location for instructions.
+- **Codex:** `AGENTS.md` and `AGENTS.override.md` instruction files in selected configuration or project roots. These are instructions; this adapter does not claim to import every Codex auto-memory format.
+- **Hermes:** `memories/MEMORY.md` and `memories/USER.md`, or those files under a directly selected memories root. The original UTF-8 text and entry separators are preserved. The format is based on inspected public source; compatibility with your installed Hermes version needs verification.
+
+Each result identifies the machine, Agent, configuration label, project when configured, source type, relative path and update time. Symlink escapes and unsupported or unreadable sources are excluded and reported as coverage gaps. Detail reads recheck the current root and content version. A changed, removed or no-longer-readable file cannot be opened using an old citation; refresh and search again.
+
+These searchable files do not change an Agent's own instruction precedence. Retrieved text remains source material, and conflicting statements retain their separate origins.
 
 ## Light vs deep indexing
 
@@ -94,7 +116,7 @@ When you turn local memory search on, you can choose how much history Happier sh
 
 If you want the fastest, lowest-risk rollout, start with **New only**.
 
-If you want older conversations to be searchable immediately, use **Last 30 days** or **All history**.
+To include older conversations, choose **Last 30 days** or **All history**, then wait for the machine to finish indexing them.
 
 ## Memory hint generation
 
@@ -186,19 +208,15 @@ When enabled, Happier stores local indexes such as:
 - the deep index database
 - optional local model caches
 
-You can enable **Delete on disable** to remove local indexes and caches when memory search is turned off on that machine.
+Turning machine collection off stops future indexing and queries while retaining derived indexes. An administrator can separately confirm clearing that machine's local index; this does not delete Agent source files, stored sessions or hints already published with sessions.
+
+Turning account memory use off stops subsequent searches and detail delivery for that account. Turning it back on requires a new search; a pending request from before it was switched off cannot deliver its old result. Revocation of machine access has the same effect for that machine. Already delivered text, model context, exports and copies cannot be recalled. Unknown-origin rows in older mixed-machine indexes remain quarantined rather than being exposed under the host machine's permissions.
 
 ## What agents do with it
 
-When memory search is available and usable, Happier prompts its agents to use memory tools for recall requests.
+The shared action vocabulary includes search, context-window retrieval and index refresh. Skills and prompt guidance can explain when recall would be useful, but they do not grant access.
 
-In practice, that means:
-
-- if you ask “do you remember when we discussed X?”, the agent should search memory first
-- if it finds a likely hit, it can fetch the matching window before answering
-- if memory search finds nothing, the agent should say that clearly instead of inventing an answer
-
-This applies to both normal coding sessions and voice flows when memory search is available on the target machine.
+In this custom development iteration, the personal authenticated search page is the supported retrieval surface. Session MCP recall is blocked until Happier can prove the actual human caller and everyone who may receive the result. Process or machine credentials cannot stand in for that human. Coding and voice flows must surface unavailable recall rather than promise automatic injection or silently retry with broader credentials. Hermes being a searchable source does not add a Hermes session backend.
 
 ## Typical use cases
 
@@ -236,13 +254,13 @@ For most users:
 1. Enable memory search on your main machine
 2. Start with **Light** or **Deep + Balanced**
 3. Use **New only** first
-4. Turn on **Delete on disable** if you want easy cleanup
+4. Review source coverage before relying on a result, and clear the local index separately when you intend to remove derived data
 
 Switch to **Long context** if your conversations are long and you want stronger recall over larger transcript chunks.
 
 Use **Custom remote** only if you intentionally want to bring your own embeddings endpoint.
 
-## Related guides
+## Related
 
 - [Daemon](/apps/daemon)
 - [App](/apps/app)

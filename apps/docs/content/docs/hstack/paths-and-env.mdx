@@ -28,7 +28,7 @@ hstack where
 
 - **Runtime dir** (`HAPPIER_STACK_RUNTIME_DIR`)
   - Default: `~/.happier-stack/runtime`
-  - Used by `hstack self update` to install/upgrade a pinned `@happier-dev/stack` runtime package.
+  - May contain an existing deployed `@happier-dev/stack` package. The unreleased custom branch removes `hstack self update`; this path does not enable runtime acquisition or an update channel.
 
 - **Workspace dir** (`HAPPIER_STACK_WORKSPACE_DIR`)
   - Default: `~/.happier-stack/workspace` (when it exists).
@@ -59,7 +59,11 @@ hstack where
 
 ## “Where am I actually running from?”
 
-`hstack` may **re-exec** to a different CLI root dir (for example, when you use an installed shim but want it to run a local checkout).
+In the unreleased custom branch, directly invoking a checkout's `bin/hstack.mjs` executes that checkout; historical CLI-root environment settings do not make it re-execute another runtime.
+
+The installed outer shell shim can still select an **already existing local checkout** through `hstack self use-cli` or an explicit `HAPPIER_STACK_CLI_ROOT_DIR`. If that nonempty selection is missing, the shim fails rather than falling back to another runtime. An empty selection uses the already installed runtime.
+
+This is a local executable choice, not a version lookup or update channel. It does not certify that the selected checkout or previously installed runtime is custom. Deployment must separately verify the actual command, shim target and runtime contents; existing official binaries do not inherit the new source's update restrictions.
 
 - Run `hstack where` to see:
   - **rootDir** (CLI root dir)
@@ -80,7 +84,7 @@ Tip: `hstack where --json` is easier to parse.
 
 ## Env files + precedence (lowest → highest)
 
-hstack loads env in `scripts/utils/env.mjs`.
+hstack loads env in `scripts/utils/env/env.mjs`.
 
 ### 0) “Canonical pointer” env (discovery)
 
@@ -136,11 +140,13 @@ Stack env files are allowed to contain **non-prefixed keys** (like `DATABASE_URL
 
 ## Sandbox / test installs (fully isolated)
 
-If you want to test the full install + setup flows without touching your real installation, run with:
+Use your already deployed custom hstack to inspect isolated home/workspace/runtime/storage paths without touching your normal installation:
 
 ```bash
-npx @happier-dev/stack@latest --sandbox-dir /tmp/hstack-sandbox where
+hstack --sandbox-dir /tmp/hstack-sandbox where
 ```
+
+Sandbox setup still requires existing custom source or runtime artifacts. It does not enable a package download or an upstream clone fallback.
 
 In sandbox mode, hstack redirects **home/workspace/runtime/storage** under the sandbox folder (so you can `rm -rf` it to reset).
 

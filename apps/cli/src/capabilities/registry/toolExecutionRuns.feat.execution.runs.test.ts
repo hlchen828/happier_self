@@ -43,6 +43,13 @@ describe('executionRunsCapability', () => {
     envScope.restore();
   });
 
+  it('reports only the start-and-wait wire contract for protocol negotiation', async () => {
+    expect(await executionRunsCapability.detect({
+      context: { cliSnapshot: null },
+      request: { id: 'tool.executionRuns', params: { protocolOnly: true } },
+    })).toEqual({ supportsStartAndWait: true });
+  });
+
   it('reports supportsVendorResume per backend for UI gating', async () => {
     const res = await executionRunsCapability.detect({
       context: {

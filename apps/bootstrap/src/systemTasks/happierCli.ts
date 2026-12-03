@@ -2,35 +2,29 @@ import { existsSync } from 'node:fs';
 
 import { systemTasks } from '@happier-dev/cli-common';
 import { compareVersions, normalizeSemverBase } from '@happier-dev/cli-common/update';
-import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import {
   describeHappierCliOrigin,
-  FirstPartyPayloadMutationLockError,
-  ManagedCliUpdateError,
-  prepareFirstPartyComponentPayloadFromGitHubRelease,
+  HappierUpdatesDisabledError,
   readDefaultManagedReleaseChannelSync,
   readHappierCliChoiceSync,
   resolveHappierCliSearchPath,
-  runManagedCliUpdate,
   type FirstPartyAcquisitionOptions,
   type HappierCliChoice,
   type ManagedCliUpdateRestart,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import type { CliAcquisitionPhase, SetupCliChoicePromptPayload } from '@happier-dev/protocol';
+import type { SetupCliChoicePromptPayload } from '@happier-dev/protocol';
 
 import {
-  acquireManagedLocalFirstPartyComponentCommand,
   ensureLocalFirstPartyComponentCommand,
   resolveExplicitOrInstalledLocalFirstPartyCommand,
   resolveForeignLocalHappierCli,
   resolveInstalledLocalFirstPartyCommand,
   resolveTerminalLocalHappierCli,
-  toAcquisitionFailure,
   type LocalFirstPartyCommandAcquisitionDeps,
   type ResolvedLocalFirstPartyCommand,
 } from './localFirstPartyCommand.js';
 import { CommandTimeoutError, parseFirstJsonObject, runCommandCapture } from './taskRuntime.js';
-import { planLocalHappierCliUpdateRestart } from './localDaemonCli.js';
 
 const DEFAULT_ENV_VAR_NAMES = [
   'HAPPIER_BOOTSTRAP_CLI_PATH',
@@ -114,15 +108,14 @@ export type LocalHappierJsonCommandParams = Readonly<{
   /**
    * A CLI this caller already resolved through one of the resolvers below. Passing it runs the
    * command against exactly that CLI instead of resolving again, so a caller that issues several
-   * commands (or polls one) acquires and version-checks once.
+   * commands (or polls one) resolves and version-checks once.
    */
   cli?: ResolvedLocalFirstPartyCommand;
 }>;
 
 /**
  * Runs a Happier CLI JSON command. Unless the caller passes a CLI it already resolved, every
- * invocation acquires/installs the managed CLI first, so acquisition is part of running a
- * command rather than a separate step a caller can forget.
+ * invocation resolves an existing CLI. A missing CLI fails without acquisition or installation.
  */
 export async function runLocalHappierJsonCommand(params: LocalHappierJsonCommandParams): Promise<unknown> {
   params.signal?.throwIfAborted();
@@ -285,7 +278,7 @@ export async function resolveInstalledLocalHappierCli(
 }
 
 /**
- * Resolve the Happier CLI for a ring — installing it when this machine has none — and report which
+ * Resolve an already installed Happier CLI for a ring, and report which
  * version answered. This is the one place a CLI and its version are established together, so any
  * task that states which CLI served it says so from the CLI's own `--version` output rather than
  * from a second reader.
@@ -309,8 +302,7 @@ export async function resolveVersionedLocalHappierCli(
 
 /**
  * Resolve a Happier CLI that desktop setup may drive: report its provenance (R13) and enforce
- * the setup version floor. An installed managed CLI below the floor uses the same recoverable
- * update transaction as the explicit Update action; a missing CLI keeps the acquisition path.
+ * the setup version floor. Missing or too-old CLIs require authorized external custom deployment.
  */
 export async function ensureSetupCapableLocalHappierCli(
   params: FirstPartyAcquisitionOptions & Readonly<{
@@ -351,20 +343,14 @@ export async function ensureSetupCapableLocalHappierCli(
   if (resolved.provenance === 'override') {
     throw new systemTasks.SystemTaskExecutionError(
       'cli_override_below_setup_floor',
-      `The Happier CLI override at ${resolved.command} is version ${version}, but desktop setup needs ${SETUP_CLI_VERSION_FLOOR} or newer. Update that checkout or remove the override.`,
+      `The Happier CLI override at ${resolved.command} is version ${version}, but desktop setup needs ${SETUP_CLI_VERSION_FLOOR} or newer. Deploy an authorized custom CLI externally at that path.`,
     );
   }
 
-  const { cli } = await updateManagedLocalHappierCli({
-    ...params,
-    processEnv,
-    assertAcceptableVersion,
-    planRestart: (current) => planLocalHappierCliUpdateRestart({ current, releaseRing: params.releaseRing, processEnv }),
-  }, overrides);
-  return cli;
+  throw belowSetupFloorError({ releaseRing: cliParams.releaseRing, appRing: params.releaseRing, version });
 }
 
-/** A `happier` this app did not install, named with the commands that remove or update it (R12). */
+/** An externally installed `happier`, with origin/removal facts but no update action. */
 export type LocalOtherHappierCli = Readonly<{
   command: string;
   origin: SetupCliChoicePromptPayload['origin'];
@@ -397,7 +383,7 @@ export function readLocalHappierCliChoiceFacts(processEnv: NodeJS.ProcessEnv = p
   const origin = describeHappierCliOrigin(command);
   return {
     mode: choice?.mode ?? null,
-    otherCli: { command, origin: origin.kind, removalCommand: origin.removalCommand, updateCommand: origin.updateCommand },
+    otherCli: { command, origin: origin.kind, removalCommand: origin.removalCommand, updateCommand: null },
   };
 }
 
@@ -409,17 +395,9 @@ export type LocalHappierCliChoiceInspection = Readonly<{
 }>;
 
 /**
- * R12 — whether setup must ask "Let Happier manage it / Keep my own" before it writes anything,
- * and about which CLI. Read-only: it runs only that CLI's `--version`.
- *
- * Asked when the `happier` a new terminal runs first is one this app did not install and nobody
- * answered yet (RV3-1: a copy further down, behind the managed CLI, is Settings' to name, not a
- * question — the terminal already runs the managed CLI), when the kept
- * CLI is below the setup floor (keeping it cannot finish setup), and when the kept CLI disappeared
- * (R13 b) — about a `happier` installed since elsewhere, or else about the missing one by its path,
- * so nothing is acquired in its place unasked. `reconsider` is Settings' change action, which asks
- * again about whichever CLI there is to choose. A developer override (`HAPPIER_BOOTSTRAP_CLI_PATH`)
- * is never asked about, and a computer with no other CLI keeps the managed default with no question.
+ * Read-only explicit choice among existing usable commands. The managed payload must already be
+ * installed externally; missing or below-floor commands never produce acquisition/upgrade prompts.
+ * Persisted kept-own choices and developer overrides remain authoritative during normal setup.
  */
 export async function inspectLocalHappierCliChoice(
   params: Readonly<{ processEnv?: NodeJS.ProcessEnv; reconsider?: boolean }>,
@@ -432,14 +410,17 @@ export async function inspectLocalHappierCliChoice(
     return { choice, question: null };
   }
 
+  // No automatic acquisition/upgrade question. Explicit choice changes may select only existing,
+  // usable commands, including a fixed managed payload deployed externally.
+  const installed = resolveInstalledLocalFirstPartyCommand({
+    componentId: 'happier-cli', processEnv,
+    releaseRing: readDefaultManagedReleaseChannelSync({ processEnv }),
+  });
   const other = readLocalHappierCliChoiceFacts(processEnv).otherCli;
-  if (!other || (choice?.mode === 'managed' && !params.reconsider)) {
+  if (!params.reconsider || installed?.provenance !== 'managed' || !other) {
     return { choice, question: null };
   }
   const terminal = resolveTerminalLocalHappierCli(processEnv);
-  if (choice === null && !params.reconsider && !(terminal && !terminal.managed)) {
-    return { choice, question: null };
-  }
   // Keeping `other` makes the terminal run it only when what answers first is `other` itself or a
   // managed CLI Desktop exposed (and "Keep my own" takes back). The installer's link keeps answering.
   const keepBlockedBy = terminal?.managed && !terminal.desktopExposed ? terminal.command : null;
@@ -447,8 +428,7 @@ export async function inspectLocalHappierCliChoice(
   const version = missing ? null : await readVersion({ command: other.command, processEnv }).catch(() => null);
   // A CLI that cannot report its version cannot drive setup either.
   const belowSetupFloor = version === null || !meetsSetupVersionFloor(version);
-  const keptAndUsable = choice?.mode === 'own' && choice.command === other.command && !missing && !belowSetupFloor;
-  if (keptAndUsable && !params.reconsider) {
+  if (missing || belowSetupFloor) {
     return { choice, question: null };
   }
   return { choice, question: { ...other, version, belowSetupFloor, missing, keepBlockedBy } };
@@ -459,24 +439,21 @@ function isCliStartFailure(error: unknown): boolean {
     && (error.code === 'cli_version_unavailable' || error.code === 'cli_spawn_failed');
 }
 
-/** `cli_own_below_setup_floor`, naming the update command that CLI's origin proves (R12). */
+/** Preserve the kept-own setup floor without suggesting a built-in or official update. */
 function ownCliCannotServeSetupError(command: string, version: string | null): systemTasks.SystemTaskExecutionError {
-  const { updateCommand } = describeHappierCliOrigin(command);
   const found = version
     ? `Your Happier CLI at ${command} is version ${version}, but desktop setup needs ${SETUP_CLI_VERSION_FLOOR} or newer.`
     : `Your Happier CLI at ${command} did not report a version, so desktop setup cannot use it (it needs ${SETUP_CLI_VERSION_FLOOR} or newer).`;
   return new systemTasks.SystemTaskExecutionError(
     'cli_own_below_setup_floor',
-    updateCommand ? `${found} Update it with: ${updateCommand}` : `${found} Update it where you installed it.`,
+    `${found} Deploy an authorized custom CLI externally at that path.`,
   );
 }
 
 /**
- * R12 — the ambient read failed on the CLI the one-CLI question is about: a `happier` nobody has
- * answered for yet, or the one the person kept. Retrying the read cannot change that, so the
- * failure is named `cli_choice_required` and the app's entry policy routes it into setup, whose
- * first step asks the question (a kept CLI that cannot report its version counts as below the
- * floor there). `null` for any other failure, a cancelled read, or a developer override.
+ * Preserve the released `cli_choice_required` failure for an unserved external/kept-own CLI.
+ * Setup does not acquire its replacement; remediation requires external custom deployment.
+ * Other failures, cancellation and developer overrides keep their original error contracts.
  */
 export function describeUnservedCliChoiceFailure(
   error: unknown,
@@ -505,107 +482,30 @@ export function describeUnservedCliChoiceFailure(
   );
 }
 
-/**
- * Update the desktop-managed CLI in place (plan R17/K2) through the one CLI update transaction
- * (`runManagedCliUpdate`, plan R13 f) — the same one `happier self update` runs: one verified
- * download of one target version, a smoke of the staged binary, activation under the install lock
- * without pruning, the service restart `planRestart` returns (when this computer's service daemon
- * runs), then commit — or a full restore and a restart of the previous version. A CLI this app did
- * not install is refused by name: it is updated where it came from, not replaced.
- */
+/** Legacy update entry point: refuse before resolution, callbacks or any update effects. */
 export async function updateManagedLocalHappierCli(
-  params: FirstPartyAcquisitionOptions & Readonly<{
+  _params: FirstPartyAcquisitionOptions & Readonly<{
     releaseRing: PublicReleaseRingId;
     processEnv?: NodeJS.ProcessEnv;
     /** The proven restart of the service daemon for this CLI, or `null` when its daemon is not running. */
     planRestart: (current: SetupCapableLocalHappierCli) => Promise<ManagedCliUpdateRestart | null>;
     assertAcceptableVersion?: (versionId: string) => void;
   }>,
-  overrides: LocalHappierCliResolutionOverrides = {},
+  _overrides: LocalHappierCliResolutionOverrides = {},
 ): Promise<Readonly<{ previousVersion: string; cli: SetupCapableLocalHappierCli; restarted: boolean }>> {
-  const processEnv = params.processEnv ?? process.env;
-  const cliParams = resolveHappierCliParams({ ...params, processEnv });
-  const readVersion = overrides.readVersion ?? readLocalHappierCliVersion;
-  const preparePayload = overrides.preparePayload ?? prepareFirstPartyComponentPayloadFromGitHubRelease;
-
-  const current = await resolveVersionedLocalHappierCli(params, overrides);
-  if (current.provenance !== 'managed') {
-    throw new systemTasks.SystemTaskExecutionError(
-      'cli_not_managed',
-      `The Happier CLI at ${current.command} was not installed by Happier, so it is not updated here. Update it where it came from.`,
-    );
-  }
-  const restartServiceDaemon = await params.planRestart(current);
-
-  let phase: CliAcquisitionPhase = 'resolvingRelease';
-  const onProgress: NonNullable<FirstPartyAcquisitionOptions['onProgress']> = (progress) => {
-    phase = progress.phase;
-    if (!params.signal?.aborted) params.onProgress?.(progress);
-  };
-  const result = await runManagedCliUpdate({
-    channel: cliParams.releaseRing,
-    processEnv,
-    signal: params.signal,
-    onProgress,
-    preparePayload: async (prepareParams) => {
-      const prepared = await preparePayload(prepareParams);
-      try {
-        params.assertAcceptableVersion?.(prepared.versionId);
-        return prepared;
-      } catch (error) {
-        await prepared.cleanup();
-        throw error;
-      }
-    },
-    readVersion: async (command) => await readVersion({ command, processEnv }).catch(() => null),
-    restartServiceDaemon,
-  }).catch((error: unknown) => {
-    params.signal?.throwIfAborted();
-    if (error instanceof ManagedCliUpdateError) {
-      throw new systemTasks.SystemTaskExecutionError(error.code, error.message);
-    }
-    if (error instanceof FirstPartyPayloadMutationLockError) {
-      throw new systemTasks.SystemTaskExecutionError('cli_update_in_progress', error.message);
-    }
-    throw toAcquisitionFailure({ componentId: 'happier-cli', error, phase, onProgress });
-  });
-  if (result.outcome === 'rolledBack') {
-    throw new systemTasks.SystemTaskExecutionError('cli_update_rolled_back', result.message);
-  }
-  if (result.outcome === 'failed') {
-    throw new systemTasks.SystemTaskExecutionError('cli_update_failed', result.message);
-  }
-  return {
-    previousVersion: current.version,
-    cli: { ...current, version: result.targetVersion },
-    restarted: result.restarted,
-  };
+  const error = new HappierUpdatesDisabledError();
+  throw new systemTasks.SystemTaskExecutionError(error.code, error.message);
 }
 
-/**
- * The ring's newest CLI cannot satisfy the floor. When that ring is the default channel this app
- * adopted (D2) rather than its own, updating the app changes nothing: the failure is its own code
- * (`cli_default_channel_below_setup_floor`) and names the default channel, its newest version, the
- * app's channel and the two ways out, in the installer's channel vocabulary.
- */
+/** Preserve the setup floor without offering a built-in upgrade or official installer. */
 function belowSetupFloorError(params: Readonly<{
-  /** The ring whose CLI drives this computer (`resolveLocalHappierCliReleaseRing`). */
   releaseRing: PublicReleaseRingId;
-  /** The app's own ring. */
   appRing: PublicReleaseRingId;
   version: string;
 }>): systemTasks.SystemTaskExecutionError {
-  if (params.releaseRing !== params.appRing) {
-    const channel = getReleaseRingCatalogEntry(params.releaseRing).publicLabel;
-    const appChannel = getReleaseRingCatalogEntry(params.appRing).publicLabel;
-    return new systemTasks.SystemTaskExecutionError(
-      'cli_default_channel_below_setup_floor',
-      `This computer's Happier command line follows its default channel, ${channel}, whose newest CLI is ${params.version}; desktop setup needs ${SETUP_CLI_VERSION_FLOOR} or newer. Wait for the next ${channel} CLI release, or make ${appChannel} this computer's default channel with the Happier installer (--channel ${appChannel}).`,
-    );
-  }
   return new systemTasks.SystemTaskExecutionError(
-    'cli_below_setup_floor',
-    `The newest Happier CLI on the ${params.releaseRing} ring is ${params.version}, but desktop setup needs ${SETUP_CLI_VERSION_FLOOR} or newer. Update the app or wait for the next CLI release.`,
+    params.releaseRing !== params.appRing ? 'cli_default_channel_below_setup_floor' : 'cli_below_setup_floor',
+    `The installed Happier CLI on the ${params.releaseRing} ring is ${params.version}, but desktop setup needs ${SETUP_CLI_VERSION_FLOOR} or newer. Deploy an authorized custom CLI externally while preserving this computer's existing installation and identity.`,
   );
 }
 

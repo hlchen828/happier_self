@@ -14,7 +14,7 @@ import {
   resolveFirstPartyComponentPublicReleaseVariant,
 } from './componentCatalog.js';
 import { extractReleasePayloadRootFromArchive } from './extractReleasePayloadRootFromArchive.js';
-import { FirstPartyAcquisitionError, readAcquisitionFailureCause, type FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
+import { FirstPartyAcquisitionError, HappierUpdatesDisabledError, readAcquisitionFailureCause, type FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
 import type { CliAcquisitionProgress } from '@happier-dev/protocol';
 
 export interface PreparedFirstPartyComponentPayload {
@@ -67,20 +67,25 @@ export type ResolvedFirstPartyComponentRelease = Readonly<{
   source: Readonly<{ githubRepo: string; githubToken: string; userAgent: string; releaseTag: string }>;
 }>;
 
-/**
- * Which release this machine would install for a component and ring (or an exact version), without
- * downloading it: the ring's rolling tag or `<prefix>-v<version>`, resolved to this OS/arch's asset
- * bundle. The one latest-version lookup for binary installs — `happier self check` and the
- * acquisition below both use it, on every OS the release publishes.
- */
+function assertPinnedHelperAcquisition(params: FirstPartyReleaseLookupParams): void {
+  // Optional tools are dependencies, not replacement Happier products. Never resolve a rolling
+  // helper release: their existing installable owner supplies the installed CLI's exact version.
+  if (!['happier-memory-runtime', 'happier-difftastic'].includes(params.componentId)
+    || !params.versionId?.trim()) {
+    throw new HappierUpdatesDisabledError();
+  }
+}
+
+/** Only exact-version optional helper dependencies retain release acquisition in this custom build. */
 export async function resolveFirstPartyComponentRelease(params: FirstPartyReleaseLookupParams): Promise<ResolvedFirstPartyComponentRelease> {
+  assertPinnedHelperAcquisition(params);
   const component = getFirstPartyComponentCatalogEntry(params.componentId);
   const variant = resolveFirstPartyComponentPublicReleaseVariant({
     componentId: params.componentId,
     channel: params.channel,
   });
   const versionId = params.versionId?.trim();
-  if (params.versionId !== undefined && (!versionId || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(versionId))) {
+  if (params.versionId !== undefined && (!versionId || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(versionId))) {
     throw new Error('[first-party-release] versionId must be an exact release version');
   }
   const releaseTag = versionId ? `${component.rollingReleasePrefix}-v${versionId}` : variant.releaseTag;
@@ -133,6 +138,7 @@ export async function resolveFirstPartyComponentRelease(params: FirstPartyReleas
 export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params: FirstPartyAcquisitionOptions & FirstPartyReleaseLookupParams & Readonly<{
   minisignPubkeyFile?: string;
 }>): Promise<PreparedFirstPartyComponentPayload> {
+  assertPinnedHelperAcquisition(params);
   params.signal?.throwIfAborted();
   let phase: CliAcquisitionProgress['phase'] = 'resolvingRelease';
   const report = (progress: CliAcquisitionProgress) => {

@@ -38,47 +38,6 @@ function dotenvGetQuick(envPath, key) {
   return '';
 }
 
-function resolveCliRootDir() {
-  const fromEnv = (
-    process.env.HAPPIER_STACK_CLI_ROOT_DIR ??
-    process.env.HAPPIER_STACK_DEV_CLI_ROOT_DIR ??
-    ''
-  ).trim();
-  if (fromEnv) return expandHome(fromEnv);
-
-  // Stable pointer file: even if the real home dir is elsewhere, `hstack init` writes the pointer here.
-  const canonicalEnv = getCanonicalHomeEnvPathFromEnv(process.env);
-  const v =
-    dotenvGetQuick(canonicalEnv, 'HAPPIER_STACK_CLI_ROOT_DIR') ||
-    dotenvGetQuick(canonicalEnv, 'HAPPIER_STACK_DEV_CLI_ROOT_DIR') ||
-    '';
-  return v ? expandHome(v) : '';
-}
-
-function maybeReexecToCliRoot(cliRootDir) {
-  if ((process.env.HAPPIER_STACK_CLI_REEXEC ?? process.env.HAPPIER_STACK_DEV_REEXEC ?? '') === '1') return;
-  if ((process.env.HAPPIER_STACK_CLI_ROOT_DISABLE ?? process.env.HAPPIER_STACK_DEV_CLI_DISABLE ?? '') === '1') return;
-
-  const cliRoot = resolveCliRootDir();
-  if (!cliRoot) return;
-  if (cliRoot === cliRootDir) return;
-
-  const cliBin = join(cliRoot, 'bin', 'hstack.mjs');
-  if (!existsSync(cliBin)) return;
-
-  const argv = process.argv.slice(2);
-  const res = spawnSync(process.execPath, [cliBin, ...argv], {
-    stdio: 'inherit',
-    cwd: cliRoot,
-    env: {
-      ...process.env,
-      HAPPIER_STACK_CLI_REEXEC: '1',
-      HAPPIER_STACK_CLI_ROOT_DIR: cliRoot,
-    },
-  });
-  process.exit(res.status ?? 1);
-}
-
 function resolveHomeDir() {
   const fromEnv = (process.env.HAPPIER_STACK_HOME_DIR ?? '').trim();
   if (fromEnv) return expandHome(fromEnv);
@@ -250,17 +209,6 @@ function applySandboxDirIfRequested(argv) {
   return { argv: nextArgv, enabled: true };
 }
 
-async function maybeAutoUpdateNotice(cliRootDir, cmd) {
-  const { maybeAutoUpdateNotice: maybeAutoUpdateNoticeShared } = await import('../scripts/utils/update/auto_update_notice.mjs');
-  maybeAutoUpdateNoticeShared({
-    cliRootDir,
-    cmd,
-    homeDir: resolveHomeDir(),
-    isTTY: Boolean(process.stdout.isTTY),
-    env: process.env,
-  });
-}
-
 function usage() {
   return renderhstackRootHelp();
 }
@@ -333,15 +281,15 @@ async function main() {
   const { argv, enabled: sandboxed } = applySandboxDirIfRequested(argv0);
   void sandboxed;
 
-  // Preserve the original working directory across re-exec to the CLI root so commands can infer
-  // component/worktree context even when the actual scripts run with cwd=cliRootDir.
+  // Preserve the original working directory so local scripts can infer component/worktree context.
   if (!(process.env.HAPPIER_STACK_INVOKED_CWD ?? '').trim()) {
     process.env.HAPPIER_STACK_INVOKED_CWD = process.cwd();
   }
 
   if (handleMissingExplicitStackEnvBeforePreflight(argv)) return;
 
-  maybeReexecToCliRoot(cliRootDir);
+  // This launcher always dispatches its own fixed custom implementation. Historical
+  // CLI root pointers must not re-execute an older updater before this owner runs.
 
   // If the user passed only flags (common via `npx --yes -p @happier-dev/stack hstack --help`),
   // treat it as root help rather than `help --help` (which would look like
@@ -360,7 +308,6 @@ async function main() {
   // shared build lock (notably for inspecting or repairing a running target).
   if (cmd !== 'dev-targets') {
     await refreshLocalBundledWorkspacePackages(cliRootDir);
-    await maybeAutoUpdateNotice(cliRootDir, cmd);
   }
 
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') {

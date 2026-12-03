@@ -36,7 +36,20 @@ export function createManagedAccountClient(credentials: AuthCredentials, scope: 
             return data;
         });
     };
+    const memoryConsent = async (enabled?: boolean): Promise<Readonly<{ supported: boolean; enabled: boolean }>> => {
+        try {
+            const response = await request('/v1/account/memory', enabled === undefined ? 'GET' : 'PUT',
+                enabled === undefined ? undefined : { enabled });
+            return { supported: true, ...z.object({ enabled: z.boolean() }).parse(response) };
+        } catch (error) {
+            // Stable relays before account consent have no endpoint. Never infer consent from local settings.
+            if (error instanceof HappyError && error.status === 404) return { supported: false, enabled: false };
+            throw error;
+        }
+    };
     return {
+        getMemoryConsent: () => memoryConsent(),
+        setMemoryConsent: (enabled: boolean) => memoryConsent(enabled),
         getAccess: async () => ManagedAccountAccessResponseSchema.parse(await request('/v1/account/access')),
         getMembers: async () => ManagedMembersResponseSchema.parse(await request('/v1/account/members')).members,
         getInvites: async () => ManagedInvitesResponseSchema.parse(await request('/v1/account/invites')).invites,

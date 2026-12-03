@@ -154,7 +154,7 @@ describe('Api server error handling', () => {
             });
         });
 
-        it('declares the current session-sync protocol on the canonical create/load request', async () => {
+        it('sends known unmanaged machine provenance on the canonical create/load request', async () => {
             mockPost.mockResolvedValue({
                 status: 201,
                 data: { session: { id: 's1' }, resolution: 'created' },
@@ -162,13 +162,13 @@ describe('Api server error handling', () => {
 
             await api.getOrCreateSession({
                 tag: 'test-tag',
-                metadata: testMetadata as any,
+                metadata: { ...testMetadata, machineId: 'known-unmanaged-machine' },
                 state: null,
             });
 
             expect(mockPost).toHaveBeenCalledWith(
                 expect.stringContaining('/v1/sessions'),
-                expect.any(Object),
+                expect.objectContaining({ machineId: 'known-unmanaged-machine' }),
                 expect.objectContaining({
                     headers: expect.objectContaining({
                     }),

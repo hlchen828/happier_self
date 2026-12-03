@@ -1,17 +1,22 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 const sessionRpcMock = vi.hoisted(() => vi.fn());
 const canUseSessionRpcMock = vi.hoisted(() => vi.fn(() => true));
 const notifyExecutionRunActivityMock = vi.hoisted(() => vi.fn());
 const expectRpcTimeout = expect.objectContaining({ timeoutMs: expect.any(Number) });
 
-vi.mock('../api/session/apiSocket', () => ({
-    apiSocket: {
-        sessionRPC: sessionRpcMock,
-    },
-}));
+vi.mock('../api/session/apiSocket', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../api/session/apiSocket')>();
+    return {
+        ...actual,
+        apiSocket: {
+            sessionRPC: sessionRpcMock,
+            captureSessionRpcIssuanceGuard: actual.apiSocket.captureSessionRpcIssuanceGuard.bind(actual.apiSocket),
+        },
+    };
+});
 
 vi.mock('./sessionMachineTarget', () => ({
     canUseSessionRpc: (...args: Parameters<typeof canUseSessionRpcMock>) => canUseSessionRpcMock(...args),
@@ -105,6 +110,54 @@ describe('sessionExecutionRuns', () => {
             expectRpcTimeout,
         );
         expect((response as any).runId).toBe('run_1');
+    });
+
+    it('keeps combined start observation on the caller lifecycle and returns its wait outcome', async () => {
+        const wait = { ok: true, status: 'running', disposition: 'observation_timeout', runId: 'run_1', timeoutMs: 60000 };
+        // Socket acknowledgement is the external boundary. A shorter read timer would
+        // discard the admitted run identity before the owning observation completes.
+        sessionRpcMock.mockImplementation(async (_sessionId, method, _payload, options) => {
+            if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'tool.executionRuns': { ok: true, checkedAt: 1, data: { supportsStartAndWait: true } } } };
+            if (options?.timeoutMs !== null) throw new Error('RPC call timeout');
+            return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', wait };
+        });
+        expect(await sessionExecutionRuns.sessionExecutionRunStart('session-1', {
+            intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            instructions: 'Synthetic delegation.', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            waitForCompletion: true, waitTimeoutSeconds: 60,
+        })).toMatchObject({ runId: 'run_1', wait });
+    });
+
+    it('uses the real default Action consumer to start then wait on legacy hosts without observation fields', async () => {
+        const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const wait = { ok: true, status: 'running', disposition: 'observation_timeout', runId: 'run_1' };
+        const starts: unknown[] = [];
+        const waits: unknown[] = [];
+        let support: unknown;
+        sessionRpcMock.mockImplementation(async (_sessionId, method, payload, options) => {
+            if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'tool.executionRuns': { ok: true, checkedAt: 1, data: { supportsStartAndWait: support } } } };
+            if (method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT) {
+                expect(options?.timeoutMs).toBeNull();
+                waits.push(payload);
+                return wait;
+            }
+            starts.push(payload);
+            return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+        });
+        const input = { intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Synthetic delegation.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
+        const ctx = { defaultSessionId: 'session-1', surface: 'session_agent' as const, callerPermissionMode: 'read_only', actionRequestId: 'same-start', bypassApprovals: true };
+        for (const [value, observation] of [[undefined, {}], [false, { waitForCompletion: true, waitTimeoutSeconds: 1 }], ['true', { waitForCompletion: true, waitTimeoutSeconds: 12 }]] as const) {
+            support = value;
+            expect(await executor.execute('execution.run.start', { ...input, ...observation }, ctx)).toMatchObject({ ok: true, result: { runId: 'run_1', ...(observation.waitForCompletion ? { wait } : {}) } });
+        }
+        expect(starts).toHaveLength(3);
+        expect(starts[1]).toEqual(starts[0]);
+        expect(starts[2]).toEqual(starts[0]);
+        expect(starts[0]).not.toHaveProperty('waitForCompletion');
+        expect(starts[0]).not.toHaveProperty('waitTimeoutSeconds');
+        expect(waits).toEqual([{ runId: 'run_1', timeoutSeconds: 1 }, { runId: 'run_1', timeoutSeconds: 12 }]);
     });
 
     it('returns ok:false error shapes from execution.run.start without treating them as unsupported', async () => {

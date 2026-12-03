@@ -29,7 +29,6 @@ let localSettingsValue: Record<string, unknown> = {
     activityBadgeShowFriendRequestsInboxCount: true,
     activityBadgeShowDesktopNonNumericDot: true,
 };
-let updateAvailableValue = false;
 let changelogUnreadValue = false;
 let rejectBroadLocalSettingsRead = false;
 
@@ -89,10 +88,6 @@ installActivityBadgeRuntimeCommonModuleMocks({
     },
 });
 
-vi.mock('@/hooks/inbox/useUpdates', () => ({
-    useUpdates: () => ({ updateAvailable: updateAvailableValue }),
-}));
-
 vi.mock('@/hooks/inbox/useChangelog', () => ({
     useChangelog: () => ({ hasUnread: changelogUnreadValue }),
 }));
@@ -134,7 +129,6 @@ describe('ActivityBadgeRuntime', () => {
             activityBadgeShowFriendRequestsInboxCount: true,
             activityBadgeShowDesktopNonNumericDot: true,
         };
-        updateAvailableValue = false;
         changelogUnreadValue = false;
         rejectBroadLocalSettingsRead = false;
         applyExpoNativeBadgeState.mockClear();
@@ -603,7 +597,7 @@ describe('ActivityBadgeRuntime', () => {
         platformState.os = 'web';
         isTauriDesktopValue = true;
         isDataReadyValue = false;
-        updateAvailableValue = true;
+        changelogUnreadValue = true;
         serverFetch.mockResolvedValue({
             ok: true,
             json: async () => ({ badgeCount: 4 }),
@@ -659,7 +653,7 @@ describe('ActivityBadgeRuntime', () => {
     it('shows the tauri dock dot only for non-numeric inbox attention when enabled', async () => {
         platformState.os = 'web';
         isTauriDesktopValue = true;
-        updateAvailableValue = true;
+        changelogUnreadValue = true;
 
         const { ActivityBadgeRuntime } = await import('./ActivityBadgeRuntime');
 

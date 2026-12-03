@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     createPartialStorageModuleMock,
+    createReactiveStorageStoreMock,
     findGestureByKind,
     invokeTestInstanceHandler,
     renderScreen,
@@ -12,7 +13,7 @@ import {
 } from '@/dev/testkit';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
 import { driveSessionListDragGesture } from './__tests__/driveSessionListDragGesture';
-import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
+import { installSessionShellCommonModuleMocks, sessionShellAccountProfile } from './sessionShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,6 +56,7 @@ let collapsedGroupKeysV1: Record<string, boolean> = {};
 let mockVisibleSessionListViewData: any[] = [];
 
 installSessionShellCommonModuleMocks({
+    authenticated: true,
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -93,7 +95,8 @@ installSessionShellCommonModuleMocks({
     },
     storage: async (importOriginal) => createPartialStorageModuleMock(importOriginal, {
         useAllMachines: () => [],
-        useProfile: () => ({ id: 'profile-1' }),
+        useProfile: () => sessionShellAccountProfile,
+        storage: createReactiveStorageStoreMock({ profile: sessionShellAccountProfile }),
         useSetting: (key: string) => {
             if (key === 'hideInactiveSessions') return false;
             if (key === 'sessionTagsEnabled') return false;
@@ -198,8 +201,8 @@ vi.mock('@/sync/domains/server/serverProfiles', () => ({
     ),
     areServerProfileIdentifiersEquivalent: (left: string | null | undefined, right: string | null | undefined) => left === right,
     getServerProfileById: getServerProfileByIdSpy,
-    // `serverRuntime.getActiveServerSnapshot` re-exports this; the session-list
-    // memory-search augmentation reads it during render.
+    // The real account-consent hook consumes both halves of the server snapshot boundary.
+    subscribeActiveServer: () => () => {},
     getActiveServerSnapshot: () => ({
         serverId: serverProfileState.activeServerId,
         serverUrl: 'https://server-a.example',
@@ -498,6 +501,10 @@ describe('SessionsList session folders shell', () => {
                 machineId: 'machine_a',
                 directory: '/repo',
                 spawnServerId: 'server_a',
+                targetFolderId: 'folder_a',
+                targetFolderMachineId: 'machine_a',
+                targetFolderRootPath: '/repo',
+                targetFolderServerId: 'server_a',
             },
         });
     });

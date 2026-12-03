@@ -31,8 +31,6 @@ export function buildUpdatesCapabilitiesRequest(installableRequests: readonly Ca
     return {
         requests: [
             ...AGENT_IDS.map((agentId) => ({ id: buildAgentCliCapabilityId(agentId), params: { includeLatestVersion: true } })),
-            // K5: whether this daemon can update its own CLI (`cli.update.v1` among the kinds).
-            { id: 'tool.systemTasks' as const },
             ...installableRequests.flatMap((request) => request.requests ?? []),
         ],
     };
@@ -41,7 +39,7 @@ export function buildUpdatesCapabilitiesRequest(installableRequests: readonly Ca
 /**
  * The update-facts request every Updates owner sends (the background owner, the open surface's
  * refresh) and the one Updates coverage is measured against: every agent CLI with its latest
- * version, every helper's latest-version check, the task kinds.
+ * version and every helper's latest-version check. Happier update tasks are not requested.
  */
 export function buildMachineUpdateFactsRequest(): CapabilitiesDetectRequest {
     const installables = getInstallablesRegistryEntries().filter((entry) => entry.shouldPrefetchLatestVersion({}));

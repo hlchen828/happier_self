@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import {
   MemorySearchQueryV1Schema,
+  MemoryNativeSourceRefV1Schema,
   type MemorySearchResultV1,
   MemoryStatusV1Schema,
   MemoryWindowV1Schema,
@@ -55,6 +56,13 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
 }>): void {
   const { rpcHandlerManager, memoryWorker } = params;
 
+  const retainCurrentLocalResults = async (result: MemorySearchResultV1): Promise<MemorySearchResultV1> => {
+    if (!result.ok) return result;
+    const localSessionIds = new Set(await memoryWorker.retainLocalSessionIds(result.hits.map((hit) => hit.sessionId)));
+    if (!memoryWorker.getSettings().enabled) return disabledResult();
+    return { ...result, sourceMachineId: memoryWorker.getSourceMachineId(), hits: result.hits.filter((hit) => localSessionIds.has(hit.sessionId)) };
+  };
+
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_STATUS, async () => {
     const settings = memoryWorker.getSettings();
     const embeddingsDiagnostics = memoryWorker.getEmbeddingsDiagnostics();
@@ -68,8 +76,8 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
         const db = openSummaryShardIndexDb({ dbPath: tier1DbPath });
         try {
           return {
-            stats: db.getSummaryIndexStats(),
-            queue: db.getMemoryIndexQueueTelemetry(),
+            stats: db.getSummaryIndexStats(memoryWorker.getSourceMachineId()),
+            queue: db.getMemoryIndexQueueTelemetry(memoryWorker.getSourceMachineId()),
           };
         } finally {
           db.close();
@@ -83,7 +91,7 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
       try {
         const db = openDeepIndexDb({ dbPath: deepDbPath });
         try {
-          return db.getDeepIndexStats();
+          return db.getDeepIndexStats(memoryWorker.getSourceMachineId());
         } finally {
           db.close();
         }
@@ -127,6 +135,7 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
 
     return MemoryStatusV1Schema.parse({
       v: 1,
+      sourceMachineId: memoryWorker.getSourceMachineId(),
       enabled: settings.enabled,
       indexMode: settings.indexMode,
       hintsIndexReady,
@@ -139,11 +148,14 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
       embeddingsMode: embeddingsDiagnostics.mode,
       embeddingsPresetId: embeddingsDiagnostics.presetId,
       embeddingsProviderKind: embeddingsDiagnostics.providerKind,
-      embeddingsModelId: embeddingsDiagnostics.modelId,
+      // Only preset identifiers are public; a custom model identifier may be a local path.
+      embeddingsModelId: embeddingsDiagnostics.mode === 'preset' ? embeddingsDiagnostics.modelId : null,
       embeddingsRuntimeState: embeddingsDiagnostics.runtimeState,
       embeddingsUsingFallback: embeddingsDiagnostics.usingFallback,
-      tier1DbPath,
-      deepDbPath,
+      // Status is visible to consented members. Retain the nullable V1 fields,
+      // but keep the actual database locations on the indexing machine.
+      tier1DbPath: null,
+      deepDbPath: null,
       tier1DbBytes: await readBytes(tier1DbPath),
       deepDbBytes: await readBytes(deepDbPath),
       indexContent,
@@ -189,6 +201,11 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
     return next;
   });
 
+  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX, async () => {
+    await memoryWorker.clearIndex();
+    return { ok: true };
+  });
+
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE, async (raw: unknown) => {
     const parsed = EnsureUpToDateParamsSchema.safeParse(raw ?? {});
     if (!parsed.success) {
@@ -207,12 +224,36 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
     const settings = memoryWorker.getSettings();
     if (!settings.enabled) return disabledResult();
 
+    const finishSearch = async (result: MemorySearchResultV1): Promise<MemorySearchResultV1> => {
+      const native = memoryWorker.getNativeMemoryIndex?.();
+      if (!result.ok && !(result.errorCode === 'memory_index_missing' && native)) return result;
+      try {
+        const nativeHits = native ? await native.search(parsed.data, settings.nativeSources ?? [], settings.deep.previewChars, memoryWorker.getNativeSourcesSignal?.()) : [];
+        if (!memoryWorker.getSettings().enabled || memoryWorker.getSettings() !== settings) return disabledResult();
+        return {
+          v: 1, ok: true, sourceMachineId: memoryWorker.getSourceMachineId(),
+          hits: result.ok ? result.hits : [],
+          nativeHits,
+          nativeCoverage: [...(native?.getCoverage(settings.nativeSources ?? []) ?? [])],
+        };
+      } catch {
+        if (!memoryWorker.getSettings().enabled || memoryWorker.getSettings() !== settings) return disabledResult();
+        return { v: 1, ok: false, errorCode: 'memory_failed', error: 'Native source search failed' };
+      }
+    };
+    // Conversation rows without these native facets cannot prove an Agent/config
+    // or project match. Do not return unrelated sessions under a native filter.
+    const filter = parsed.data.source;
+    if ((filter?.kinds && !filter.kinds.includes('conversation')) || filter?.agentIds || filter?.configRootIds || filter?.projects) {
+      return finishSearch({ v: 1, ok: true, hits: [] });
+    }
+
     const mode = parsed.data.mode;
     const preferDeep = mode === 'deep' || (mode === 'auto' && settings.indexMode === 'deep');
 
     if (preferDeep) {
       const deepPath = memoryWorker.getDeepDbPath();
-      if (!deepPath) return { v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' };
+      if (!deepPath) return finishSearch({ v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' });
       const embeddings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
       const embeddingsProviderSettings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
       const embedQuery = await (async () => {
@@ -234,49 +275,62 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
         });
         return provider.provider?.embedQuery;
       })();
-      return await searchTier2Memory({
+      return await finishSearch(await retainCurrentLocalResults(await searchTier2Memory({
         dbPath: deepPath,
+        sourceMachineId: memoryWorker.getSourceMachineId(),
         query: parsed.data,
         previewChars: settings.deep.previewChars,
         candidateLimit: settings.deep.candidateLimit,
         ...(embeddings ? { embeddings } : {}),
         ...(embedQuery ? { embedQuery } : {}),
-      });
+      })));
     }
 
     const tier1Path = memoryWorker.getTier1DbPath();
-    if (!tier1Path) return { v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' };
-    return searchTier1Memory({ dbPath: tier1Path, query: parsed.data });
+    if (!tier1Path) return finishSearch({ v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' });
+    return await finishSearch(await retainCurrentLocalResults(searchTier1Memory({ dbPath: tier1Path, sourceMachineId: memoryWorker.getSourceMachineId(), query: parsed.data })));
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_GET_WINDOW, async (raw: unknown): Promise<MemoryWindowV1> => {
+    const emptyWindow = (): MemoryWindowV1 => ({ v: 1, sourceMachineId: memoryWorker.getSourceMachineId(), snippets: [], citations: [] });
+    if (raw && typeof raw === 'object' && 'sourceId' in raw) {
+      const ref = MemoryNativeSourceRefV1Schema.safeParse(raw);
+      const settings = memoryWorker.getSettings();
+      if (!ref.success || !settings.enabled) return emptyWindow();
+      const native = memoryWorker.getNativeMemoryIndex?.();
+      if (!native) return emptyWindow();
+      try {
+        const nativeDocument = await native.getDocument(ref.data, settings.nativeSources ?? [], memoryWorker.getNativeSourcesSignal?.());
+        if (!memoryWorker.getSettings().enabled || memoryWorker.getSettings() !== settings || !nativeDocument) return emptyWindow();
+        return MemoryWindowV1Schema.parse({ ...emptyWindow(), nativeDocument });
+      } catch { return emptyWindow(); }
+    }
     const parsed = GetWindowParamsSchema.safeParse(raw);
     if (!parsed.success) {
-      return MemoryWindowV1Schema.parse({ v: 1, snippets: [], citations: [] });
+      return emptyWindow();
     }
     const settings = memoryWorker.getSettings();
     if (!settings.enabled) {
-      return MemoryWindowV1Schema.parse({ v: 1, snippets: [], citations: [] });
+      return emptyWindow();
     }
 
     const { readCredentials } = await import('@/persistence');
     const credentials = await readCredentials();
     if (!credentials) {
-      return MemoryWindowV1Schema.parse({
-        v: 1,
-        snippets: [],
-        citations: [{ sessionId: parsed.data.sessionId, seqFrom: parsed.data.seqFrom, seqTo: parsed.data.seqTo }],
-      });
+      return emptyWindow();
     }
 
     const window = await getMemoryWindow({
       credentials,
+      sourceMachineId: memoryWorker.getSourceMachineId(),
       sessionId: parsed.data.sessionId,
       seqFrom: parsed.data.seqFrom,
       seqTo: parsed.data.seqTo,
       paddingMessages: settings.hints.paddingMessagesOnVerify,
       contentPolicy: settings.contentPolicy,
     });
-    return MemoryWindowV1Schema.parse(window);
+    if (!memoryWorker.getSettings().enabled) return emptyWindow();
+    if (memoryWorker.getSettings() !== settings) return emptyWindow();
+    return MemoryWindowV1Schema.parse({ ...window, sourceMachineId: memoryWorker.getSourceMachineId() });
   });
 }

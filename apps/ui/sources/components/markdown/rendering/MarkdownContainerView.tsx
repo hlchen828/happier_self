@@ -99,9 +99,9 @@ function MarkdownListItem({ item, markerStyle, renderProps }: Readonly<{
     }] : renderProps.textStyle, [renderProps.textStyle, checked, task?.checkedTextColor, task?.checkedStrikethrough]);
     return <View role="listitem" style={{ flexDirection: 'row', marginBottom: markdownStyle.paragraph?.marginBottom }}>
         {checked === undefined
-            ? <Text selectable={renderProps.selectable} style={markerStyle}>{item.marker}</Text>
+            ? <Text disableUiFontScaling selectable={renderProps.selectable} style={markerStyle}>{item.marker}</Text>
             : <PressableSurface accessibilityRole="checkbox" accessibilityLabel={item.label} accessibilityState={{ checked }} onPress={() => setChecked(value => !value)}>
-                <Text style={markerStyle}>{checked ? '☑' : '☐'}</Text>
+                <Text disableUiFontScaling style={markerStyle}>{checked ? '☑' : '☐'}</Text>
             </PressableSurface>}
         <View style={{ flex: 1, minWidth: 0 }}>{item.children.map(child => <MarkdownContainerView
             {...renderProps} key={child.sourceStart} block={child} textStyle={textStyle}

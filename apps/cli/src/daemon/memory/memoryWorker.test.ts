@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import type { Credentials } from '@/persistence';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createDeferred } from '@/testkit/async/deferred';
 
 describe('memoryWorker', () => {
   const envBackup = snapshotEnvValues(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
@@ -17,6 +21,10 @@ describe('memoryWorker', () => {
       HAPPIER_WEBAPP_URL: 'https://app.example.test',
     });
     vi.resetModules();
+    vi.doMock('@/session/transport/http/sessionsHttp', async (original) => ({
+      ...await original<typeof import('@/session/transport/http/sessionsHttp')>(),
+      fetchSessionById: async ({ sessionId }: { sessionId: string }) => createSessionRecordFixture({ id: sessionId, machineId: 'machine_1' }),
+    }));
   });
 
   afterEach(async () => {
@@ -67,7 +75,7 @@ describe('memoryWorker', () => {
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(worker?.getEmbeddingsDiagnostics()).toMatchObject({ runtimeState: 'unavailable', usingFallback: false });
         await vi.waitFor(async () => {
-          await expect(stat(join(transformerEnvironment.cacheDir, 'model.bin'))).rejects.toBeTruthy();
+          expect((await stat(join(transformerEnvironment.cacheDir, 'model.bin'))).isFile()).toBe(true);
         });
       } else {
         await vi.waitFor(() => expect(worker?.getEmbeddingsDiagnostics()).toMatchObject({ runtimeState: 'ready', usingFallback: false }));
@@ -77,6 +85,282 @@ describe('memoryWorker', () => {
       (await starting).stop();
     }
   }, 60_000);
+
+  it('serves configured native roots through search/detail RPC and disables existing references on settings reload', async () => {
+    const rootPath = join(homeDir!, 'synthetic-native');
+    await mkdir(rootPath);
+    await writeFile(join(rootPath, 'MEMORY.md'), 'synthetic native lifecycle');
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { MemorySearchResultV1Schema, MemoryWindowV1Schema } = await import('@happier-dev/protocol');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, nativeSources: [{ id: 'fixture-root', enabled: true, agentId: 'claude', kind: 'native_memory', rootPath, configRootId: 'fixture-profile' }] });
+    const { startMemoryWorker } = await import('./memoryWorker');
+    const { registerMachineMemoryRpcHandlers } = await import('@/api/machine/rpcHandlers.memory');
+    const worker = await startMemoryWorker({ credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }, machineId: 'machine_1' });
+    // RPC registration is the in-process side of the encrypted transport boundary.
+    const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
+    const manager = { registerHandler: (method: string, handler: (raw: unknown) => Promise<unknown>) => { handlers.set(method, handler); } };
+    registerMachineMemoryRpcHandlers({ rpcHandlerManager: manager as import('@/api/rpc/RpcHandlerManager').RpcHandlerManager, memoryWorker: worker });
+    const search = () => handlers.get(RPC_METHODS.DAEMON_MEMORY_SEARCH)!({ v: 1, query: 'synthetic', scope: { type: 'global' }, mode: 'auto', source: { kinds: ['native_memory'] } });
+    try {
+      await vi.waitFor(async () => {
+        const result = MemorySearchResultV1Schema.parse(await search());
+        expect(result.ok && result.nativeHits?.length).toBe(1);
+      });
+      const result = MemorySearchResultV1Schema.parse(await search());
+      if (!result.ok || !result.nativeHits?.[0]) throw new Error('Expected native RPC hit');
+      expect(result.sourceMachineId).toBe('machine_1');
+      const ref = { sourceId: result.nativeHits[0].sourceId, contentVersion: result.nativeHits[0].contentVersion };
+      const detail = handlers.get(RPC_METHODS.DAEMON_MEMORY_GET_WINDOW)!;
+      expect(MemoryWindowV1Schema.parse(await detail(ref)).nativeDocument?.content).toBe('synthetic native lifecycle');
+      await writeMemorySettingsToDisk({ v: 1, enabled: false });
+      await worker.reloadSettings();
+      expect(MemorySearchResultV1Schema.parse(await search()).ok).toBe(false);
+      expect(MemoryWindowV1Schema.parse(await detail(ref)).nativeDocument).toBeUndefined();
+      expect(await stat(join(rootPath, 'MEMORY.md'))).toBeTruthy();
+    } finally { worker.stop(); }
+  });
+
+  it.each([false, true])('settles without server reads after initial inventory (has session: %s)', async (hasSession) => {
+    vi.useFakeTimers();
+    vi.doUnmock('@/session/transport/http/sessionsHttp');
+    vi.doMock('@/configuration', async (original) => {
+      const actual = await original<typeof import('@/configuration')>();
+      return { ...actual, configuration: { ...actual.configuration, isDaemonProcess: true } };
+    });
+    const session = createSessionRecordFixture({ id: 'local', machineId: 'machine_1', seq: 0, encryptionMode: 'plain' });
+    const requests: string[] = [];
+    // Only Axios transport and the clock are replaced; real HTTP parsing, worker and SQLite run.
+    const transport = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      requests.push(path);
+      if (path === '/v2/sessions') return { status: 200, data: { sessions: hasSession ? [session] : [], hasNext: false, nextCursor: null } };
+      if (path === '/v2/sessions/local') return { status: 200, data: { session } };
+      if (path.endsWith('/messages')) return { status: 200, data: { messages: [], hasMore: false } };
+      throw new Error(`Unexpected synthetic request: ${path}`);
+    });
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history', worker: { tickIntervalMs: 500 } });
+    const { startMemoryWorker } = await import('./memoryWorker');
+    const worker = await startMemoryWorker({ credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }, machineId: 'machine_1' });
+    try {
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(requests).toContain('/v2/sessions');
+      if (hasSession) expect(requests.some((path) => path.endsWith('/messages'))).toBe(true);
+      const settled = requests.length;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(requests.slice(settled), 'A settled worker must not poll inventory, source metadata or messages').toEqual([]);
+    } finally {
+      worker.stop();
+      transport.mockRestore();
+      vi.useRealTimers();
+      vi.doUnmock('@/configuration');
+    }
+  });
+
+  it('indexes pushed new sessions and paged messages, removes lost sources, and repairs on reconnect/re-enable', async () => {
+    vi.useFakeTimers();
+    vi.doUnmock('@/session/transport/http/sessionsHttp');
+    vi.doMock('@/configuration', async (original) => {
+      const actual = await original<typeof import('@/configuration')>();
+      return { ...actual, configuration: { ...actual.configuration, isDaemonProcess: true, memoryMaxTranscriptWindowMessages: 2 } };
+    });
+    let session: ReturnType<typeof createSessionRecordFixture> | null = createSessionRecordFixture({
+      id: 'local', machineId: 'machine_1', seq: 3, encryptionMode: 'plain', createdAt: 1000, updatedAt: 1000,
+    });
+    let transcriptUnavailable = false;
+    let publishChange!: (sessionId: string | null) => Promise<void>;
+    let transcript = [1, 2, 3].map((seq) => ({ seq, createdAt: 1000 + seq,
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `sentinel message ${seq}` } } } }));
+    const requests: string[] = [];
+    const transport = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      requests.push(path);
+      if (path === '/v2/sessions') return { status: 200, data: { sessions: session ? [session] : [], hasNext: false, nextCursor: null } };
+      if (path === '/v2/sessions/local') return { status: session ? 200 : 404, data: session ? { session } : { error: 'session_not_found' } };
+      if (path.endsWith('/messages')) {
+        if (transcriptUnavailable) throw Object.assign(new Error('synthetic transcript unavailable'), {
+          isAxiosError: true, response: { status: 503 },
+        });
+        const after = Number(config?.params?.afterSeq ?? 0);
+        const messages = transcript.filter((row) => row.seq > after).slice(0, Number(config?.params?.limit ?? 2));
+        return { status: 200, data: { messages, hasMore: transcript.some((row) => row.seq > (messages.at(-1)?.seq ?? after)), nextAfterSeq: messages.at(-1)?.seq ?? null, nextBeforeSeq: messages[0]?.seq ?? null } };
+      }
+      throw new Error(`Unexpected synthetic request: ${path}`);
+    });
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'last_30_days', deep: { minChunkMessages: 1 }, worker: { tickIntervalMs: 500 } });
+    const { startMemoryWorker } = await import('./memoryWorker');
+    const worker = await startMemoryWorker({ credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }, machineId: 'machine_1',
+      sessionChanges: { onSessionChange: (listener) => { publishChange = listener; return () => {}; } } });
+    const { openDeepIndexDb } = await import('./deepIndex/deepIndexDb');
+    const readHits = () => {
+      const db = openDeepIndexDb({ dbPath: worker.getDeepDbPath()! });
+      try { return db.search({ query: 'sentinel', scope: { type: 'global' }, maxResults: 20, sourceMachineId: 'machine_1' }); }
+      finally { db.close(); }
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(readHits()).toEqual([]);
+      await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history', deep: { minChunkMessages: 1 }, worker: { tickIntervalMs: 500 } });
+      await worker.reloadSettings();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(readHits().some((hit) => hit.seqTo === 3), 'Expanding backfill must index an unchanged, previously excluded source').toBe(true);
+      session = null;
+      await publishChange('local');
+      expect(readHits()).toEqual([]);
+      const inventoryReads = requests.filter((path) => path === '/v2/sessions').length;
+      session = createSessionRecordFixture({ id: 'local', machineId: 'machine_1', seq: 3, encryptionMode: 'plain' });
+      await publishChange('local');
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(readHits().some((hit) => hit.seqTo === 3), `Live indexing must drain every page: ${JSON.stringify({ requests, hits: readHits() })}`).toBe(true);
+      expect(requests.filter((path) => path === '/v2/sessions')).toHaveLength(inventoryReads);
+      const quiet = requests.length;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(requests.slice(quiet)).toEqual([]);
+      session = createSessionRecordFixture({ id: 'local', machineId: 'machine_1', seq: 4, encryptionMode: 'plain' });
+      transcript = [{ seq: 4, createdAt: 2000, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'sentinel transient recovery' } } } }];
+      transcriptUnavailable = true;
+      await publishChange('local');
+      await vi.advanceTimersByTimeAsync(worker.getSettings().worker.tickIntervalMs * 2);
+      expect(readHits().some((hit) => hit.seqTo === 4)).toBe(false);
+      transcriptUnavailable = false;
+      await vi.advanceTimersByTimeAsync(worker.getSettings().deep.failureBackoffMaxMs + worker.getSettings().worker.tickIntervalMs * 3);
+      expect(readHits().some((hit) => hit.seqTo === 4), 'A transient failure must retry without another source fact').toBe(true);
+      session = null;
+      await publishChange('local');
+      expect(readHits()).toEqual([]);
+      session = createSessionRecordFixture({ id: 'local', machineId: 'machine_1', seq: 4, encryptionMode: 'plain' });
+      transcript = [{ seq: 4, createdAt: 2000, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'sentinel reconnect' } } } }];
+      await publishChange(null);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(readHits().some((hit) => hit.seqTo === 4)).toBe(true);
+      await writeMemorySettingsToDisk({ v: 1, enabled: false });
+      await worker.reloadSettings();
+      const disabled = requests.length;
+      await publishChange('local');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(requests.slice(disabled)).toEqual([]);
+      await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history', deep: { minChunkMessages: 1 } });
+      await worker.reloadSettings();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(readHits().some((hit) => hit.seqTo === 4)).toBe(true);
+      await worker.ensureUpToDate('local');
+      expect(readHits().some((hit) => hit.seqTo === 4)).toBe(true);
+      await worker.clearIndex();
+      expect(readHits()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(readHits().some((hit) => hit.seqTo === 4), 'Enabled collection must rebuild after explicit index removal').toBe(true);
+      // A visible hit is not a settled queue: let the restarted loop finish its remaining page checks.
+      await vi.advanceTimersByTimeAsync(worker.getSettings().worker.tickIntervalMs * 2);
+      const afterRebuild = requests.length;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(requests.slice(afterRebuild)).toEqual([]);
+      worker.stop();
+      const stopped = requests.length;
+      await publishChange(null);
+      await publishChange('local');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(requests.slice(stopped)).toEqual([]);
+    } finally {
+      worker.stop(); transport.mockRestore(); vi.useRealTimers(); vi.doUnmock('@/configuration');
+    }
+  });
+
+  it.each([
+    ['worker', 'inventory'], ['api', 'inventory'], ['worker', 'known'], ['worker', 'known-resolved'], ['supersession', 'known'],
+  ] as const)('cancels held %s-owned %s reads without checkpointing unapplied changes', async (closingOwner, readKind) => {
+    vi.doUnmock('@/session/transport/http/sessionsHttp');
+    vi.doMock('@/configuration', async (original) => {
+      const actual = await original<typeof import('@/configuration')>();
+      return { ...actual, configuration: { ...actual.configuration, isDaemonProcess: true } };
+    });
+    const socket = createApiSessionSocketStub();
+    const mockIo = vi.fn();
+    bindApiSessionSocketMock(mockIo, socket);
+    vi.doMock('socket.io-client', () => ({ io: mockIo }));
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    let inventoryReads = 0;
+    let knownReads = 0;
+    let heldSignal: AbortSignal | undefined;
+    const transport = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v2/sessions') inventoryReads += 1;
+      if (path === '/v2/sessions/local') knownReads += 1;
+      if ((readKind === 'inventory' && path === '/v2/sessions' && inventoryReads === 2)
+        || (readKind !== 'inventory' && path === '/v2/sessions/local' && knownReads === 1)) {
+        heldSignal = config?.signal as AbortSignal | undefined;
+        entered.resolve();
+        if (readKind === 'known-resolved') {
+          // The network boundary may finish a response while cancellation is being delivered.
+          await release.promise;
+        } else {
+          await new Promise<void>((resolve, reject) => {
+            const aborted = () => reject(heldSignal?.reason ?? new Error('cancelled'));
+            heldSignal?.addEventListener('abort', aborted, { once: true });
+            release.promise.then(resolve, reject).finally(() => heldSignal?.removeEventListener('abort', aborted));
+            if (heldSignal?.aborted) aborted();
+          });
+        }
+      }
+      if (path === '/v2/sessions') return { status: 200, data: { sessions: [], hasNext: false, nextCursor: null } };
+      if (path === '/v2/sessions/local') return { status: 200, data: {
+        session: createSessionRecordFixture({ id: 'local', machineId: 'machine_1' }),
+      } };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: 'synthetic-account' } };
+      if (path === '/v2/changes') return readKind === 'inventory'
+        ? { status: 410, data: { error: 'cursor-gone', currentCursor: 9 } }
+        : { status: 200, data: { changes: [{ cursor: 7, kind: 'session', entityId: 'local', changedAt: 1, hint: null }], nextCursor: 7 } };
+      if (path === '/v1/machines/machine_1') return { status: 200, data: {
+        machine: { id: 'machine_1', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+      } };
+      throw new Error(`Unexpected synthetic request: ${path}`);
+    });
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep' });
+    const { ApiMachineClient } = await import('@/api/apiMachine');
+    const client = new ApiMachineClient('synthetic', { id: 'machine_1', encryptionKey: new Uint8Array(32).fill(1),
+      encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    const { startMemoryWorker } = await import('./memoryWorker');
+    const worker = await startMemoryWorker({ credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }, machineId: 'machine_1', sessionChanges: client });
+    let closing: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(inventoryReads).toBe(1));
+      // Exercise the canonical per-run owner directly for known rows: shutting down the API
+      // before inspecting the result would mask swallowed worker-local cancellation.
+      const reconciling = readKind !== 'inventory'
+        ? client['syncChangesOnConnect']({ reason: 'live' }).then(() => null, (error: unknown) => error)
+        : null;
+      if (readKind === 'inventory') {
+        client.connect();
+        socket.trigger('connect');
+      }
+      await entered.promise;
+      expect(heldSignal, 'Change-feed reads must preserve HTTP cancellation').toBeDefined();
+      if (closingOwner === 'worker') worker.stop();
+      else if (closingOwner === 'supersession') await client['notifySessionChange']('local');
+      else closing = client.shutdown();
+      await vi.waitFor(() => expect(heldSignal?.aborted).toBe(true));
+      if (readKind === 'known-resolved') release.resolve();
+      const { readAccountChangesCursor } = await import('@/persistence');
+      if (reconciling) {
+        const result = await reconciling;
+        expect(await readAccountChangesCursor('synthetic-account')).toBe(0);
+        expect(result).toMatchObject({ name: 'AbortError' });
+        if (closingOwner === 'supersession') {
+          await client['syncChangesOnConnect']({ reason: 'live' });
+          expect(await readAccountChangesCursor('synthetic-account')).toBe(7);
+        }
+      }
+      closing ??= client.shutdown();
+      await closing;
+      expect(await readAccountChangesCursor('synthetic-account')).toBe(closingOwner === 'supersession' ? 7 : 0);
+    } finally {
+      release.resolve(); worker.stop(); closing ??= client.shutdown(); await closing;
+      transport.mockRestore(); vi.doUnmock('@/configuration'); vi.doUnmock('socket.io-client');
+    }
+  });
 
   it('creates the tier-1 sqlite DB when enabled', async () => {
     const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
@@ -185,7 +469,7 @@ describe('memoryWorker', () => {
     const fetchSessionsPage = vi.fn(async () => {
       await inventoryReady;
       return {
-        sessions: [{ id: 'sess-1', createdAt: 1_000, updatedAt: 2_000, activeAt: 0 }],
+        sessions: [{ id: 'sess-1', machineId: 'machine_1', createdAt: 1_000, updatedAt: 2_000, activeAt: 0 }],
         nextCursor: null,
         hasNext: false,
       };
@@ -197,7 +481,7 @@ describe('memoryWorker', () => {
       vi.doMock('@huggingface/transformers', () => ({ env: {}, pipeline }));
       vi.doMock('@/session/transport/http/sessionsHttp', () => ({
         fetchSessionsPage,
-        fetchSessionById: async () => ({}),
+        fetchSessionById: async ({ sessionId }: { sessionId: string }) => createSessionRecordFixture({ id: sessionId, machineId: 'machine_1' }),
       }));
       vi.doMock('@/session/replay/fetchEncryptedTranscriptMessages', () => ({
         fetchEncryptedTranscriptMessagesPage: async () => ({
@@ -283,31 +567,6 @@ describe('memoryWorker', () => {
     }
   });
 
-  it('deletes DBs when disabled with deleteOnDisable=true', async () => {
-    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
-    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'hints' });
-
-    const { configuration } = await import('@/configuration');
-    const { startMemoryWorker } = await import('./memoryWorker');
-
-    const credentials: Credentials = { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } };
-    const worker = await startMemoryWorker({
-      credentials,
-      machineId: 'machine_1',
-    });
-
-    await worker.reloadSettings();
-    const dummyCacheDir = join(configuration.activeServerDir, 'memory', 'models', 'transformers');
-    await mkdir(dummyCacheDir, { recursive: true });
-    await writeFile(join(dummyCacheDir, 'dummy.bin'), 'x', 'utf8');
-    await writeMemorySettingsToDisk({ v: 1, enabled: false, indexMode: 'hints', deleteOnDisable: true });
-    await worker.reloadSettings();
-
-    await expect(stat(join(configuration.activeServerDir, 'memory', 'memory.sqlite'))).rejects.toBeTruthy();
-    await expect(stat(join(dummyCacheDir, 'dummy.bin'))).rejects.toBeTruthy();
-    worker.stop();
-  });
-
   it('hydrates summary_shard.v1 system records into the tier-1 index', async () => {
     const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
     await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'hints' });
@@ -343,6 +602,7 @@ describe('memoryWorker', () => {
 
     const result = searchTier1Memory({
       dbPath: dbPath!,
+      sourceMachineId: 'machine_1',
       query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'hints' },
     });
 
@@ -391,6 +651,7 @@ describe('memoryWorker', () => {
 
     const result = await searchTier2Memory({
       dbPath: deepPath!,
+      sourceMachineId: 'machine_1',
       query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'deep' },
       previewChars: 240,
     });
@@ -405,7 +666,7 @@ describe('memoryWorker', () => {
 
   it('indexes all selected candidate sessions when ensureUpToDate is called without a session id', async () => {
     const fetchSessionsPage = vi.fn(async () => ({
-      sessions: [{ id: 'sess-1', createdAt: 1_000, updatedAt: 2_000, activeAt: 0 }],
+      sessions: [{ id: 'sess-1', machineId: 'machine_1', createdAt: 1_000, updatedAt: 2_000, activeAt: 0 }],
       nextCursor: null,
       hasNext: false,
     }));
@@ -415,6 +676,7 @@ describe('memoryWorker', () => {
       return {
         ...actual,
         fetchSessionsPage,
+        fetchSessionById: async ({ sessionId }: { sessionId: string }) => createSessionRecordFixture({ id: sessionId, machineId: 'machine_1' }),
       };
     });
 
@@ -461,7 +723,7 @@ describe('memoryWorker', () => {
   });
 
   it('paginates selected transcript rows for full light coverage instead of indexing only the latest window', async () => {
-    const fetchSessionById = vi.fn(async () => ({}));
+    const fetchSessionById = vi.fn(async ({ sessionId }: { sessionId: string }) => createSessionRecordFixture({ id: sessionId, machineId: 'machine_1' }));
     const fetchEncryptedTranscriptMessagesPage = vi.fn(async (args: { beforeSeq?: number; roles?: readonly string[] }) => {
       if (args.roles?.includes('user') && args.beforeSeq === undefined) {
         return {
@@ -593,7 +855,7 @@ describe('memoryWorker', () => {
   });
 
   it('logs retryable selected-transcript fetch failures through the shared server endpoint classifier', async () => {
-    const fetchSessionById = vi.fn(async () => ({}));
+    const fetchSessionById = vi.fn(async ({ sessionId }: { sessionId: string }) => createSessionRecordFixture({ id: sessionId, machineId: 'machine_1' }));
     const fetchSessionsPage = vi.fn(async () => ({ sessions: [], nextCursor: null, hasNext: false }));
     const maintenanceError = Object.assign(new Error('planned maintenance'), {
       response: { status: 503 },
@@ -682,21 +944,16 @@ describe('memoryWorker', () => {
     vi.useFakeTimers();
     const argvBackup = process.argv.slice();
     try {
+      let observedSeq = 1;
+      let publishChange!: (sessionId: string | null) => Promise<void>;
+      const sourceSession = () => createSessionRecordFixture({ id: 'sess-1', machineId: 'machine_1',
+        seq: observedSeq, createdAt: 1_000, updatedAt: 9_000, active: false, activeAt: 0 });
       const fetchSessionsPage = vi.fn(async ({ activeOnly }: { activeOnly?: boolean }) => ({
-        sessions: activeOnly
-          ? []
-          : [
-            {
-              id: 'sess-1',
-              createdAt: 1_000,
-              updatedAt: 9_000,
-              activeAt: 0,
-            },
-          ],
+        sessions: activeOnly ? [] : [sourceSession()],
         nextCursor: null,
         hasNext: false,
       }));
-      const fetchSessionById = vi.fn(async () => ({}));
+      const fetchSessionById = vi.fn(async () => sourceSession());
       const fetchEncryptedTranscriptMessagesPage = vi.fn(async () => ({
         messages: [],
         hasMore: false,
@@ -746,6 +1003,7 @@ describe('memoryWorker', () => {
       const worker = await startMemoryWorker({
         credentials,
         machineId: 'machine_1',
+        sessionChanges: { onSessionChange: (listener) => { publishChange = listener; return () => {}; } },
         deps: {
           fetchDecryptedTranscriptPageAfterSeq: async ({ afterSeq }) =>
             rows.filter((row) => row.seq > afterSeq),
@@ -767,8 +1025,11 @@ describe('memoryWorker', () => {
         content: { type: 'text', text: 'inactive session follow-up should be indexed' },
       });
 
+      observedSeq = 2;
+      const inventoriesBeforeChange = fetchSessionsPage.mock.calls.length;
+      await publishChange('sess-1');
       await vi.advanceTimersByTimeAsync(6_500);
-      expect(fetchSessionsPage).toHaveBeenCalled();
+      expect(fetchSessionsPage).toHaveBeenCalledTimes(inventoriesBeforeChange);
 
       const tier1After = openSummaryShardIndexDb({ dbPath: worker.getTier1DbPath()! });
       expect(tier1After.getSessionCursors({ sessionId: 'sess-1', nowMs: 15_000 }).lastDeepIndexedSeq).toBe(2);

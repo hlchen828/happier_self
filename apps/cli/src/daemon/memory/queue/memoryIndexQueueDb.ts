@@ -178,7 +178,8 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
       SUM(semanticRowsIndexedDeep) AS semanticRowsIndexedDeep,
       SUM(lightShardCount) AS lightShardCount,
       SUM(deepChunkCount) AS deepChunkCount
-    FROM memory_session_index_state;
+    FROM memory_session_index_state
+    WHERE (? IS NULL OR sessionId IN (SELECT sessionId FROM memory_session_sources WHERE sourceMachineId = ?));
   `);
   const latestRunStmt = db.prepare(`
     SELECT *
@@ -256,9 +257,11 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
         insertRunSkipReasonStmt.run(runId, normalizedReason, normalizedCount);
       }
     },
-    getMemoryIndexQueueTelemetry: () => {
-      const aggregate = aggregateStmt.get() as any;
-      const latestRun = latestRunStmt.get() as any;
+    getMemoryIndexQueueTelemetry: (sourceMachineId) => {
+      const source = sourceMachineId ?? null;
+      const aggregate = aggregateStmt.get(source, source) as any;
+      // Historical run totals contain no per-session provenance and cannot be machine-scoped.
+      const latestRun = sourceMachineId === undefined ? latestRunStmt.get() as Record<string, unknown> | undefined : undefined;
       const lastRun = latestRun
         ? {
             runId: String(latestRun.runId),

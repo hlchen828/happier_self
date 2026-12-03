@@ -29,7 +29,6 @@ import { UpdatesTextButton } from './UpdatesTextButton';
 export type UpdateRowPresentation = 'popover' | 'screen';
 
 function resolveIconName(item: UpdateItem): IconName {
-    if (item.subject.kind === 'happier-cli') return 'terminal';
     if (item.subject.kind === 'installable') {
         const key = item.subject.key;
         const entry = getInstallablesRegistryEntries().find((candidate) => candidate.key === key);
@@ -57,13 +56,11 @@ export const UpdateRow = React.memo(function UpdateRow(props: Readonly<{
     showDivider?: boolean;
     /** The row lives on this computer, where the desktop app can open its log file. */
     isThisComputer?: boolean;
-    /** Sessions are running on the row's machine now (a quiet note on service-restarting rows). */
-    sessionsRunning?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const { item } = props;
     const compact = props.presentation === 'popover';
-    const presentation = describeUpdateItem(item, { sessionsRunning: props.sessionsRunning });
+    const presentation = describeUpdateItem(item);
     const iconSize = compact ? ICON_SIZE.sm : ICON_SIZE.xl;
     const onRun = props.onRun;
     const run = React.useCallback(() => {

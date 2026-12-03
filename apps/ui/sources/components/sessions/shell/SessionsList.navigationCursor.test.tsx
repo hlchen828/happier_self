@@ -14,6 +14,7 @@ import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers'
 const routeState = vi.hoisted(() => ({ pathname: '/' }));
 
 installSessionShellCommonModuleMocks({
+    authenticated: true,
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         return createExpoRouterMock({ pathname: () => routeState.pathname }).module;

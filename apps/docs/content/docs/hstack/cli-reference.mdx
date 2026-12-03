@@ -15,7 +15,7 @@ Tip: most commands support `--help` and `--json`.
 
 ## Core
 
-- Setup (from source): `hstack setup-from-source --profile=dev|selfhost` (deprecated alias: `hstack setup`)
+- Setup an existing source checkout: `hstack setup-from-source --profile=local-repo --repo-dir=/absolute/path/to/custom-happier`. The `dev` and `selfhost` profiles require existing workspace source; they do not download it (deprecated alias: `hstack setup`).
 - Run: `hstack start` / `hstack dev`
 - Interactive runner (preferred): `hstack tui <...>` (example: `hstack tui stack dev dev --mobile`)
 - Stop: `hstack stop`
@@ -199,11 +199,11 @@ See also: [Coding agents](/agents).
 
 ## Remote
 
-Provision a remote machine over SSH (install Happier, pair credentials, optionally install/start the daemon service):
+The following commands describe the upstream SSH provisioning surface. In the unreleased custom branch, a missing Happier product is not downloaded: deploy the approved custom runtime externally first. Pairing and daemon service setup can use that already installed runtime.
 
 - `hstack remote daemon setup --ssh user@host [--channel stable|preview|dev] [--service user|none]`
 
-Provision a remote machine over SSH to run the self-hosted server as a managed service:
+Upstream remote-server setup reference (not an implicit custom installer):
 
 - `hstack remote server setup --ssh user@host [--channel stable|preview|dev] [--mode user|system] [--env KEY=VALUE]...`
 
@@ -216,22 +216,19 @@ See:
 
 ## Self-host runtime (`self-host`)
 
-Install and manage the self-host runtime (server + optional UI web bundle) as a managed service:
+Manage an already deployed self-host runtime (server + optional UI web bundle). Service installation requires an explicitly supplied local custom server binary; missing-product acquisition is disabled:
 
-- Install: `hstack self-host install [--channel stable|preview|dev] [--mode user|system]`
+- Install service: `hstack self-host install --server-binary /absolute/path/to/custom-server [--channel stable|preview|dev] [--mode user|system]`
 - Status: `hstack self-host status`
-- Manual update: `hstack self-host update`
+- Built-in update: `hstack self-host update` refuses in the unreleased custom branch; it is not a deployment path.
 - Roll back: `hstack self-host rollback --to <version>`
 
-Auto-update scheduling (opt-in):
-
-- Enable daily window: `hstack self-host install --auto-update --auto-update-at=03:15`
-- Change schedule after install: `hstack self-host config set --auto-update --auto-update-at=03:15`
+The custom branch disables auto-update scheduling. Historical `--auto-update` flags and stored enabled configuration cannot activate product replacement; updater job generation and reconciliation are removed. Existing OS updater jobs must be audited externally under separate authorization. See [Custom update policy](/releases/updates).
 
 Config inspection / tweaks:
 
 - View: `hstack self-host config view`
-- Set (and apply scheduler changes): `hstack self-host config set ...`
+- Set: `hstack self-host config set ...` (does not apply an updater scheduler in the custom branch)
 - Set (write only): `hstack self-host config set ... --no-apply`
 
 ## Contributor workflows (`contrib`)

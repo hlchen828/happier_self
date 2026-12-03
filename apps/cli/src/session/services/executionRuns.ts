@@ -1,4 +1,6 @@
 import {
+    EXECUTION_RUN_START_WAIT_CAPABILITY_REQUEST,
+    supportsExecutionRunStartWait,
     ExecutionRunListRequestSchema,
     ExecutionRunGetRequestSchema,
     ExecutionRunGetResponseSchema,
@@ -8,7 +10,7 @@ import {
     type ExecutionRunListRequest,
     type ExecutionRunPublicState,
 } from '@happier-dev/protocol';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     isRpcMethodNotAvailableError,
     isRpcMethodNotFoundError,
@@ -441,9 +443,33 @@ export function isExecutionRunTerminalStatus(status: unknown): status is Executi
 export async function startExecutionRun(
     params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
+    let request = params.request;
+    if (isRecord(request) && ('waitForCompletion' in request || 'waitTimeoutSeconds' in request)) {
+        let capability: unknown;
+        if (request.waitForCompletion === true) {
+            try {
+                capability = await callSessionRpc({
+                    ...params,
+                    method: `${params.sessionId}:${RPC_METHODS.CAPABILITIES_DETECT}`,
+                    request: EXECUTION_RUN_START_WAIT_CAPABILITY_REQUEST,
+                });
+            } catch (error) {
+                if (!isRpcMethodNotAvailableError(error) && !isRpcMethodNotFoundError(error)) throw error;
+            }
+            if (isRecord(capability) && typeof capability.error === 'string') {
+                const failure = normalizeExecutionRunRpcPayload(capability);
+                if (!failure.ok && !classifyExecutionRunServiceFallback(failure)) return failure;
+            }
+        }
+        if (!supportsExecutionRunStartWait(capability)) {
+            const { waitForCompletion: _wait, waitTimeoutSeconds: _timeout, ...start } = request;
+            request = start;
+        }
+    }
     try {
         const result = await callExecutionRunRpc({
             ...params,
+            request,
             methodSuffix: SESSION_RPC_METHODS.EXECUTION_RUN_START,
             timeoutMs: null,
         });

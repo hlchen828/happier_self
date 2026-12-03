@@ -297,19 +297,6 @@ export type RunningDaemonDuplicateProfile = RepairFindingBase & Readonly<{
   daemons: readonly RunningDaemonEntry[];
 }>;
 
-export type LocalRelayLaneMissing = RepairFindingBase & Readonly<{
-  kind: 'local_relay_lane_missing';
-  targetReleaseChannel: PublicReleaseRingLabel;
-  installed: readonly LocalRelayEntry[];
-}>;
-
-export type LocalRelayVersionStale = RepairFindingBase & Readonly<{
-  kind: 'local_relay_version_stale';
-  entry: LocalRelayEntry;
-  /** The latest version known for the relay's channel (from cache/GitHub). */
-  latestVersion: string;
-}>;
-
 /**
  * The current CLI's channel has a matching local relay AND there are one or
  * more relays installed for other channels. Those extras don't conflict on
@@ -321,13 +308,6 @@ export type LocalRelayOffChannelLeftovers = RepairFindingBase & Readonly<{
   kind: 'local_relay_off_channel_leftovers';
   currentChannelEntry: LocalRelayEntry;
   leftovers: readonly LocalRelayEntry[];
-}>;
-
-export type CliSelfUpdateAvailable = RepairFindingBase & Readonly<{
-  kind: 'cli_self_update_available';
-  releaseChannel: PublicReleaseRingLabel;
-  currentVersion: string;
-  latestVersion: string;
 }>;
 
 // ─── Stack-level (Round 2a) ───────────────────────────────────────────────
@@ -428,8 +408,6 @@ export type RepairFinding =
   // Top-level: "do you want to switch your active stack?"
   | ChannelSwitchRecommended
   | NoActiveStackYet
-  // CLI self
-  | CliSelfUpdateAvailable
   // Auth (before doing anything else, make sure the user is signed in)
   | NoServersConfigured
   | ServerProfileMissing
@@ -454,8 +432,6 @@ export type RepairFinding =
   | OrphanDaemonOnOtherChannel
   | RunningDaemonCliMismatch
   | RunningDaemonDuplicateProfile
-  | LocalRelayLaneMissing
-  | LocalRelayVersionStale
   | LocalRelayOffChannelLeftovers;
 
 export type RepairFindingKind = RepairFinding['kind'];
@@ -472,8 +448,6 @@ export const REPAIR_FINDING_ORDER: readonly RepairFindingKind[] = [
   'auth_missing_for_profile',
   'auth_expired_for_active_profile',
   'machine_not_registered_for_profile',
-  // CLI self-update.
-  'cli_self_update_available',
   // Within-active-stack drift.
   'automatic_startup_foreign_home',
   'automatic_startup_duplicate_default_following',
@@ -497,8 +471,6 @@ export const REPAIR_FINDING_ORDER: readonly RepairFindingKind[] = [
   // Informational (shown last — no prompts, just advice).
   'dev_on_hosted_cloud_informational',
   'multi_stack_detected_informational',
-  'local_relay_lane_missing',
-  'local_relay_version_stale',
   'local_relay_off_channel_leftovers',
 ];
 

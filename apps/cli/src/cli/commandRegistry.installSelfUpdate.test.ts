@@ -7,8 +7,8 @@ describe('commandRegistry install/update aliases', () => {
     expect(commandRegistry['bug-report']).toBeTypeOf('function');
   });
 
-  it('registers self-update top-level alias', () => {
-    expect(commandRegistry['self-update']).toBeTypeOf('function');
+  it('removes the self-update top-level alias', () => {
+    expect(commandRegistry['self-update']).toBeUndefined();
   });
 
   it('registers install command namespace', () => {

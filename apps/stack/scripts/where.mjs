@@ -68,7 +68,6 @@ async function main() {
     : null;
 
   const { homeEnv, homeLocal } = getHomeEnvPaths();
-  const updateCachePath = join(homeDir, 'cache', 'update.json');
 
   const packageNames = ['happier-ui', 'happier-cli', 'happier-server'];
   const packageDirs = Object.fromEntries(packageNames.map((name) => [name, getComponentDir(rootDir, name)]));
@@ -99,9 +98,9 @@ async function main() {
       },
       packages: packageDirs,
       update: {
-        enabled: (process.env.HAPPIER_STACK_UPDATE_CHECK ?? '1') !== '0',
-        cachePath: updateCachePath,
-        cacheExists: existsSync(updateCachePath),
+        enabled: false,
+        cachePath: null,
+        cacheExists: false,
       },
     },
     text: [
@@ -138,9 +137,6 @@ async function main() {
       '',
       sectionTitle('Repo packages'),
       bullets(packageNames.map((n) => kv(n + ':', packageDirs[n]))),
-      '',
-      sectionTitle('Update'),
-      bullets([kv('cache:', updateCachePath)]),
       '',
     ].join('\n'),
   });

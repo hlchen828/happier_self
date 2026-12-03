@@ -9,12 +9,11 @@ import { useRelayDriftSummary } from '@/components/settings/server/useRelayDrift
 import type { RelayDriftSummary } from '@/components/settings/server/relayDriftTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { readKeptCliUpdateCommand, type DesktopLocalReadinessFacts } from '@/setup/deriveDesktopLocalSetupSnapshot';
+import { type DesktopLocalReadinessFacts } from '@/setup/deriveDesktopLocalSetupSnapshot';
 import { describeThisComputerRelayRow, formatCliChannelLabel, resolveDaemonAccountLabel } from '@/setup/thisComputerLabels';
 import type { ThisComputerRelayRow, ThisComputerRelayRows } from '@/setup/thisComputerRelayRows';
 import { t } from '@/text';
 
-import { useCliUpdateTask } from './useCliUpdateTask';
 import { useLocalDaemonControl } from './useLocalDaemonControl';
 
 /**
@@ -87,23 +86,6 @@ function resolveOldCliCopy(facts: DesktopLocalReadinessFacts | null): Readonly<{
     };
 }
 
-/**
- * A11-08/R12 — the command line the person kept has a newer release: the app never replaces it, so
- * the row names the exact command that does, copyable, never run.
- */
-function resolveKeptCliUpdate(facts: DesktopLocalReadinessFacts | null): Readonly<{ subtitle: string; command: string }> | null {
-    const command = facts ? readKeptCliUpdateCommand(facts) : null;
-    const latestVersion = facts?.cliUpdate?.updateAvailable === true ? facts.cliUpdate.latestVersion : null;
-    if (!command || !latestVersion) return null;
-    return { subtitle: t('machine.thisComputer.updateCliKept', { version: latestVersion, command }), command };
-}
-
-function canUpdateCli(facts: DesktopLocalReadinessFacts | null): facts is DesktopLocalReadinessFacts & { cliUpdate: NonNullable<DesktopLocalReadinessFacts['cliUpdate']> } {
-    return facts?.acquisition.provenance === 'managed'
-        && facts.cliUpdate?.managed === true
-        && facts.cliUpdate.updateAvailable === true;
-}
-
 /** The relay's state as a glance: the connection chip's own status colors (the words carry the meaning). */
 function relayStateDotColor(theme: ReturnType<typeof useUnistyles>['theme'], state: ThisComputerRelayRow['state']): string {
     switch (state) {
@@ -172,9 +154,7 @@ export const LocalDaemonControlSection = React.memo(function LocalDaemonControlS
         ...(props.runner ? { runner: props.runner } : {}),
     });
     const drift = useRelayDriftSummary();
-    const cliUpdate = useCliUpdateTask(props.runner ? { runner: props.runner } : {});
     const oldCliCopy = resolveOldCliCopy(cliFacts);
-    const keptCliUpdate = resolveKeptCliUpdate(cliFacts);
     const relayNotice = resolveRelayListNotice(relayRows, drift, isUnavailable);
     const appRelayAccount = facts ? resolveDaemonAccountLabel(facts.auth) : null;
     // There is a choice to change only when another command line exists beside the managed one.
@@ -240,31 +220,7 @@ export const LocalDaemonControlSection = React.memo(function LocalDaemonControlS
                         onPress={() => {
                             void changeCommandLine();
                         }}
-                        disabled={!canRepair || cliUpdate.running}
-                    />
-                ) : null}
-                {keptCliUpdate ? (
-                    <Item
-                        testID="settings.localDaemonControl.updateKeptCli"
-                        title={t('machine.thisComputer.updateCliTitle')}
-                        subtitle={keptCliUpdate.subtitle}
-                        subtitleLines={0}
-                        copy={keptCliUpdate.command}
-                        showChevron={false}
-                    />
-                ) : null}
-                {canUpdateCli(cliFacts) ? (
-                    <Item
-                        testID="settings.localDaemonControl.updateCli"
-                        title={t('machine.thisComputer.updateCliTitle')}
-                        subtitle={cliUpdate.errorMessage ?? (cliFacts.cliUpdate.latestVersion
-                            ? t('machine.thisComputer.updateCliAvailable', { version: cliFacts.cliUpdate.latestVersion })
-                            : undefined)}
-                        onPress={() => {
-                            void cliUpdate.start();
-                        }}
-                        loading={cliUpdate.running}
-                        disabled={isUnavailable || isBusy || cliUpdate.running}
+                        disabled={!canRepair}
                     />
                 ) : null}
                 <Item
@@ -282,7 +238,7 @@ export const LocalDaemonControlSection = React.memo(function LocalDaemonControlS
                     onPress={() => {
                         void repairBackgroundService();
                     }}
-                    disabled={!canRepair || cliUpdate.running}
+                    disabled={!canRepair}
                 />
                 <Item
                     testID="settings.localDaemonControl.refresh"
@@ -304,12 +260,6 @@ export const LocalDaemonControlSection = React.memo(function LocalDaemonControlS
                     title={activeTaskTitle ?? t('machine.daemon')}
                     snapshot={activeTaskSnapshot}
                     onCancel={cancel}
-                />
-            ) : null}
-            {cliUpdate.snapshot && cliUpdate.running ? (
-                <SystemTaskProgressCard
-                    title={t('machine.thisComputer.updatingCli')}
-                    snapshot={cliUpdate.snapshot}
                 />
             ) : null}
         </>

@@ -14,7 +14,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
-import { isUpdateItemActionable, type UpdateItem } from '@/updates/items/updateItem';
+import { type UpdateItem } from '@/updates/items/updateItem';
 import type { UpdatesContentModel, UpdatesGroup } from '@/updates/useUpdatesContentModel';
 
 import { describeUpdatesHeader } from './describeUpdatesSummary';
@@ -33,13 +33,11 @@ function needsAttention(item: UpdateItem): boolean {
  * case preserved (hostnames are case-meaningful).
  */
 function groupTitle(group: UpdatesGroup): string {
-    if (group.kind === 'app') return t('updates.sections.thisApp').toLocaleUpperCase();
     const label = (group.kind === 'thisComputer' ? t('updates.sections.thisComputer') : t('updates.sections.machine')).toLocaleUpperCase();
     return group.machineName ? `${label} · ${group.machineName}` : label;
 }
 
 function groupWhere(group: UpdatesGroup): string {
-    if (group.kind === 'app') return t('updates.sections.thisApp');
     if (group.kind === 'thisComputer') return group.machineName ?? t('updates.sections.thisComputer');
     return group.machineName ?? '';
 }
@@ -103,22 +101,14 @@ const UpdatesGroupSection = React.memo(function UpdatesGroupSection(props: Reado
     secondaryActions: boolean;
     spacing: 'following' | 'separated' | undefined;
 }>) {
-    const { theme } = useUnistyles();
     const { model, group, presentation } = props;
     const compact = presentation === 'popover';
     const visibleItems = compact ? group.items.filter(needsAttention) : group.items;
     const hiddenCount = group.items.length - visibleItems.length;
     const waitingOffline = !group.online ? group.items.filter((item) => item.latestVersion != null && item.currentVersion !== item.latestVersion).length : 0;
-    const appGroup = group.kind === 'app';
-    // Stable while an app update moves through its states, so the popover does not shrink mid-update.
-    const appItem = group.items[0];
-    const appUpdateInFlight = appItem != null && (isUpdateItemActionable(appItem) || appItem.state === 'running' || appItem.state === 'ready' || appItem.state === 'failed');
-    const showWhatsNew = appGroup && (!compact || model.whatsNewUnread || appUpdateInFlight);
-
-    if (compact && visibleItems.length === 0 && !(appGroup && model.whatsNewUnread) && waitingOffline === 0) return null;
+    if (compact && visibleItems.length === 0 && waitingOffline === 0) return null;
 
     const where = groupWhere(group);
-    const skipVersion = appGroup && !compact ? model.skipAppVersion : null;
     return (
         <ListSection
             namespace="updates"
@@ -140,30 +130,10 @@ const UpdatesGroupSection = React.memo(function UpdatesGroupSection(props: Reado
                         presentation={presentation}
                         secondaryAction={props.secondaryActions}
                         onRun={model.runItem}
-                        onLongPress={skipVersion ?? undefined}
                         isThisComputer={group.kind === 'thisComputer'}
-                        sessionsRunning={item.machineId != null && model.sessionsRunningOn.has(item.machineId)}
                     />
                 ))
             )}
-            {skipVersion ? (
-                <Item
-                    title={t('updates.action.skipVersion')}
-                    icon={<Icon name="x" size={ICON_SIZE.xl} color={theme.colors.text.secondary} />}
-                    onPress={skipVersion}
-                    showChevron={false}
-                    testID="updates.skipVersion"
-                />
-            ) : null}
-            {showWhatsNew ? (
-                <Item
-                    title={t('updates.action.whatsNew')}
-                    density={compact ? 'compact' : undefined}
-                    icon={<Icon name="sparkle" size={compact ? ICON_SIZE.sm : ICON_SIZE.xl} color={theme.colors.text.secondary} />}
-                    onPress={model.openWhatsNew}
-                    testID="updates.whatsNew"
-                />
-            ) : null}
             {compact && group.online && hiddenCount > 0 && visibleItems.length > 0 ? (
                 <Text style={styles.collapsedLine}>{t('updates.row.othersUpToDate', { count: hiddenCount })}</Text>
             ) : null}
@@ -173,7 +143,7 @@ const UpdatesGroupSection = React.memo(function UpdatesGroupSection(props: Reado
 
 /**
  * Updates in two densities, exactly like the inbox: `popover` (sidebar pill) and `screen`
- * (Settings › Updates). One list — This app → This computer → other machines — whose groups and
+ * (Settings › Updates). One list — This computer → other machines — whose groups and
  * rows never re-sort by state, so nothing jumps while updates land.
  */
 export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly<{
@@ -223,7 +193,15 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
                             spacing={index === 0 ? undefined : compact ? 'following' : 'separated'}
                         />
                     ))}
-                    {!compact ? <Text style={styles.footer}>{t('updates.footer')}</Text> : null}
+                    {!compact || model.whatsNewUnread ? (
+                        <Item
+                            title={t('updates.action.whatsNew')}
+                            density={compact ? 'compact' : undefined}
+                            icon={<Icon name="sparkle" size={compact ? ICON_SIZE.sm : ICON_SIZE.xl} color={theme.colors.text.secondary} />}
+                            onPress={model.openWhatsNew}
+                            testID="updates.whatsNew"
+                        />
+                    ) : null}
                 </>
             )}
         </View>

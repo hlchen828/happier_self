@@ -322,8 +322,8 @@ describe('deriveSetupStageModel (INV3 — milestone-quantised)', () => {
             account_changed_during_setup: 'setupSurface.blockedAccountChangedStatus',
             pairing_declined: 'setupSurface.blockedPairingDeclinedStatus',
             machine_id_unavailable: 'setupSurface.blockedPairingIncompleteStatus',
-            cli_below_setup_floor: 'setupSurface.blockedCliOutdatedStatus',
-            cli_override_below_setup_floor: 'setupSurface.blockedCliOutdatedStatus',
+            cli_below_setup_floor: 'setupSurface.blockedStatusFallback',
+            cli_override_below_setup_floor: 'setupSurface.blockedStatusFallback',
             cli_own_missing: 'setupSurface.blockedCliOwnMissingStatus',
             cli_command_timeout: 'setupSurface.blockedCliUnresponsiveStatus',
             cli_spawn_failed: 'setupSurface.blockedCliUnavailableStatus',
@@ -348,23 +348,7 @@ describe('deriveSetupStageModel (INV3 — milestone-quantised)', () => {
         }
     });
 
-    it('keeps the person\'s own too-old command line theirs: one sentence with the exact update command, never Update (R12)', () => {
-        const code = 'cli_own_below_setup_floor';
-        const named = deriveSetupStageModel(null, facts({
-            startFailure: { code, message: 'Your Happier CLI at /usr/local/bin/happier is version 0.2.5' },
-            ownCliUpdateCommand: 'npm install -g @happier-dev/cli@latest',
-        }));
-        expect(named.statusSentence).toEqual({
-            key: 'setupSurface.blockedCliOwnOutdatedStatus',
-            params: { command: 'npm install -g @happier-dev/cli@latest' },
-        });
-
-        // Where it came from is unknown: it says so without inventing a command.
-        const unknown = deriveSetupStageModel(null, facts({ startFailure: { code, message: 'old' } }));
-        expect(unknown.statusSentence).toBe('setupSurface.blockedCliOwnOutdatedUnknownStatus');
-    });
-
-    it('names the update command the run\'s own question named, when the kept CLI never answered a read (R12)', () => {
+    it('does not turn a historical setup prompt into a manual Happier update entry', () => {
         // The app-open read failed on that CLI, so there are no ambient facts; the executor's
         // one-CLI question in this run named where it came from.
         const run = runState({
@@ -390,10 +374,7 @@ describe('deriveSetupStageModel (INV3 — milestone-quantised)', () => {
             result: { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: 'task_1', ok: false, error: { code: 'cli_own_below_setup_floor', message: 'did not report a version' } },
         });
 
-        expect(deriveSetupStageModel(run, facts()).statusSentence).toEqual({
-            key: 'setupSurface.blockedCliOwnOutdatedStatus',
-            params: { command: 'npm install -g @happier-dev/cli@latest' },
-        });
+        expect(deriveSetupStageModel(run, facts()).statusSentence).toBe('setupSurface.blockedStatusFallback');
     });
 
     it('says a dismissed one-CLI question stopped setup before anything changed (R12)', () => {
@@ -415,20 +396,9 @@ describe('deriveSetupStageModel (INV3 — milestone-quantised)', () => {
         });
         expect(named.blocked?.message).toBe('default channel stable, newest 0.2.12');
 
-        // With the channel's newest version from the CLI's own update check, it names that too.
-        const versioned = deriveSetupStageModel(null, facts({
-            startFailure: { code, message: 'default channel stable, newest 0.2.10' },
-            cliChannel: 'stable',
-            cliLatestVersion: '0.2.10',
-        }));
-        expect(versioned.statusSentence).toEqual({
-            key: 'setupSurface.blockedCliChannelOutdatedVersionStatus',
-            params: { channel: 'machine.thisComputer.cliChannelStable', version: '0.2.10' },
-        });
-
         // Without the channel fact it still says why, without naming one.
         const unnamed = deriveSetupStageModel(null, facts({ startFailure: { code, message: null } }));
-        expect(unnamed.statusSentence).toBe('setupSurface.blockedCliOutdatedStatus');
+        expect(unnamed.statusSentence).toBe('setupSurface.blockedStatusFallback');
     });
 
     it('treats a start failure as blocked before any task exists', () => {

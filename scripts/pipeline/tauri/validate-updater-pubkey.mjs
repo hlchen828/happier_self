@@ -31,14 +31,8 @@ function main() {
     fail(`Failed to parse Tauri config JSON: ${configPath}`);
   }
 
-  const pubkey = conf?.plugins?.updater?.pubkey;
-  const placeholder = 'REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY_PEM';
-  if (typeof pubkey !== 'string' || pubkey.trim().length === 0 || pubkey.includes(placeholder)) {
-    console.error(
-      `Invalid Tauri updater public key in ${configPath} (still contains "${placeholder}").`,
-    );
-    console.error('Refusing to build production desktop artifacts until a real updater public key is configured.');
-    process.exit(1);
+  if (conf?.plugins?.updater != null || conf?.bundle?.createUpdaterArtifacts === true) {
+    fail(`Happier desktop updater configuration is prohibited in this custom build: ${configPath}. Remove plugins.updater and disable bundle.createUpdaterArtifacts. No updater signing key is required.`);
   }
 }
 

@@ -35,16 +35,14 @@ impl MainWindowDestination {
     }
 }
 
-pub fn launched_in_menu_bar_mode<I, S>(args: I, update_relaunch: bool) -> bool
+pub fn launched_in_menu_bar_mode<I, S>(args: I) -> bool
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    !update_relaunch
-        && args
-            .into_iter()
-            .skip(1)
-            .any(|arg| arg.as_ref() == MENU_BAR_ARG)
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg.as_ref() == MENU_BAR_ARG)
 }
 
 /// A second launch while Happier runs (single instance) opens its window — except the login item
@@ -54,7 +52,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    !launched_in_menu_bar_mode(args, false)
+    !launched_in_menu_bar_mode(args)
 }
 
 /// R16 (b) — the app starts at login exactly when the background service does, so there is one
@@ -358,20 +356,12 @@ mod tests {
     #[test]
     fn the_login_item_argument_selects_menu_bar_mode_and_the_binary_path_never_does() {
         assert!(launched_in_menu_bar_mode(
-            ["/Applications/Happier.app/x", "--menu-bar"],
-            false
+            ["/Applications/Happier.app/x", "--menu-bar"]
         ));
         assert!(!launched_in_menu_bar_mode(
-            ["/Applications/Happier.app/x"],
-            false
+            ["/Applications/Happier.app/x"]
         ));
-        assert!(!launched_in_menu_bar_mode(["--menu-bar"], false));
-    }
-
-    #[test]
-    fn an_update_relaunch_opens_the_window_even_when_originally_started_at_login() {
-        assert!(!launched_in_menu_bar_mode(["Happier", "--menu-bar"], true));
-        assert!(!launched_in_menu_bar_mode(["Happier"], true));
+        assert!(!launched_in_menu_bar_mode(["--menu-bar"]));
     }
 
     #[test]

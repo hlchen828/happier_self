@@ -28,17 +28,9 @@ import {
   uninstallService as uninstallManagedService,
 } from './utils/service/service_manager.mjs';
 import {
-  applyServicePlan,
-  buildLaunchdPath,
-  buildLaunchdPlistXml,
   buildServiceDefinition,
-  buildWindowsScheduledTaskPowerShellAction,
-  planWindowsServiceLauncher,
-  splitQualifiedWindowsScheduledTaskName,
-  planServiceAction,
   preflightServiceInstallAssets,
   renderSystemdServiceUnit,
-  renderWindowsScheduledTaskWrapperPs1,
   resolveServiceBackend,
 } from '@happier-dev/cli-common/service';
 import {
@@ -63,10 +55,6 @@ import {
   normalizePublicReleaseRingId,
 } from '@happier-dev/release-runtime/releaseRings';
 import { resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
-import { downloadVerifiedReleaseAssetBundle } from '@happier-dev/release-runtime/verifiedDownload';
-import { extractFirstPartyReleaseArchiveToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
-import { fetchFirstGitHubReleaseByTags, fetchGitHubReleaseByTag } from '@happier-dev/release-runtime/github';
-import { findExtractedExecutableByName } from './self_host/findExtractedExecutableByName.mjs';
 import { maybeInstallCompanionCli } from './self_host/install_companion_cli.mjs';
 import { listVersionedDirectoryIdsNewestFirst, pruneVersionedDirectories } from './self_host/version_retention.mjs';
 
@@ -176,8 +164,8 @@ export function resolveSelfHostEffectiveServerPort({ config, env } = {}) {
   return parsePort(env?.PORT, fallback);
 }
 
-export function resolveSelfHostAutoUpdateDefault(env = process.env) {
-  return parseBoolean(env?.HAPPIER_SELF_HOST_AUTO_UPDATE, false);
+export function resolveSelfHostAutoUpdateDefault() {
+  return false;
 }
 
 export function resolveSelfHostAutoUpdateIntervalMinutes(env = process.env) {
@@ -205,14 +193,14 @@ export function normalizeSelfHostAutoUpdateState(state, { fallbackIntervalMinute
 
   const raw = state?.autoUpdate;
   if (raw != null && typeof raw === 'object') {
-    const enabled = Boolean(raw.enabled);
+    const enabled = false;
     const parsed = Number(raw.intervalMinutes);
     const intervalMinutes = Number.isFinite(parsed) && Math.floor(parsed) >= 15 ? Math.floor(parsed) : fallback;
     const at = typeof raw.at === 'string' ? (parseDailyAtTime(raw.at)?.normalized || '') : '';
     return { enabled, intervalMinutes, at };
   }
   if (raw === true || raw === false) {
-    return { enabled: raw, intervalMinutes: fallback, at: '' };
+    return { enabled: false, intervalMinutes: fallback, at: '' };
   }
   return { enabled: false, intervalMinutes: fallback, at: '' };
 }
@@ -220,7 +208,7 @@ export function normalizeSelfHostAutoUpdateState(state, { fallbackIntervalMinute
 export function decideSelfHostAutoUpdateReconcile(state, { fallbackIntervalMinutes = DEFAULTS.autoUpdateIntervalMinutes } = {}) {
   const normalized = normalizeSelfHostAutoUpdateState(state, { fallbackIntervalMinutes });
   return {
-    action: normalized.enabled ? 'install' : 'uninstall',
+    action: 'none',
     enabled: normalized.enabled,
     intervalMinutes: normalized.intervalMinutes,
     at: normalized.at,
@@ -741,196 +729,8 @@ export function buildSelfHostDoctorChecks(config, { state, commandExists: comman
   ];
 }
 
-export function renderUpdaterSystemdUnit({
-  updaterLabel,
-  hstackPath,
-  channel,
-  mode,
-  workingDirectory,
-  stdoutPath,
-  stderrPath,
-  wantedBy,
-} = {}) {
-  const label = String(updaterLabel ?? '').trim() || 'happier-self-host-updater';
-  const hstack = String(hstackPath ?? '').trim();
-  if (!hstack) throw new Error('[self-host] missing hstackPath for updater unit');
-  const ch = displayChannel(channel);
-  const m = String(mode ?? '').trim().toLowerCase() === 'system' ? 'system' : 'user';
-  const wd = String(workingDirectory ?? '').trim();
-  const out = String(stdoutPath ?? '').trim();
-  const err = String(stderrPath ?? '').trim();
-  const wb = String(wantedBy ?? '').trim() || 'default.target';
-
-  return renderSystemdServiceUnit({
-    description: `${label} (auto-update)`,
-    execStart: [
-      hstack,
-      'self-host',
-      'update',
-      `--channel=${ch}`,
-      `--mode=${m}`,
-      '--non-interactive',
-    ],
-    workingDirectory: wd,
-    env: {},
-    restart: 'no',
-    stdoutPath: out,
-    stderrPath: err,
-    wantedBy: wb,
-  });
-}
-
-export function renderUpdaterSystemdTimerUnit({ updaterLabel, intervalMinutes = 1440, at } = {}) {
-  const label = String(updaterLabel ?? '').trim() || 'happier-self-host-updater';
-  const parsedAt = parseDailyAtTime(at);
-  const minutesRaw = Number(intervalMinutes);
-  const minutes = Number.isFinite(minutesRaw) ? Math.max(15, Math.floor(minutesRaw)) : 1440;
-  const timerLines = parsedAt
-    ? [
-        '[Timer]',
-        `OnCalendar=*-*-* ${parsedAt.normalized}:00`,
-        `Unit=${label}.service`,
-        'Persistent=true',
-      ]
-    : [
-        '[Timer]',
-        'OnBootSec=5m',
-        `OnUnitActiveSec=${minutes}m`,
-        `Unit=${label}.service`,
-        'Persistent=true',
-      ];
-  return [
-    '[Unit]',
-    `Description=${label} (auto-update timer)`,
-    '',
-    ...timerLines,
-    '',
-    '[Install]',
-    'WantedBy=timers.target',
-    '',
-  ].join('\n');
-}
-
-export function renderUpdaterLaunchdPlistXml({
-  updaterLabel,
-  hstackPath,
-  channel,
-  mode,
-  intervalMinutes,
-  at,
-  workingDirectory,
-  stdoutPath,
-  stderrPath,
-} = {}) {
-  const label = String(updaterLabel ?? '').trim() || 'happier-self-host-updater';
-  const hstack = String(hstackPath ?? '').trim();
-  if (!hstack) throw new Error('[self-host] missing hstackPath for updater launchd plist');
-  const ch = displayChannel(channel);
-  const m = String(mode ?? '').trim().toLowerCase() === 'system' ? 'system' : 'user';
-  const wd = String(workingDirectory ?? '').trim();
-  const out = String(stdoutPath ?? '').trim();
-  const err = String(stderrPath ?? '').trim();
-  const parsedAt = parseDailyAtTime(at);
-  const intervalRaw = Number(intervalMinutes);
-  const startIntervalSec = Number.isFinite(intervalRaw) && intervalRaw > 0 ? Math.max(15, Math.floor(intervalRaw)) * 60 : 0;
-
-  return buildLaunchdPlistXml({
-    label,
-    programArgs: [
-      hstack,
-      'self-host',
-      'update',
-      `--channel=${ch}`,
-      `--mode=${m}`,
-      '--non-interactive',
-    ],
-    env: {
-      PATH: buildLaunchdPath({ execPath: hstack, basePath: process.env.PATH }),
-    },
-    stdoutPath: out,
-    stderrPath: err,
-    workingDirectory: wd,
-    keepAliveOnFailure: false,
-    ...(parsedAt
-      ? { startCalendarInterval: { hour: parsedAt.hour, minute: parsedAt.minute } }
-      : { startIntervalSec: startIntervalSec || undefined }),
-  });
-}
-
-export function renderUpdaterScheduledTaskWrapperPs1({
-  updaterLabel,
-  hstackPath,
-  channel,
-  mode,
-  workingDirectory,
-  stdoutPath,
-  stderrPath,
-} = {}) {
-  const label = String(updaterLabel ?? '').trim() || 'happier-self-host-updater';
-  const hstack = String(hstackPath ?? '').trim();
-  if (!hstack) throw new Error('[self-host] missing hstackPath for updater scheduled task wrapper');
-  const ch = displayChannel(channel);
-  const m = String(mode ?? '').trim().toLowerCase() === 'system' ? 'system' : 'user';
-  const wd = String(workingDirectory ?? '').trim();
-  const out = String(stdoutPath ?? '').trim();
-  const err = String(stderrPath ?? '').trim();
-
-  return renderWindowsScheduledTaskWrapperPs1({
-    workingDirectory: wd,
-    programArgs: [
-      hstack,
-      'self-host',
-      'update',
-      `--channel=${ch}`,
-      `--mode=${m}`,
-      '--non-interactive',
-    ],
-    env: {},
-    stdoutPath: out,
-    stderrPath: err,
-  });
-}
-
-export function planUpdaterScheduledTaskCreate({ backend, taskName, definitionPath, intervalMinutes = 1440, at, windowsLauncher } = {}) {
-  const b = String(backend ?? '').trim();
-  const name = String(taskName ?? '').trim();
-  const definition = String(definitionPath ?? '').trim();
-  if (!name) throw new Error('[self-host] missing taskName for updater scheduled task');
-  if (!definition) throw new Error('[self-host] missing definitionPath for updater scheduled task');
-
-  const parsedAt = parseDailyAtTime(at);
-  const minutesRaw = Number(intervalMinutes);
-  const minutes = Number.isFinite(minutesRaw) ? Math.max(15, Math.floor(minutesRaw)) : 1440;
-  const launcher = b === 'schtasks-user'
-    ? planWindowsServiceLauncher({ definitionPath: definition, label: splitQualifiedWindowsScheduledTaskName(name).taskName, windowsLauncher })
-    : null;
-  const taskAction = launcher?.commandLine ?? buildWindowsScheduledTaskPowerShellAction({ definitionPath: definition });
-
-  return { copies: launcher ? [launcher.copy] : [], args: [
-    '/Create',
-    '/F',
-    '/SC',
-    parsedAt ? 'DAILY' : 'MINUTE',
-    ...(parsedAt ? [] : ['/MO', String(minutes)]),
-    '/ST',
-    parsedAt ? parsedAt.normalized : '00:00',
-    '/TN',
-    name,
-    '/TR',
-    taskAction,
-    ...(b === 'schtasks-system' ? ['/RU', 'SYSTEM', '/RL', 'HIGHEST'] : []),
-  ] };
-}
-
-export function buildUpdaterScheduledTaskCreateArgs(params = {}) {
-  return planUpdaterScheduledTaskCreate(params).args;
-}
-
-function resolveAutoUpdateEnabled(argv, fallback) {
-  const args = Array.isArray(argv) ? argv.map(String) : [];
-  if (args.includes('--no-auto-update')) return false;
-  if (args.includes('--auto-update')) return true;
-  return Boolean(fallback);
+function resolveAutoUpdateEnabled() {
+  return false;
 }
 
 function resolveAutoUpdateIntervalMinutes(argv, fallback) {
@@ -975,148 +775,6 @@ function resolveUpdaterLabel(config) {
   if (override) return override;
   const base = String(config?.serviceName ?? '').trim() || 'happier-server';
   return `${base}-updater`;
-}
-
-function resolveHstackPathForUpdater(config) {
-  const override = String(process.env.HAPPIER_SELF_HOST_HSTACK_PATH ?? '').trim();
-  if (override) return override;
-  const platform = String(config?.platform ?? '').trim() || process.platform;
-  const exe = platform === 'win32' ? 'hstack.exe' : 'hstack';
-  return join(String(config?.binDir ?? '').trim() || '', exe);
-}
-
-async function installAutoUpdateJob({ config, enabled, intervalMinutes, at }) {
-  if (!enabled) return { installed: false, reason: 'disabled' };
-  const updaterLabel = resolveUpdaterLabel(config);
-  const hstackPath = resolveHstackPathForUpdater(config);
-  const stdoutPath = join(config.logDir, 'updater.out.log');
-  const stderrPath = join(config.logDir, 'updater.err.log');
-  const backend = resolveServiceBackend({ platform: config.platform, mode: config.mode });
-  const interval = resolveAutoUpdateIntervalMinutes([], intervalMinutes ?? config.autoUpdateIntervalMinutes);
-  const effectiveAt = resolveAutoUpdateAt([], at ?? config.autoUpdateAt ?? '');
-
-  const baseSpec = {
-    label: updaterLabel,
-    description: `Happier Self-Host (${updaterLabel})`,
-    programArgs: [hstackPath],
-    workingDirectory: config.installRoot,
-    env: {},
-    stdoutPath,
-    stderrPath,
-  };
-  const definitionPath = buildServiceDefinition({ backend, homeDir: homedir(), spec: baseSpec }).path;
-  const wantedBy =
-    backend === 'systemd-system' ? 'multi-user.target' : backend === 'systemd-user' ? 'default.target' : '';
-
-  if (backend === 'systemd-system' || backend === 'systemd-user') {
-    const timerPath = definitionPath.replace(/\.service$/, '.timer');
-    const serviceContents = renderUpdaterSystemdUnit({
-      updaterLabel,
-      hstackPath,
-      channel: config.channel,
-      mode: config.mode,
-      workingDirectory: config.installRoot,
-      stdoutPath,
-      stderrPath,
-      wantedBy,
-    });
-    const timerContents = renderUpdaterSystemdTimerUnit({ updaterLabel, intervalMinutes: interval, at: effectiveAt });
-    const prefix = backend === 'systemd-user' ? ['--user'] : [];
-    const plan = {
-      writes: [
-        { path: definitionPath, contents: serviceContents, mode: 0o644 },
-        { path: timerPath, contents: timerContents, mode: 0o644 },
-      ],
-      commands: [
-        { cmd: 'systemctl', args: [...prefix, 'daemon-reload'] },
-        { cmd: 'systemctl', args: [...prefix, 'enable', '--now', `${updaterLabel}.timer`] },
-        { cmd: 'systemctl', args: [...prefix, 'start', `${updaterLabel}.service`], allowFail: true },
-      ],
-    };
-    await applyServicePlan(plan);
-    return { installed: true, backend, label: updaterLabel, definitionPath, timerPath, intervalMinutes: interval, at: effectiveAt };
-  }
-
-  if (backend === 'launchd-system' || backend === 'launchd-user') {
-    const definitionContents = renderUpdaterLaunchdPlistXml({
-      updaterLabel,
-      hstackPath,
-      channel: config.channel,
-      mode: config.mode,
-      intervalMinutes: interval,
-      at: effectiveAt,
-      workingDirectory: config.installRoot,
-      stdoutPath,
-      stderrPath,
-    });
-    const plan = planServiceAction({
-      backend,
-      action: 'install',
-      label: updaterLabel,
-      definitionPath,
-      definitionContents,
-      persistent: true,
-    });
-    await applyServicePlan(plan);
-    return { installed: true, backend, label: updaterLabel, definitionPath, intervalMinutes: interval, at: effectiveAt };
-  }
-
-  const definitionContents = renderUpdaterScheduledTaskWrapperPs1({
-    updaterLabel,
-    hstackPath,
-    channel: config.channel,
-    mode: config.mode,
-    workingDirectory: config.installRoot,
-    stdoutPath,
-    stderrPath,
-  });
-  const name = `Happier\\${updaterLabel}`;
-  const scheduledTask = planUpdaterScheduledTaskCreate({
-    backend,
-    taskName: name,
-    definitionPath,
-    intervalMinutes: interval,
-    at: effectiveAt,
-  });
-  const plan = {
-    writes: [{ path: definitionPath, contents: definitionContents, mode: 0o644 }],
-    copies: scheduledTask.copies,
-    commands: [
-      { cmd: 'schtasks', args: scheduledTask.args },
-      { cmd: 'schtasks', args: ['/Run', '/TN', name] },
-    ],
-  };
-  await applyServicePlan(plan);
-  return { installed: true, backend, label: updaterLabel, definitionPath, taskName: name, intervalMinutes: interval, at: effectiveAt };
-}
-
-async function uninstallAutoUpdateJob({ config }) {
-  const updaterLabel = resolveUpdaterLabel(config);
-  const hstackPath = resolveHstackPathForUpdater(config);
-  const stdoutPath = join(config.logDir, 'updater.out.log');
-  const stderrPath = join(config.logDir, 'updater.err.log');
-  const backend = resolveServiceBackend({ platform: config.platform, mode: config.mode });
-  const baseSpec = {
-    label: updaterLabel,
-    description: `Happier Self-Host (${updaterLabel})`,
-    programArgs: [hstackPath],
-    workingDirectory: config.installRoot,
-    env: {},
-    stdoutPath,
-    stderrPath,
-  };
-  const definitionPath = buildServiceDefinition({ backend, homeDir: homedir(), spec: baseSpec }).path;
-
-  if (backend === 'systemd-system' || backend === 'systemd-user') {
-    const timerPath = definitionPath.replace(/\.service$/, '.timer');
-    await applyServicePlan(planServiceAction({ backend, action: 'uninstall', label: updaterLabel, definitionPath: timerPath }));
-  }
-
-  await applyServicePlan(planServiceAction({
-    backend, action: 'uninstall', label: updaterLabel, definitionPath,
-    taskName: `Happier\\${updaterLabel}`, persistent: true,
-  }));
-  return { uninstalled: true, backend, label: updaterLabel };
 }
 
 async function waitForHealth({ config, port }) {
@@ -1421,89 +1079,6 @@ async function promoteStagedSelfHostRuntimePayload({
   }
 }
 
-export async function installSelfHostBinaryFromBundle({
-  bundle,
-  binaryName,
-  config,
-  pubkeyFile = resolveMinisignPublicKeyText(process.env),
-  userAgent = 'happier-self-host-installer',
-  beforeRuntimePromote,
-  beforeBinaryInstall,
-  afterPromote,
-} = {}) {
-  const resolvedBundle = bundle;
-  const name = String(binaryName ?? '').trim();
-  if (!resolvedBundle?.archive?.url || !resolvedBundle?.archive?.name) {
-    throw new Error('[self-host] invalid release bundle (missing archive)');
-  }
-  if (!resolvedBundle?.checksums?.url || !resolvedBundle?.checksumsSig?.url) {
-    throw new Error('[self-host] invalid release bundle (missing checksums assets)');
-  }
-  if (!name) {
-    throw new Error('[self-host] missing binary name');
-  }
-  const platform = String(config?.platform ?? process.platform).trim() || process.platform;
-  const os = normalizeOs(platform);
-  const existingVersionIds = await listVersionedDirectoryIdsNewestFirst({
-    versionsDir: config.versionsDir,
-    entryPrefix: `${name}-`,
-  });
-  const previousVersionId = existingVersionIds.find((candidate) => candidate !== String(bundle?.version ?? '').trim()) ?? null;
-
-  const tempDir = await mkdtemp(join(tmpdir(), 'happier-self-host-release-'));
-  try {
-    const downloaded = await downloadVerifiedReleaseAssetBundle({
-      bundle: resolvedBundle,
-      destDir: tempDir,
-      pubkeyFile,
-      userAgent,
-    });
-
-    const extractDir = join(tempDir, 'extract');
-    await mkdir(extractDir, { recursive: true });
-    await extractFirstPartyReleaseArchiveToDirectory({
-      archiveName: downloaded.archiveName,
-      archivePath: downloaded.archivePath,
-      extractDir,
-    });
-    const extractedBinary = await findExtractedExecutableByName(extractDir, name);
-    if (!extractedBinary) {
-      throw new Error('[self-host] failed to locate extracted server binary');
-    }
-
-    const version = downloaded.version || String(resolvedBundle?.version ?? '').trim() || `${Date.now()}`;
-    const artifactRootDir = dirname(extractedBinary);
-    const stagedRuntime = await stageSelfHostRuntimePayload({
-      artifactRootDir,
-      stageRootDir: join(tempDir, 'runtime-stage'),
-    });
-    await promoteStagedSelfHostRuntimePayload({
-      stagedRuntime,
-      config,
-      beforePromote: beforeRuntimePromote,
-      beforeOnPromoted: beforeBinaryInstall,
-      onPromoted: async () => installBinaryAtomically({
-        sourceBinaryPath: extractedBinary,
-        targetBinaryPath: config.serverBinaryPath,
-        previousBinaryPath: config.serverPreviousBinaryPath,
-        versionedTargetPath: join(config.versionsDir, `${name}-${version}`),
-      }),
-      afterPromoted: typeof afterPromote === 'function'
-        ? async (runtime) => afterPromote({ ...runtime, version })
-        : undefined,
-    });
-    await pruneVersionedDirectories({
-      versionsDir: config.versionsDir,
-      entryPrefix: `${name}-`,
-      currentVersionId: version,
-      previousVersionId,
-    });
-    return { version, source: resolvedBundle.archive.url };
-  } finally {
-    await rm(tempDir, { recursive: true, force: true });
-  }
-}
-
 export async function installSelfHostBinaryFromLocalPath({
   sourceBinaryPath,
   binaryName,
@@ -1581,41 +1156,7 @@ async function installFromRelease({
     });
   }
 
-  const { serverTags: tags } = resolveSelfHostReleaseTargets(config.channel);
-  const resolvedRelease = await fetchFirstGitHubReleaseByTags({
-    githubRepo: config.githubRepo,
-    tags,
-    userAgent: 'happier-self-host-installer',
-    githubToken: String(process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''),
-  }).catch((e) => {
-    const status = Number(e?.status);
-    if (status === 404) return null;
-    throw e;
-  });
-
-  if (!resolvedRelease) {
-    throw new Error(`[self-host] server release tag not found (${tags.join(', ')})`);
-  }
-
-  const { release, tag: channelTag } = resolvedRelease;
-  const os = normalizeOs(config.platform);
-  const resolved = resolveReleaseAssetBundle({
-    assets: release?.assets,
-    product,
-    os,
-    arch: normalizeArch(),
-  });
-  const result = await installSelfHostBinaryFromBundle({
-    bundle: resolved,
-    binaryName,
-    config,
-    pubkeyFile: resolveMinisignPublicKeyText(process.env),
-    userAgent: 'happier-self-host-installer',
-    beforeRuntimePromote,
-    beforeBinaryInstall,
-    afterPromote,
-  });
-  return { version: result.version || resolved.version || String(release?.tag_name ?? '').replace(/^server-v/, ''), source: result.source };
+  throw new Error('[self-host] Happier downloads and updates are disabled. Manually deploy an authorized custom runtime and select its local server binary with HAPPIER_SELF_HOST_SERVER_BINARY.');
 }
 
 async function stopSelfHostServiceBeforeRuntimePromote({ config }) {
@@ -1833,11 +1374,6 @@ async function performSelfHostPostPromoteSteps({
   runtimeVersion,
   withUi,
   envOverrides,
-  autoUpdateMode,
-  autoUpdateEnabled,
-  autoUpdateIntervalMinutes,
-  autoUpdateAt,
-  autoUpdateReconcile,
 }) {
   const uiResult = withUi
     ? await runSelfHostUiWebMutationWithRollback({
@@ -1899,24 +1435,7 @@ async function performSelfHostPostPromoteSteps({
     throw new Error('[self-host] service failed health checks after install');
   }
 
-  const autoUpdateResult = autoUpdateMode === 'install'
-    ? await installAutoUpdateJob({
-      config: { ...config, autoUpdateAt },
-      enabled: autoUpdateEnabled,
-      intervalMinutes: autoUpdateIntervalMinutes,
-      at: autoUpdateAt,
-    }).catch((e) => ({
-      installed: false,
-      reason: String(e?.message ?? e),
-    }))
-    : autoUpdateReconcile.action === 'install'
-      ? await installAutoUpdateJob({
-        config: { ...config, autoUpdateAt: autoUpdateReconcile.at },
-        enabled: true,
-        intervalMinutes: autoUpdateReconcile.intervalMinutes,
-        at: autoUpdateReconcile.at,
-      }).catch(() => null)
-      : await uninstallAutoUpdateJob({ config });
+  const autoUpdateResult = { installed: false, reason: 'disabled' };
 
   return {
     uiResult,
@@ -1932,6 +1451,9 @@ async function cmdInstall({ channel, mode, argv, json }) {
   const envOverrides = parsedEnvOverrides.overrides;
   const argvSansEnv = parsedEnvOverrides.rest;
   const config = resolveConfig({ channel, mode, platform: process.platform });
+  if (!resolveConfiguredRelayRuntimeBinaryOverride(process.env)) {
+    throw new Error('[self-host] Happier downloads and updates are disabled. Manually deploy an authorized custom runtime and select its local server binary with HAPPIER_SELF_HOST_SERVER_BINARY.');
+  }
   const autoUpdateEnabled = resolveAutoUpdateEnabled(argvSansEnv, config.autoUpdate);
   const autoUpdateIntervalMinutes = resolveAutoUpdateIntervalMinutes(argvSansEnv, config.autoUpdateIntervalMinutes);
   const autoUpdateAt = resolveAutoUpdateAt(argvSansEnv, config.autoUpdateAt);
@@ -1948,13 +1470,6 @@ async function cmdInstall({ channel, mode, argv, json }) {
   if (normalizeOs(config.platform) === 'linux' && !commandExists('systemctl')) {
     throw new Error('[self-host] systemctl is required on Linux');
   }
-  if (autoUpdateEnabled && normalizeOs(config.platform) === 'darwin' && !commandExists('launchctl')) {
-    throw new Error('[self-host] launchctl is required on macOS for auto-update scheduling');
-  }
-  if (autoUpdateEnabled && normalizeOs(config.platform) === 'windows' && !commandExists('schtasks')) {
-    throw new Error('[self-host] schtasks is required on Windows for auto-update scheduling');
-  }
-
   await mkdir(config.installRoot, { recursive: true });
   await mkdir(config.installBinDir, { recursive: true });
   await mkdir(config.versionsDir, { recursive: true });
@@ -1983,10 +1498,6 @@ async function cmdInstall({ channel, mode, argv, json }) {
           runtimeVersion: version,
             withUi,
             envOverrides,
-            autoUpdateMode: 'install',
-            autoUpdateEnabled,
-            autoUpdateIntervalMinutes,
-            autoUpdateAt,
           });
         },
       }),
@@ -2180,75 +1691,6 @@ async function cmdStatus({ channel, mode, json }) {
   });
 }
 
-async function cmdUpdate({ channel, mode, json }) {
-  const config = resolveConfig({ channel, mode, platform: process.platform });
-  if (config.mode === 'system' && config.platform !== 'win32') {
-    assertRoot();
-  }
-  const existingState = existsSync(config.statePath)
-    ? JSON.parse(await readFile(config.statePath, 'utf-8').catch(() => '{}'))
-    : {};
-  const autoUpdateReconcile = decideSelfHostAutoUpdateReconcile(existingState, {
-    fallbackIntervalMinutes: config.autoUpdateIntervalMinutes,
-  });
-  const withUi =
-    parseBoolean(process.env.HAPPIER_WITH_UI, true) !== false
-    && parseBoolean(process.env.HAPPIER_SELF_HOST_WITH_UI, true) !== false;
-  let postPromoteResult = null;
-  const installResult = await runSelfHostRuntimeMutationWithServiceRecovery({
-    config,
-    mutateRuntime: async ({ beforeRuntimePromote }) => await installFromRelease(
-      resolveSelfHostServerInstallFromReleaseParams({
-        product: 'happier-server',
-        binaryName: config.serverBinaryName,
-        config,
-        env: process.env,
-        beforeRuntimePromote,
-      afterPromote: async ({ embeddedUiDir, version }) => {
-        postPromoteResult = await performSelfHostPostPromoteSteps({
-          config,
-          embeddedUiDir,
-          runtimeVersion: version,
-            withUi,
-            envOverrides: [],
-            autoUpdateMode: 'reconcile',
-            autoUpdateReconcile,
-          });
-        },
-      }),
-    ),
-  });
-  const uiResult = postPromoteResult?.uiResult ?? { installed: false, version: null, source: null, reason: 'disabled' };
-  const uiInstalled = Boolean(uiResult?.installed);
-  const autoUpdateResult = postPromoteResult?.autoUpdateResult ?? null;
-
-  await writeSelfHostState(config, {
-    channel,
-    mode,
-    version: installResult.version,
-    source: installResult.source,
-    autoUpdate: { enabled: autoUpdateReconcile.enabled, intervalMinutes: autoUpdateReconcile.intervalMinutes, at: autoUpdateReconcile.at },
-    uiWeb: uiInstalled
-      ? { installed: true, version: uiResult.version, source: uiResult.source, tag: uiResult.tag }
-      : { installed: false, reason: String(uiResult?.reason ?? (withUi ? 'missing' : 'disabled')) },
-  });
-
-  printResult({
-    json,
-    data: { ok: true, version: installResult.version, service: config.serviceName },
-    text: `${green('✓')} updated self-host runtime to ${cyan(installResult.version || 'latest')}`,
-  });
-}
-
-function parseRollbackVersion(argv) {
-  const { kv } = parseArgs(argv);
-  const fromEq = String(kv.get('--to') ?? '').trim();
-  if (fromEq) return fromEq;
-  const idx = argv.indexOf('--to');
-  if (idx >= 0 && argv[idx + 1]) return String(argv[idx + 1]).trim();
-  return '';
-}
-
 async function cmdRollback({ channel, mode, argv, json }) {
   const config = resolveConfig({ channel, mode, platform: process.platform });
   if (config.mode === 'system' && config.platform !== 'win32') {
@@ -2339,7 +1781,6 @@ async function cmdUninstall({ channel, mode, argv, json }) {
     platform: config.platform,
   });
   const serviceSpec = buildSelfHostServerServiceSpec({ config, envText: fallbackEnvText });
-  await uninstallAutoUpdateJob({ config });
   await uninstallManagedService({
     platform: config.platform,
     mode: config.mode,
@@ -2479,9 +1920,7 @@ async function cmdConfig({ channel, mode, argv, json, output }) {
   }
 
   if (sub === 'set') {
-    const wantsApply = !rest.includes('--no-apply');
-    const enabled =
-      rest.includes('--auto-update') ? true : rest.includes('--no-auto-update') ? false : Boolean(normalizedAutoUpdate.enabled);
+    const enabled = false;
 
     const wantsInterval = rest.some((a) => a === '--auto-update-interval' || a.startsWith('--auto-update-interval='));
     const nextIntervalMinutes = wantsInterval
@@ -2524,22 +1963,8 @@ async function cmdConfig({ channel, mode, argv, json, output }) {
       autoUpdate: { enabled, intervalMinutes: nextIntervalMinutes, at: nextAt },
     });
 
-    let applyResult = null;
-    if (wantsApply) {
-      if (config.mode === 'system' && config.platform !== 'win32') {
-        assertRoot();
-      }
-      if (enabled) {
-        applyResult = await installAutoUpdateJob({
-          config: { ...config, autoUpdateAt: nextAt },
-          enabled: true,
-          intervalMinutes: nextIntervalMinutes,
-          at: nextAt,
-        }).catch((e) => ({ installed: false, reason: String(e?.message ?? e) }));
-      } else {
-        applyResult = await uninstallAutoUpdateJob({ config }).catch((e) => ({ uninstalled: false, reason: String(e?.message ?? e) }));
-      }
-    }
+    // Historical updater configuration is inert; do not rewrite or stop user OS jobs.
+    const applyResult = null;
 
     const nextEnvText = existsSync(config.configEnvPath)
       ? await readFile(config.configEnvPath, 'utf-8').catch(() => '')
@@ -2555,7 +1980,7 @@ async function cmdConfig({ channel, mode, argv, json, output }) {
         mode,
         autoUpdate: { enabled, intervalMinutes: nextIntervalMinutes, at: nextAt || null },
         env: redactEnvForDisplay(nextEnvObj),
-        applied: wantsApply,
+        applied: false,
         applyResult,
       },
       text: json
@@ -2563,7 +1988,7 @@ async function cmdConfig({ channel, mode, argv, json, output }) {
         : [
             `${green('✓')} self-host config updated`,
             `- auto-update: ${enabled ? (nextAt ? `daily at ${nextAt}` : `every ${nextIntervalMinutes}m`) : 'disabled'}`,
-            `- apply: ${wantsApply ? green('yes') : dim('no')}`,
+            '- apply: no (built-in updater disabled)',
           ].join('\n'),
     });
     return;
@@ -2577,9 +2002,8 @@ export function usageText() {
     banner('self-host', { subtitle: 'Happier Self-Host guided installation flow.' }),
     '',
     sectionTitle('usage:'),
-    `  ${cyan('hstack self-host')} install [--mode=user|system] [--without-cli] [--without-ui] [--channel=stable|preview|dev] [--auto-update|--no-auto-update] [--auto-update-interval=<minutes>] [--auto-update-at=<HH:MM>] [--env KEY=VALUE]... [--non-interactive] [--json]`,
+    `  ${cyan('hstack self-host')} install [--mode=user|system] [--without-cli] [--without-ui] [--channel=stable|preview|dev] [--env KEY=VALUE]... [--non-interactive] [--json]`,
     `  ${cyan('hstack self-host')} status [--mode=user|system] [--channel=stable|preview|dev] [--json]`,
-    `  ${cyan('hstack self-host')} update [--mode=user|system] [--channel=stable|preview|dev] [--json]`,
     `  ${cyan('hstack self-host')} rollback [--mode=user|system] [--to=<version>] [--channel=stable|preview|dev] [--json]`,
     `  ${cyan('hstack self-host')} uninstall [--mode=user|system] [--purge-data] [--yes] [--json]`,
     `  ${cyan('hstack self-host')} doctor [--json]`,
@@ -2592,13 +2016,10 @@ export function usageText() {
 }
 
 let cachedRelayHostForwardSupport = null;
-const RELAY_HOST_FORWARDABLE_SUBCOMMANDS = new Set(['install', 'status', 'update', 'uninstall']);
+const RELAY_HOST_FORWARDABLE_SUBCOMMANDS = new Set(['install', 'status', 'uninstall']);
 
 export function resolveRelayHostForwardedArgv(argv) {
   const args = Array.isArray(argv) ? [...argv] : [];
-  if (String(args[0] ?? '').trim() === 'update') {
-    args[0] = 'install';
-  }
   return args;
 }
 
@@ -2630,6 +2051,9 @@ function resolveRelayHostForwardSupport(env = process.env) {
 
 export async function runSelfHostCli(argv = process.argv.slice(2), { configOutput = process.stdout } = {}) {
   const parsed = parseSelfHostInvocation(argv);
+  if (parsed.subcommand === 'update') {
+    throw new Error('[self-host] Happier updates are disabled in this custom build. Manually deploy an authorized custom runtime outside the built-in updater.');
+  }
   if (
     RELAY_HOST_FORWARDABLE_SUBCOMMANDS.has(parsed.subcommand)
     && shouldAttemptRelayHostForward(process.env)
@@ -2664,7 +2088,7 @@ export async function runSelfHostCli(argv = process.argv.slice(2), { configOutpu
       json,
       data: {
         ok: true,
-        commands: ['install', 'status', 'update', 'rollback', 'uninstall', 'doctor', 'config'],
+        commands: ['install', 'status', 'rollback', 'uninstall', 'doctor', 'config'],
       },
       text: usageText(),
     });
@@ -2677,10 +2101,6 @@ export async function runSelfHostCli(argv = process.argv.slice(2), { configOutpu
   }
   if (parsed.subcommand === 'status') {
     await cmdStatus({ channel, mode, json });
-    return;
-  }
-  if (parsed.subcommand === 'update') {
-    await cmdUpdate({ channel, mode, json });
     return;
   }
   if (parsed.subcommand === 'rollback') {

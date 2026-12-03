@@ -2,7 +2,7 @@ import { db } from "@/storage/db";
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { ShareAccessLevel } from "@/storage/prisma";
-import { configuredAdministratorPublicKey } from '@/app/account/managedAccounts/policy';
+import { configuredAdministratorPublicKey, isSessionSharingEnabled } from '@/app/account/managedAccounts/policy';
 import { managedSessionAccess } from '@/app/account/managedAccounts/access';
 
 /** Indexed recipient membership used by access projections, list reads and realtime fanout. */
@@ -157,10 +157,11 @@ export async function canSendMessages(
  */
 export async function canManageSharing(
     userId: string,
-    sessionId: string
+    sessionId: string,
+    client: Tx = db,
 ): Promise<boolean> {
-    if (configuredAdministratorPublicKey()) return false;
-    const access = await checkSessionAccess(userId, sessionId);
+    if (!isSessionSharingEnabled()) return false;
+    const access = await checkSessionAccess(userId, sessionId, client);
     if (!access) return false;
     return requireAccessLevel(access, 'admin');
 }
@@ -206,14 +207,15 @@ export async function canApprovePermissions(
 export async function canManagePermissionDelegation(
     userId: string,
     sessionId: string,
+    client: Tx = db,
 ): Promise<boolean> {
-    if (configuredAdministratorPublicKey()) return false;
-    const access = await checkSessionAccess(userId, sessionId);
+    if (!isSessionSharingEnabled()) return false;
+    const access = await checkSessionAccess(userId, sessionId, client);
     if (!access) return false;
     if (access.isOwner) return true;
     if (access.level !== 'admin') return false;
 
-    const share = await db.sessionShare.findUnique({
+    const share = await client.sessionShare.findUnique({
         where: {
             sessionId_sharedWithUserId: {
                 sessionId,

@@ -2,7 +2,15 @@ import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTy
 import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
 import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId, StartSessionResult } from '@/agent/core';
 import type { PermissionMode } from '@/api/types';
-import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
+import type { ExecutionRunBackendStartContext, ExecutionRunBackendFactoryOptions } from '@/agent/executionRuns/registry/executionRunBackendTypes';
+import { listActionSpecs } from '@happier-dev/protocol';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { actionExecuteToolInputSchema } from '@/agent/tools/happierTools/manualToolContracts';
+import { getEquivalentActionIdForBuiltInTool, isActionAvailableOnToolSurface } from '@/agent/tools/happierTools/actionToolCatalog';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { isActionEnabledByEnv } from '@/settings/actionsSettings';
 import { createCodexAppServerRuntime, type CodexAppServerRuntimeSession } from '@/backends/codex/appServer/runtime';
 import { createExecutionRunTimeoutError } from '@/agent/executionRuns/runtime/executionRunErrors';
 import type {
@@ -106,6 +114,7 @@ export function createCodexAppServerExecutionRunBackend(args: Readonly<{
   reasoningSummary?: 'auto' | 'none';
   env?: NodeJS.ProcessEnv;
   permissionMode: PermissionMode;
+  authorizeMemory?: ExecutionRunBackendFactoryOptions['authorizeMemory'];
   start?: ExecutionRunBackendStartContext | null;
   permissionHandler?: Readonly<{
     handleToolCall: (toolCallId: string, toolName: string, input: unknown) => Promise<PermissionResult>;
@@ -234,6 +243,33 @@ export function createCodexAppServerExecutionRunBackend(args: Readonly<{
     },
     permissionHandler: args.permissionHandler ?? null,
     permissionMode: args.permissionMode,
+    ...(args.authorizeMemory ? { memoryTool: {
+      authorize: args.authorizeMemory,
+      execute: async (tool: string, toolInput: unknown, scope: Readonly<{ machineId: string; sessionId: string }>) => {
+        const forbidden = () => new RpcError('Memory tool binding unavailable', RPC_ERROR_CODES.FORBIDDEN);
+        const generic = tool === 'action_execute' ? actionExecuteToolInputSchema.safeParse(toolInput) : null;
+        if (generic && !generic.success) throw forbidden();
+        const actionId = generic?.success ? generic.data.actionId : getEquivalentActionIdForBuiltInTool(tool);
+        const spec = listActionSpecs().find(value => value.id === actionId && value.id.startsWith('memory.'));
+        if (!spec) throw forbidden();
+        let input = generic?.success ? generic.data.input : toolInput;
+        if (typeof input === 'string') {
+          try { input = JSON.parse(input) as unknown; } catch { throw forbidden(); }
+        }
+        if (!input || typeof input !== 'object' || Array.isArray(input)) throw forbidden();
+        const record = input as Record<string, unknown>;
+        if (record.machineId !== undefined && record.machineId !== scope.machineId) throw forbidden();
+        // Audience closure is not implemented. Do not let settings or future placements invoke host-credential memory deps.
+        if (isActionAvailableOnToolSurface({ actionId: spec.id, surface: 'session_agent',
+          isActionEnabled: id => isActionEnabledByEnv(id, { surface: 'session_agent' }) })) throw forbidden();
+        const harness = createCliActionExecutorHarness({ token: '', sessionId: scope.sessionId,
+          ctx: { encryptionKey: null, encryptionVariant: 'plain' }, mode: 'plain', rawSession: null });
+        const tools = createActionToolExecutorBridge({ executor: harness.executor, surface: 'session_agent',
+          defaultSessionMachineId: scope.machineId, resolveCallerPermissionMode: () => args.permissionMode });
+        return await tools.executeActionByToolName('action_execute', { actionId: spec.id,
+          input: { ...record, machineId: scope.machineId } }, scope.sessionId);
+      },
+    } } : {}),
   });
 
   const ensureStarted = async (requestedSessionId?: SessionId): Promise<SessionId> => {

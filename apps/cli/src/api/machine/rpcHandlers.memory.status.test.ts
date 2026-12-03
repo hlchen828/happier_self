@@ -11,7 +11,10 @@ import { openSummaryShardIndexDb } from '@/daemon/memory/summaryShardIndexDb';
 import { registerMachineMemoryRpcHandlers } from './rpcHandlers.memory';
 
 describe('rpcHandlers.memory (status)', () => {
-  it('returns db paths and sizes when available', async () => {
+  it.each([
+    { mode: 'preset', presetId: 'balanced', modelId: 'Xenova/all-MiniLM-L6-v2', publicModelId: 'Xenova/all-MiniLM-L6-v2' },
+    { mode: 'custom', presetId: null, modelId: '/synthetic/models/private', publicModelId: null },
+  ] as const)('reports $mode index readiness and sizes without revealing filesystem paths', async ({ mode, presetId, modelId, publicModelId }) => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-rpc-memory-status-'));
     try {
       const tier1Path = join(dir, 'memory.sqlite');
@@ -29,12 +32,15 @@ describe('rpcHandlers.memory (status)', () => {
       const memoryWorker = {
         stop: () => {},
         reloadSettings: async () => {},
+        clearIndex: async () => {},
         ensureUpToDate: async () => {},
+        getSourceMachineId: () => 'machine_1',
+        retainLocalSessionIds: async (ids: readonly string[]) => ids,
         getEmbeddingsDiagnostics: () => ({
-          mode: 'preset',
-          presetId: 'balanced',
+          mode,
+          presetId,
           providerKind: 'local_transformers',
-          modelId: 'Xenova/all-MiniLM-L6-v2',
+          modelId,
           runtimeState: 'ready',
           usingFallback: false,
         }),
@@ -63,16 +69,16 @@ describe('rpcHandlers.memory (status)', () => {
       expect(out.deepIndexReady).toBe(true);
       expect(out.activeIndexReady).toBe(true);
       expect(out.embeddingsEnabled).toBe(true);
-      expect(out.embeddingsMode).toBe('preset');
-      expect(out.embeddingsPresetId).toBe('balanced');
+      expect(out.embeddingsMode).toBe(mode);
+      expect(out.embeddingsPresetId).toBe(presetId);
       expect(out.embeddingsProviderKind).toBe('local_transformers');
-      expect(out.embeddingsModelId).toBe('Xenova/all-MiniLM-L6-v2');
+      expect(out.embeddingsModelId).toBe(publicModelId);
       expect(out.embeddingsRuntimeState).toBe('ready');
       expect(out.embeddingsUsingFallback).toBe(false);
-      expect(out.tier1DbPath).toBe(tier1Path);
-      expect(out.deepDbPath).toBe(deepPath);
-      expect(out.tier1DbBytes).toBeGreaterThan(0);
-      expect(out.deepDbBytes).toBeGreaterThan(0);
+      expect(out.tier1DbPath).toBeNull();
+      expect(out.deepDbPath).toBeNull();
+      expect(out.tier1DbBytes).toBe(5);
+      expect(out.deepDbBytes).toBe(10);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -85,6 +91,7 @@ describe('rpcHandlers.memory (status)', () => {
       const deepPath = join(dir, 'deep.sqlite');
       const tier1 = openSummaryShardIndexDb({ dbPath: tier1Path });
       tier1.init();
+      tier1.reconcileSessionSource('sess-1', 'machine_1');
       tier1.insertSummaryShard({
         sessionId: 'sess-1',
         seqFrom: 1,
@@ -122,6 +129,7 @@ describe('rpcHandlers.memory (status)', () => {
 
       const deep = openDeepIndexDb({ dbPath: deepPath });
       deep.init();
+      deep.reconcileSessionSource('sess-1', 'machine_1');
       deep.insertChunk({
         sessionId: 'sess-1',
         seqFrom: 1,
@@ -142,7 +150,10 @@ describe('rpcHandlers.memory (status)', () => {
       const memoryWorker = {
         stop: () => {},
         reloadSettings: async () => {},
+        clearIndex: async () => {},
         ensureUpToDate: async () => {},
+        getSourceMachineId: () => 'machine_1',
+        retainLocalSessionIds: async (ids: readonly string[]) => ids,
         getEmbeddingsDiagnostics: () => ({
           mode: 'disabled',
           presetId: null,
@@ -187,11 +198,8 @@ describe('rpcHandlers.memory (status)', () => {
       });
       expect(out.queue).toMatchObject({ indexedSessionCount: 1 });
       expect(out.worker).toMatchObject({ lastTickAtMs: 4_000 });
-      expect(out.lastRun).toEqual(expect.objectContaining({
-        startedAtMs: 2500,
-        sessionsProcessed: 1,
-        lightShardsCreated: 1,
-      }));
+      // Retained aggregate runs have no source witness and cannot be exposed as local telemetry.
+      expect(out.lastRun).toBeNull();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

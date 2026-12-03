@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { createPartialStorageModuleMock, findGestureByKind, renderScreen } from '@/dev/testkit';
-import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
+import { createPartialStorageModuleMock, createReactiveStorageStoreMock, findGestureByKind, renderScreen } from '@/dev/testkit';
+import { installSessionShellCommonModuleMocks, sessionShellAccountProfile } from './sessionShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,6 +42,7 @@ let sessionListGroupOrderV1: Record<string, string[]> = {};
 let sessionTagsV1: Record<string, string[]> = {};
 
 installSessionShellCommonModuleMocks({
+    authenticated: true,
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -73,6 +74,8 @@ installSessionShellCommonModuleMocks({
     },
     storage: async (importOriginal) => createPartialStorageModuleMock(importOriginal, {
         useAllMachines: () => [],
+        useProfile: () => sessionShellAccountProfile,
+        storage: createReactiveStorageStoreMock({ profile: sessionShellAccountProfile }),
         useSetting: (key: string) => {
             if (key === 'compactSessionView') return false;
             if (key === 'compactSessionViewMinimal') return false;

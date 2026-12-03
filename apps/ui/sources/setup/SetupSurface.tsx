@@ -61,13 +61,6 @@ export type SetupSurfaceProps = Readonly<{
      */
     onContinueWithout?: () => void;
     /**
-     * R17 — the command line is older than setup needs and the app placed it: the recovery is the
-     * one Update action (`cli.update.v1`), which replaces Retry for that state.
-     */
-    onUpdateCli?: () => void;
-    /** The Update above is running; the button carries it rather than a second indicator. */
-    updatingCli?: boolean;
-    /**
      * Nothing is left to present: play the one departure beat. The surface stops taking input
      * immediately, so this is the surface leaving rather than a delay in front of the Home.
      */
@@ -366,13 +359,8 @@ function SetupSurfaceContent(props: SetupSurfaceProps & Readonly<{
         if (!blocked) setDetailsOpen(false);
     }, [blocked]);
 
-    // One primary recovery: the Update when the command line is simply too old for setup and the
-    // app may update it, otherwise Retry.
-    const primaryRecovery = !blocked
-        ? null
-        : model.blocked?.code === 'cli_below_setup_floor' && props.onUpdateCli
-            ? 'update'
-            : (props.onRetry ? 'retry' : null);
+    // Retry re-inspects the installed runtime; setup never updates Happier.
+    const primaryRecovery = blocked && props.onRetry ? 'retry' : null;
 
     const stage = model.stages[model.currentIndex] ?? 'prepare';
     const anchorTop = Math.max(COLUMN_ANCHOR_MIN_PX, Math.round(windowHeight * COLUMN_ANCHOR_FRACTION));
@@ -423,17 +411,7 @@ function SetupSurfaceContent(props: SetupSurfaceProps & Readonly<{
                     </Text>
                 ) : null}
                 <View style={styles.actions} testID={`${testID}:actions`}>
-                    {primaryRecovery === 'update' ? (
-                        <RoundButton
-                            size="normal"
-                            display="default"
-                            title={t('setupSurface.updateCliAction')}
-                            onPress={props.onUpdateCli}
-                            loading={props.updatingCli === true}
-                            accessibilityLabel={t('setupSurface.updateCliAction')}
-                            testID={`${testID}:update-cli`}
-                        />
-                    ) : primaryRecovery === 'retry' ? (
+                    {primaryRecovery === 'retry' ? (
                         <RoundButton
                             size="normal"
                             display="default"

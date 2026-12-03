@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -17,12 +16,6 @@ import {
   resolveSelfHostAutoUpdateIntervalMinutes,
   resolveSelfHostHealthTimeoutMs,
   resolveSelfHostDefaults,
-  renderUpdaterLaunchdPlistXml,
-  renderUpdaterScheduledTaskWrapperPs1,
-  renderUpdaterSystemdUnit,
-  renderUpdaterSystemdTimerUnit,
-  buildUpdaterScheduledTaskCreateArgs,
-  planUpdaterScheduledTaskCreate,
   renderServerEnvFile,
   renderServerServiceUnit,
   renderSelfHostStatusText,
@@ -40,7 +33,41 @@ import { buildStackHarnessEnv, writeFakeBin } from './testkit/core/fake_bin_harn
 import { runNodeCaptureSync } from './testkit/core/run_node_capture.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 
-for (const failureTarget of ['service', 'updater']) {
+test('disabled self-host updates reject before forwarding or network and old config cannot reconcile services', async (t) => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-self-host-update-ban-' });
+  const statePath = fixture.path('install', 'self-host-state.json');
+  await mkdir(dirname(statePath), { recursive: true });
+  await writeFile(statePath, JSON.stringify({ autoUpdate: { enabled: true, intervalMinutes: 60, at: '03:15' } }));
+  const result = runNodeCaptureSync(['--input-type=module', '--eval', [
+    'import childProcess from "node:child_process";',
+    'import os from "node:os";',
+    'import https from "node:https";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'const commands = []; const network = [];',
+    'childProcess.spawnSync = (command, args) => { commands.push({ command, args }); return { status: 0, stdout: "", stderr: "" }; };',
+    'https.request = (...args) => { network.push(String(args[0])); throw new Error("network sentinel"); };',
+    'os.homedir = () => process.env.HAPPIER_TEST_SELF_HOST_HOME;',
+    'syncBuiltinESMExports();',
+    `const runtime = await import(${JSON.stringify(new URL('./self_host_runtime.mjs', import.meta.url).href)});`,
+    'let rejected = false;',
+    'try { await runtime.runSelfHostCli(["update", "--channel=preview", "--json"]); } catch (error) { rejected = /disabled/i.test(error.message); }',
+    'let configOutput = "";',
+    'await runtime.runSelfHostCli(["config", "set", "--auto-update", "--json"], { configOutput: { write(chunk) { configOutput += chunk; } } });',
+    'console.log(JSON.stringify({ rejected, commands, network, config: JSON.parse(configOutput), reconcile: runtime.decideSelfHostAutoUpdateReconcile({ autoUpdate: true }) }));',
+  ].join('\n')], { env: buildStackHarnessEnv({ extraEnv: {
+    HAPPIER_TEST_SELF_HOST_HOME: fixture.path('home'), HAPPIER_SELF_HOST_INSTALL_ROOT: fixture.path('install'),
+    HAPPIER_STACK_SELF_HOST_FORWARD: '1', HAPPIER_SELF_HOST_AUTO_UPDATE: '1',
+  } }) });
+  assert.equal(result.status, 0, result.stderr);
+  const observed = JSON.parse(result.stdout);
+  assert.equal(observed.rejected, true);
+  assert.deepEqual(observed.commands, []);
+  assert.deepEqual(observed.network, []);
+  assert.equal(observed.config.autoUpdate.enabled, false);
+  assert.equal(observed.reconcile.action, 'none');
+});
+
+for (const failureTarget of ['service']) {
 test(`self-host uninstall preserves payload and retained data when ${failureTarget} teardown fails`, async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'happier-self-host-uninstall-refusal-' });
   const installRoot = fixture.path('install');
@@ -126,49 +153,6 @@ test('self-host forwarding hides both the capability probe and forwarded child w
   assert.deepEqual(commands.map(({ windowsHide }) => windowsHide), [true, true]);
 });
 
-function b64(buf) {
-  return Buffer.from(buf).toString('base64');
-}
-
-function base64UrlToBuffer(value) {
-  const s = String(value ?? '')
-    .replace(/-/g, '+')
-    .replace(/_/g, '/')
-    .padEnd(Math.ceil(String(value ?? '').length / 4) * 4, '=');
-  return Buffer.from(s, 'base64');
-}
-
-function createMinisignKeyPair() {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const jwk = publicKey.export({ format: 'jwk' });
-  const rawPublicKey = base64UrlToBuffer(jwk.x);
-  assert.equal(rawPublicKey.length, 32);
-
-  const keyId = Buffer.from('0123456789abcdef', 'hex');
-  const publicKeyBytes = Buffer.concat([Buffer.from('Ed'), keyId, rawPublicKey]);
-  const pubkeyFile = `untrusted comment: minisign public key\n${b64(publicKeyBytes)}\n`;
-  return { pubkeyFile, keyId, privateKey };
-}
-
-function signMinisignMessage({ message, keyId, privateKey }) {
-  const signature = sign(null, message, privateKey);
-  const sigLineBytes = Buffer.concat([Buffer.from('Ed'), keyId, signature]);
-  const trustedComment = 'trusted comment: test';
-  const trustedSuffix = Buffer.from(trustedComment.slice('trusted comment: '.length), 'utf-8');
-  const globalSignature = sign(null, Buffer.concat([signature, trustedSuffix]), privateKey);
-  return [
-    'untrusted comment: signature from happier stack test',
-    b64(sigLineBytes),
-    trustedComment,
-    b64(globalSignature),
-    '',
-  ].join('\n');
-}
-
-function sha256Hex(bytes) {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
 async function createLocalSelfHostRuntimePayloadRoot({ rootDir, binaryName, binaryText = '#!/bin/sh\necho ok\n' }) {
   await mkdir(join(rootDir, 'generated'), { recursive: true });
   await mkdir(join(rootDir, 'node_modules', '.prisma', 'client'), { recursive: true });
@@ -184,7 +168,6 @@ async function createLocalSelfHostRuntimePayloadRoot({ rootDir, binaryName, bina
 
 for (const { action, registrationFails = false } of [
   { action: 'install' },
-  { action: 'update' },
   { action: 'rollback' },
   { action: 'rollback', registrationFails: true },
 ]) {
@@ -196,10 +179,6 @@ for (const { action, registrationFails = false } of [
     });
     const commandLog = fixture.path('commands.jsonl');
     const serviceName = 'happier-self-host-single-start';
-    if (action === 'update') {
-      await mkdir(fixture.path('config'), { recursive: true });
-      await writeFile(fixture.path('config', 'server.env'), 'PORT=42347\n');
-    }
     if (action === 'rollback') {
       await mkdir(fixture.path('install', 'bin'), { recursive: true });
       await writeFile(fixture.path('install', 'bin', 'happier-server.previous'), 'previous-runtime\n');
@@ -347,10 +326,10 @@ test('parseSelfHostInvocation supports direct command invocation', () => {
   assert.deepEqual(parsed.rest, ['--json']);
 });
 
-test('relay-host forwarding maps legacy HStack update onto the canonical idempotent install command', () => {
+test('relay-host forwarding does not translate disabled update into install', () => {
   assert.deepEqual(
     selfHostRuntimeModule.resolveRelayHostForwardedArgv(['update', '--channel=preview', '--json']),
-    ['install', '--channel=preview', '--json'],
+    ['update', '--channel=preview', '--json'],
   );
   assert.deepEqual(
     selfHostRuntimeModule.resolveRelayHostForwardedArgv(['status', '--channel=preview', '--json']),
@@ -437,658 +416,6 @@ test('pickReleaseAsset returns matching archive and checksum assets', () => {
   assert.equal(picked.archiveUrl, 'https://example.test/server.tar.gz');
   assert.equal(picked.checksumsUrl, 'https://example.test/checksums.txt');
   assert.equal(picked.signatureUrl, 'https://example.test/checksums.txt.minisig');
-});
-
-test('self-host release installer reports archive source url', async (t) => {
-  if (process.platform === 'win32') {
-    t.skip('tar-based bundle test does not run on windows');
-    return;
-  }
-  if (spawnSync('bash', ['-lc', 'command -v tar >/dev/null 2>&1'], { stdio: 'ignore' }).status !== 0) {
-    t.skip('tar is required for bundle installation test');
-    return;
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happier-self-host-bundle-test-'));
-  t.after(async () => {
-    await spawnSync('bash', ['-lc', `rm -rf "${tmp.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  });
-
-  const staging = join(tmp, 'staging');
-  const rootName = 'happier-server-v1.2.3-preview.1-linux-x64';
-  const rootDir = join(staging, rootName);
-  await mkdir(join(rootDir, 'generated'), { recursive: true });
-  await mkdir(join(rootDir, 'node_modules', '.prisma', 'client'), { recursive: true });
-  await mkdir(join(rootDir, 'node_modules', '@prisma', 'client'), { recursive: true });
-  await writeFile(join(rootDir, 'generated', 'dummy.txt'), 'ok', 'utf-8');
-  await writeFile(join(rootDir, 'node_modules', '.prisma', 'client', 'query_engine.so'), 'engine', 'utf-8');
-  await writeFile(join(rootDir, 'node_modules', '@prisma', 'client', 'index.js'), 'module.exports = {};\n', 'utf-8');
-
-  const binaryName = 'happier-server';
-  const binaryPath = join(rootDir, binaryName);
-  await writeFile(binaryPath, '#!/bin/sh\necho ok\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${binaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-
-  const archiveName = `${rootName}.tar.gz`;
-  const archivePath = join(tmp, archiveName);
-  const tar = spawnSync('tar', ['-czf', archivePath, '-C', staging, rootName], { encoding: 'utf-8' });
-  assert.equal(tar.status, 0, tar.stderr || tar.stdout);
-
-  const archiveBytes = await (await import('node:fs/promises')).readFile(archivePath);
-  const archiveSha = sha256Hex(archiveBytes);
-  const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
-
-  const archiveUrl = `data:application/octet-stream;base64,${archiveBytes.toString('base64')}`;
-  const checksumsUrl = `data:text/plain,${encodeURIComponent(checksumsText)}`;
-  const sigUrl = `data:text/plain,${encodeURIComponent(sigFile)}`;
-
-  const bundle = {
-    version: '1.2.3-preview.1',
-    archive: { name: archiveName, url: archiveUrl },
-    checksums: { name: `checksums-happier-server-v1.2.3-preview.1.txt`, url: checksumsUrl },
-    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig`, url: sigUrl },
-  };
-
-  const installRoot = join(tmp, 'install');
-  const config = {
-    platform: process.platform,
-    dataDir: join(installRoot, 'data'),
-    versionsDir: join(installRoot, 'versions'),
-    serverBinaryPath: join(installRoot, 'bin', binaryName),
-    serverPreviousBinaryPath: join(installRoot, 'bin', `${binaryName}.previous`),
-  };
-
-  const mod = await import('./self_host_runtime.mjs');
-  assert.equal(typeof mod.installSelfHostBinaryFromBundle, 'function');
-
-  const result = await mod.installSelfHostBinaryFromBundle({
-    bundle,
-    binaryName,
-    config,
-    pubkeyFile,
-  });
-
-  assert.equal(result.version, '1.2.3-preview.1');
-  assert.equal(result.source, archiveUrl);
-  const packagedPrismaEngine = join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client', 'query_engine.so');
-  const packagedPrismaClient = join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client', 'index.js');
-  const packagedPrismaCheck = spawnSync(
-    'bash',
-    [
-      '-lc',
-      `test -f "${packagedPrismaEngine.replaceAll('"', '\\"')}" && test -f "${packagedPrismaClient.replaceAll('"', '\\"')}"`,
-    ],
-    { encoding: 'utf-8' }
-  );
-  assert.equal(packagedPrismaCheck.status, 0, packagedPrismaCheck.stderr || packagedPrismaCheck.stdout);
-});
-
-test('self-host release installer fails closed when packaged node_modules sidecars are missing', async (t) => {
-  if (process.platform === 'win32') {
-    t.skip('tar-based bundle test does not run on windows');
-    return;
-  }
-  if (spawnSync('bash', ['-lc', 'command -v tar >/dev/null 2>&1'], { stdio: 'ignore' }).status !== 0) {
-    t.skip('tar is required for bundle installation test');
-    return;
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happier-self-host-bundle-missing-sidecars-test-'));
-  t.after(async () => {
-    await spawnSync('bash', ['-lc', `rm -rf "${tmp.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  });
-
-  const staging = join(tmp, 'staging');
-  const rootName = 'happier-server-v1.2.3-preview.1-linux-x64';
-  const rootDir = join(staging, rootName);
-  await mkdir(join(rootDir, 'generated'), { recursive: true });
-  await writeFile(join(rootDir, 'generated', 'dummy.txt'), 'ok', 'utf-8');
-
-  const binaryName = 'happier-server';
-  const binaryPath = join(rootDir, binaryName);
-  await writeFile(binaryPath, '#!/bin/sh\necho ok\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${binaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-
-  const archiveName = `${rootName}.tar.gz`;
-  const archivePath = join(tmp, archiveName);
-  const tar = spawnSync('tar', ['-czf', archivePath, '-C', staging, rootName], { encoding: 'utf-8' });
-  assert.equal(tar.status, 0, tar.stderr || tar.stdout);
-
-  const archiveBytes = await (await import('node:fs/promises')).readFile(archivePath);
-  const archiveSha = sha256Hex(archiveBytes);
-  const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
-
-  const archiveUrl = `data:application/octet-stream;base64,${archiveBytes.toString('base64')}`;
-  const checksumsUrl = `data:text/plain,${encodeURIComponent(checksumsText)}`;
-  const sigUrl = `data:text/plain,${encodeURIComponent(sigFile)}`;
-
-  const bundle = {
-    version: '1.2.3-preview.1',
-    archive: { name: archiveName, url: archiveUrl },
-    checksums: { name: `checksums-happier-server-v1.2.3-preview.1.txt`, url: checksumsUrl },
-    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig`, url: sigUrl },
-  };
-
-  const installRoot = join(tmp, 'install');
-  const config = {
-    platform: process.platform,
-    dataDir: join(installRoot, 'data'),
-    versionsDir: join(installRoot, 'versions'),
-    serverBinaryPath: join(installRoot, 'bin', binaryName),
-    serverPreviousBinaryPath: join(installRoot, 'bin', `${binaryName}.previous`),
-  };
-
-  const mod = await import('./self_host_runtime.mjs');
-  assert.equal(typeof mod.installSelfHostBinaryFromBundle, 'function');
-
-  await assert.rejects(
-    mod.installSelfHostBinaryFromBundle({
-      bundle,
-      binaryName,
-      config,
-      pubkeyFile,
-    }),
-    /node_modules sidecars/i
-  );
-});
-
-test('self-host release installer fails closed when packaged Prisma sidecar set is incomplete', async (t) => {
-  if (process.platform === 'win32') {
-    t.skip('tar-based bundle test does not run on windows');
-    return;
-  }
-  if (spawnSync('bash', ['-lc', 'command -v tar >/dev/null 2>&1'], { stdio: 'ignore' }).status !== 0) {
-    t.skip('tar is required for bundle installation test');
-    return;
-  }
-
-  const cases = [
-    {
-      name: 'only packaged .prisma sidecar is present',
-      setup: async (rootDir) => {
-        await mkdir(join(rootDir, 'node_modules', '.prisma', 'client'), { recursive: true });
-        await writeFile(join(rootDir, 'node_modules', '.prisma', 'client', 'query_engine.so'), 'engine', 'utf-8');
-      },
-    },
-    {
-      name: 'only packaged @prisma sidecar is present',
-      setup: async (rootDir) => {
-        await mkdir(join(rootDir, 'node_modules', '@prisma', 'client'), { recursive: true });
-        await writeFile(join(rootDir, 'node_modules', '@prisma', 'client', 'index.js'), 'module.exports = {}\n', 'utf-8');
-      },
-    },
-  ];
-
-  for (const testCase of cases) {
-    await t.test(testCase.name, async () => {
-      const tmp = await mkdtemp(join(tmpdir(), 'happier-self-host-bundle-incomplete-prisma-sidecars-test-'));
-      t.after(async () => {
-        await spawnSync('bash', ['-lc', `rm -rf "${tmp.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-      });
-
-      const staging = join(tmp, 'staging');
-      const rootName = 'happier-server-v1.2.3-preview.1-linux-x64';
-      const rootDir = join(staging, rootName);
-      await mkdir(join(rootDir, 'generated'), { recursive: true });
-      await writeFile(join(rootDir, 'generated', 'dummy.txt'), 'ok', 'utf-8');
-      await testCase.setup(rootDir);
-
-      const binaryName = 'happier-server';
-      const binaryPath = join(rootDir, binaryName);
-      await writeFile(binaryPath, '#!/bin/sh\necho ok\n', 'utf-8');
-      spawnSync('bash', ['-lc', `chmod +x "${binaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-
-      const archiveName = `${rootName}.tar.gz`;
-      const archivePath = join(tmp, archiveName);
-      const tar = spawnSync('tar', ['-czf', archivePath, '-C', staging, rootName], { encoding: 'utf-8' });
-      assert.equal(tar.status, 0, tar.stderr || tar.stdout);
-
-      const archiveBytes = await readFile(archivePath);
-      const archiveSha = sha256Hex(archiveBytes);
-      const checksumsText = `${archiveSha} ${archiveName}\n`;
-      const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-      const sigFile = signMinisignMessage({
-        message: Buffer.from(checksumsText, 'utf-8'),
-        keyId,
-        privateKey,
-      });
-
-      const bundle = {
-        version: '1.2.3-preview.1',
-        archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
-        checksums: { name: `checksums-happier-server-v1.2.3-preview.1.txt`, url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-        checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
-      };
-
-      const installRoot = join(tmp, 'install');
-      const config = {
-        platform: process.platform,
-        dataDir: join(installRoot, 'data'),
-        versionsDir: join(installRoot, 'versions'),
-        serverBinaryPath: join(installRoot, 'bin', binaryName),
-        serverPreviousBinaryPath: join(installRoot, 'bin', `${binaryName}.previous`),
-      };
-
-      const mod = await import('./self_host_runtime.mjs');
-      await assert.rejects(
-        mod.installSelfHostBinaryFromBundle({
-          bundle,
-          binaryName,
-          config,
-          pubkeyFile,
-        }),
-        /node_modules sidecars/i
-      );
-    });
-  }
-});
-
-test('self-host release update preserves the last known-good runtime when bundle sidecars are missing', async (t) => {
-  if (process.platform === 'win32') {
-    t.skip('tar-based bundle test does not run on windows');
-    return;
-  }
-  if (spawnSync('bash', ['-lc', 'command -v tar >/dev/null 2>&1'], { stdio: 'ignore' }).status !== 0) {
-    t.skip('tar is required for bundle installation test');
-    return;
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happier-self-host-bundle-preserve-runtime-test-'));
-  t.after(async () => {
-    await spawnSync('bash', ['-lc', `rm -rf "${tmp.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  });
-
-  const installRoot = join(tmp, 'install');
-  const binaryName = 'happier-server';
-  const config = {
-    platform: process.platform,
-    dataDir: join(installRoot, 'data'),
-    versionsDir: join(installRoot, 'versions'),
-    serverBinaryPath: join(installRoot, 'bin', binaryName),
-    serverPreviousBinaryPath: join(installRoot, 'bin', `${binaryName}.previous`),
-  };
-
-  await mkdir(join(dirname(config.serverBinaryPath), 'generated'), { recursive: true });
-  await mkdir(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client'), { recursive: true });
-  await mkdir(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client'), { recursive: true });
-  await writeFile(config.serverBinaryPath, '#!/bin/sh\necho old-runtime\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${config.serverBinaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  await writeFile(join(dirname(config.serverBinaryPath), 'generated', 'dummy.txt'), 'old-generated', 'utf-8');
-  await writeFile(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client', 'query_engine.so'), 'old-engine', 'utf-8');
-  await writeFile(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client', 'index.js'), 'module.exports = { old: true };\n', 'utf-8');
-  await mkdir(config.versionsDir, { recursive: true });
-  await writeFile(join(config.versionsDir, `${binaryName}-last-known-good`), 'old-version', 'utf-8');
-
-  const staging = join(tmp, 'staging');
-  const rootName = 'happier-server-v1.2.4-preview.1-linux-x64';
-  const rootDir = join(staging, rootName);
-  await mkdir(join(rootDir, 'generated'), { recursive: true });
-  await writeFile(join(rootDir, 'generated', 'dummy.txt'), 'new-generated', 'utf-8');
-  const binaryPath = join(rootDir, binaryName);
-  await writeFile(binaryPath, '#!/bin/sh\necho new-runtime\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${binaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-
-  const archiveName = `${rootName}.tar.gz`;
-  const archivePath = join(tmp, archiveName);
-  const tar = spawnSync('tar', ['-czf', archivePath, '-C', staging, rootName], { encoding: 'utf-8' });
-  assert.equal(tar.status, 0, tar.stderr || tar.stdout);
-
-  const archiveBytes = await readFile(archivePath);
-  const archiveSha = sha256Hex(archiveBytes);
-  const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
-
-  const bundle = {
-    version: '1.2.4-preview.1',
-    archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
-    checksums: { name: `checksums-happier-server-v1.2.4-preview.1.txt`, url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-    checksumsSig: { name: `checksums-happier-server-v1.2.4-preview.1.txt.minisig`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
-  };
-
-  const mod = await import('./self_host_runtime.mjs');
-  await assert.rejects(
-    mod.installSelfHostBinaryFromBundle({
-      bundle,
-      binaryName,
-      config,
-      pubkeyFile,
-    }),
-    /node_modules sidecars/i
-  );
-
-  const installedBinary = spawnSync(config.serverBinaryPath, [], { encoding: 'utf-8' });
-  assert.equal(installedBinary.status, 0, installedBinary.stderr || installedBinary.stdout);
-  assert.equal(String(installedBinary.stdout ?? '').trim(), 'old-runtime');
-  assert.equal(await readFile(join(dirname(config.serverBinaryPath), 'generated', 'dummy.txt'), 'utf-8'), 'old-generated');
-  assert.equal(
-    await readFile(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client', 'query_engine.so'), 'utf-8'),
-    'old-engine'
-  );
-  assert.equal(
-    await readFile(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client', 'index.js'), 'utf-8'),
-    'module.exports = { old: true };\n'
-  );
-  const versionEntries = spawnSync('bash', ['-lc', `ls -1 "${config.versionsDir.replaceAll('"', '\\"')}"`], { encoding: 'utf-8' });
-  assert.equal(versionEntries.status, 0, versionEntries.stderr || versionEntries.stdout);
-  assert.deepEqual(
-    String(versionEntries.stdout ?? '').split(/\r?\n/).filter(Boolean),
-    [`${binaryName}-last-known-good`]
-  );
-});
-
-test('self-host release update rolls back promoted sidecars when binary install fails', async (t) => {
-  if (process.platform === 'win32') {
-    t.skip('tar-based bundle test does not run on windows');
-    return;
-  }
-  if (spawnSync('bash', ['-lc', 'command -v tar >/dev/null 2>&1'], { stdio: 'ignore' }).status !== 0) {
-    t.skip('tar is required for bundle installation test');
-    return;
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happier-self-host-bundle-rollback-runtime-test-'));
-  t.after(async () => {
-    await spawnSync('bash', ['-lc', `rm -rf "${tmp.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  });
-
-  const installRoot = join(tmp, 'install');
-  const binaryName = 'happier-server';
-  const config = {
-    platform: process.platform,
-    dataDir: join(installRoot, 'data'),
-    versionsDir: join(installRoot, 'versions'),
-    serverBinaryPath: join(installRoot, 'bin', binaryName),
-    serverPreviousBinaryPath: join(installRoot, 'bin', `${binaryName}.previous`),
-  };
-
-  await mkdir(join(dirname(config.serverBinaryPath), 'generated'), { recursive: true });
-  await mkdir(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client'), { recursive: true });
-  await mkdir(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client'), { recursive: true });
-  await writeFile(config.serverBinaryPath, '#!/bin/sh\necho old-runtime\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${config.serverBinaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  await writeFile(join(dirname(config.serverBinaryPath), 'generated', 'dummy.txt'), 'old-generated', 'utf-8');
-  await writeFile(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client', 'query_engine.so'), 'old-engine', 'utf-8');
-  await writeFile(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client', 'index.js'), 'module.exports = { old: true };\n', 'utf-8');
-
-  await mkdir(dirname(config.versionsDir), { recursive: true });
-  await writeFile(config.versionsDir, 'blocked by test', 'utf-8');
-
-  const staging = join(tmp, 'staging');
-  const rootName = 'happier-server-v1.2.5-preview.1-linux-x64';
-  const rootDir = join(staging, rootName);
-  await mkdir(join(rootDir, 'generated'), { recursive: true });
-  await mkdir(join(rootDir, 'node_modules', '.prisma', 'client'), { recursive: true });
-  await mkdir(join(rootDir, 'node_modules', '@prisma', 'client'), { recursive: true });
-  await writeFile(join(rootDir, 'generated', 'dummy.txt'), 'new-generated', 'utf-8');
-  await writeFile(join(rootDir, 'node_modules', '.prisma', 'client', 'query_engine.so'), 'new-engine', 'utf-8');
-  await writeFile(join(rootDir, 'node_modules', '@prisma', 'client', 'index.js'), 'module.exports = { new: true };\n', 'utf-8');
-  const binaryPath = join(rootDir, binaryName);
-  await writeFile(binaryPath, '#!/bin/sh\necho new-runtime\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${binaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-
-  const archiveName = `${rootName}.tar.gz`;
-  const archivePath = join(tmp, archiveName);
-  const tar = spawnSync('tar', ['-czf', archivePath, '-C', staging, rootName], { encoding: 'utf-8' });
-  assert.equal(tar.status, 0, tar.stderr || tar.stdout);
-
-  const archiveBytes = await readFile(archivePath);
-  const archiveSha = sha256Hex(archiveBytes);
-  const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
-
-  const bundle = {
-    version: '1.2.5-preview.1',
-    archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
-    checksums: { name: `checksums-happier-server-v1.2.5-preview.1.txt`, url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-    checksumsSig: { name: `checksums-happier-server-v1.2.5-preview.1.txt.minisig`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
-  };
-
-  const mod = await import('./self_host_runtime.mjs');
-  await assert.rejects(
-    mod.installSelfHostBinaryFromBundle({
-      bundle,
-      binaryName,
-      config,
-      pubkeyFile,
-    }),
-    /not a directory|eexist|enotdir/i
-  );
-
-  const installedBinary = spawnSync(config.serverBinaryPath, [], { encoding: 'utf-8' });
-  assert.equal(installedBinary.status, 0, installedBinary.stderr || installedBinary.stdout);
-  assert.equal(String(installedBinary.stdout ?? '').trim(), 'old-runtime');
-  assert.equal(await readFile(join(dirname(config.serverBinaryPath), 'generated', 'dummy.txt'), 'utf-8'), 'old-generated');
-  assert.equal(
-    await readFile(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client', 'query_engine.so'), 'utf-8'),
-    'old-engine'
-  );
-  assert.equal(
-    await readFile(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client', 'index.js'), 'utf-8'),
-    'module.exports = { old: true };\n'
-  );
-});
-
-test('self-host release update fails closed if the process dies after sidecar promotion and before binary install', async (t) => {
-  if (process.platform === 'win32') {
-    t.skip('tar-based bundle test does not run on windows');
-    return;
-  }
-  if (spawnSync('bash', ['-lc', 'command -v tar >/dev/null 2>&1'], { stdio: 'ignore' }).status !== 0) {
-    t.skip('tar is required for bundle installation test');
-    return;
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happier-self-host-bundle-crash-window-test-'));
-  t.after(async () => {
-    await spawnSync('bash', ['-lc', `rm -rf "${tmp.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  });
-
-  const installRoot = join(tmp, 'install');
-  const binaryName = 'happier-server';
-  const config = {
-    platform: process.platform,
-    dataDir: join(installRoot, 'data'),
-    versionsDir: join(installRoot, 'versions'),
-    serverBinaryPath: join(installRoot, 'bin', binaryName),
-    serverPreviousBinaryPath: join(installRoot, 'bin', `${binaryName}.previous`),
-  };
-
-  await mkdir(join(dirname(config.serverBinaryPath), 'generated'), { recursive: true });
-  await mkdir(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client'), { recursive: true });
-  await mkdir(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client'), { recursive: true });
-  await writeFile(config.serverBinaryPath, '#!/bin/sh\necho old-runtime\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${config.serverBinaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  await writeFile(join(dirname(config.serverBinaryPath), 'generated', 'dummy.txt'), 'old-generated', 'utf-8');
-  await writeFile(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client', 'query_engine.so'), 'old-engine', 'utf-8');
-  await writeFile(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client', 'index.js'), 'module.exports = { old: true };\n', 'utf-8');
-
-  const staging = join(tmp, 'staging');
-  const rootName = 'happier-server-v1.2.6-preview.1-linux-x64';
-  const rootDir = join(staging, rootName);
-  await mkdir(join(rootDir, 'generated'), { recursive: true });
-  await mkdir(join(rootDir, 'node_modules', '.prisma', 'client'), { recursive: true });
-  await mkdir(join(rootDir, 'node_modules', '@prisma', 'client'), { recursive: true });
-  await writeFile(join(rootDir, 'generated', 'dummy.txt'), 'new-generated', 'utf-8');
-  await writeFile(join(rootDir, 'node_modules', '.prisma', 'client', 'query_engine.so'), 'new-engine', 'utf-8');
-  await writeFile(join(rootDir, 'node_modules', '@prisma', 'client', 'index.js'), 'module.exports = { new: true };\n', 'utf-8');
-  const binaryPath = join(rootDir, binaryName);
-  await writeFile(binaryPath, '#!/bin/sh\necho new-runtime\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${binaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-
-  const archiveName = `${rootName}.tar.gz`;
-  const archivePath = join(tmp, archiveName);
-  const tar = spawnSync('tar', ['-czf', archivePath, '-C', staging, rootName], { encoding: 'utf-8' });
-  assert.equal(tar.status, 0, tar.stderr || tar.stdout);
-
-  const archiveBytes = await readFile(archivePath);
-  const archiveSha = sha256Hex(archiveBytes);
-  const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
-
-  const bundle = {
-    version: '1.2.6-preview.1',
-    archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
-    checksums: { name: `checksums-happier-server-v1.2.6-preview.1.txt`, url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-    checksumsSig: { name: `checksums-happier-server-v1.2.6-preview.1.txt.minisig`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
-  };
-
-  const runtimeModuleUrl = new URL('./self_host_runtime.mjs', import.meta.url).href;
-  const child = spawnSync(process.execPath, [
-    '--input-type=module',
-    '--eval',
-    [
-      `import { installSelfHostBinaryFromBundle } from ${JSON.stringify(runtimeModuleUrl)};`,
-      'const bundle = JSON.parse(process.env.HAPPIER_TEST_SELF_HOST_BUNDLE_JSON ?? "null");',
-      'const config = JSON.parse(process.env.HAPPIER_TEST_SELF_HOST_CONFIG_JSON ?? "null");',
-      'const pubkeyFile = process.env.HAPPIER_TEST_SELF_HOST_PUBKEY ?? "";',
-      'await installSelfHostBinaryFromBundle({',
-      '  bundle,',
-      '  binaryName: "happier-server",',
-      '  config,',
-      '  pubkeyFile,',
-      '  beforeBinaryInstall: async () => { process.exit(17); },',
-      '});',
-    ].join('\n'),
-  ], {
-    env: {
-      ...process.env,
-      HAPPIER_TEST_SELF_HOST_BUNDLE_JSON: JSON.stringify(bundle),
-      HAPPIER_TEST_SELF_HOST_CONFIG_JSON: JSON.stringify(config),
-      HAPPIER_TEST_SELF_HOST_PUBKEY: pubkeyFile,
-    },
-    encoding: 'utf-8',
-  });
-
-  assert.equal(child.status, 17, child.stderr || child.stdout);
-  assert.equal(existsSync(config.serverBinaryPath), false);
-  assert.equal(await readFile(join(dirname(config.serverBinaryPath), 'generated', 'dummy.txt'), 'utf-8'), 'new-generated');
-  assert.equal(
-    await readFile(join(dirname(config.serverBinaryPath), 'node_modules', '.prisma', 'client', 'query_engine.so'), 'utf-8'),
-    'new-engine'
-  );
-  assert.equal(
-    await readFile(join(dirname(config.serverBinaryPath), 'node_modules', '@prisma', 'client', 'index.js'), 'utf-8'),
-    'module.exports = { new: true };\n'
-  );
-  const previousBinary = spawnSync(config.serverPreviousBinaryPath, [], { encoding: 'utf-8' });
-  assert.equal(previousBinary.status, 0, previousBinary.stderr || previousBinary.stdout);
-  assert.equal(String(previousBinary.stdout ?? '').trim(), 'old-runtime');
-  assert.equal(existsSync(join(config.versionsDir, `${binaryName}-1.2.6-preview.1`)), false);
-});
-
-test('self-host release installer ignores extra root entries when extracting bundles', async (t) => {
-  if (process.platform === 'win32') {
-    t.skip('tar-based bundle test does not run on windows');
-    return;
-  }
-  if (spawnSync('bash', ['-lc', 'command -v tar >/dev/null 2>&1'], { stdio: 'ignore' }).status !== 0) {
-    t.skip('tar is required for bundle installation test');
-    return;
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happier-self-host-bundle-appledouble-test-'));
-  t.after(async () => {
-    await spawnSync('bash', ['-lc', `rm -rf "${tmp.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-  });
-
-  const staging = join(tmp, 'staging');
-  const rootName = 'happier-server-v1.2.3-preview.1-linux-x64';
-  const rootDir = join(staging, rootName);
-  await mkdir(join(rootDir, 'generated'), { recursive: true });
-  await mkdir(join(rootDir, 'node_modules', '.prisma', 'client'), { recursive: true });
-  await mkdir(join(rootDir, 'node_modules', '@prisma', 'client'), { recursive: true });
-  await writeFile(join(rootDir, 'generated', 'dummy.txt'), 'ok', 'utf-8');
-  await writeFile(join(rootDir, 'node_modules', '.prisma', 'client', 'query_engine.so'), 'engine', 'utf-8');
-  await writeFile(join(rootDir, 'node_modules', '@prisma', 'client', 'index.js'), 'module.exports = {};\n', 'utf-8');
-
-  // Simulate archives that include extra top-level entries (e.g. AppleDouble `._*` files, stray metadata files).
-  await mkdir(staging, { recursive: true });
-  const extraRootEntry = '000-root-metadata';
-  await writeFile(join(staging, extraRootEntry), 'metadata', 'utf-8');
-
-  const binaryName = 'happier-server';
-  const binaryPath = join(rootDir, binaryName);
-  await writeFile(binaryPath, '#!/bin/sh\necho ok\n', 'utf-8');
-  spawnSync('bash', ['-lc', `chmod +x "${binaryPath.replaceAll('"', '\\"')}"`], { stdio: 'ignore' });
-
-  const archiveName = `${rootName}.tar.gz`;
-  const archivePath = join(tmp, archiveName);
-  const tar = spawnSync('tar', ['-czf', archivePath, '-C', staging, extraRootEntry, rootName], { encoding: 'utf-8' });
-  assert.equal(tar.status, 0, tar.stderr || tar.stdout);
-
-  const archiveBytes = await (await import('node:fs/promises')).readFile(archivePath);
-  const archiveSha = sha256Hex(archiveBytes);
-  const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
-
-  const archiveUrl = `data:application/octet-stream;base64,${archiveBytes.toString('base64')}`;
-  const checksumsUrl = `data:text/plain,${encodeURIComponent(checksumsText)}`;
-  const sigUrl = `data:text/plain,${encodeURIComponent(sigFile)}`;
-
-  const bundle = {
-    version: '1.2.3-preview.1',
-    archive: { name: archiveName, url: archiveUrl },
-    checksums: { name: `checksums-happier-server-v1.2.3-preview.1.txt`, url: checksumsUrl },
-    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig`, url: sigUrl },
-  };
-
-  const installRoot = join(tmp, 'install');
-  const config = {
-    platform: process.platform,
-    dataDir: join(installRoot, 'data'),
-    versionsDir: join(installRoot, 'versions'),
-    serverBinaryPath: join(installRoot, 'bin', binaryName),
-    serverPreviousBinaryPath: join(installRoot, 'bin', `${binaryName}.previous`),
-  };
-
-  const mod = await import('./self_host_runtime.mjs');
-  assert.equal(typeof mod.installSelfHostBinaryFromBundle, 'function');
-
-  await mod.installSelfHostBinaryFromBundle({
-    bundle,
-    binaryName,
-    config,
-    pubkeyFile,
-  });
-
-  const installedDummy = join(dirname(config.serverBinaryPath), 'generated', 'dummy.txt');
-  const raw = spawnSync('bash', ['-lc', `test -f "${installedDummy.replaceAll('"', '\\"')}" && cat "${installedDummy.replaceAll('"', '\\"')}"`], {
-    encoding: 'utf-8',
-  });
-  assert.equal(raw.status, 0, raw.stderr || raw.stdout);
-  assert.equal(String(raw.stdout ?? '').trim(), 'ok');
 });
 
 test('installSelfHostBinaryFromLocalPath prunes older retained local versions after promotion', async (t) => {
@@ -1885,9 +1212,9 @@ test('resolveSelfHostHealthTimeoutMs ignores invalid or too-small values', () =>
   assert.equal(resolveSelfHostHealthTimeoutMs({ HAPPIER_SELF_HOST_HEALTH_TIMEOUT_MS: '5000' }), 90_000);
 });
 
-test('resolveSelfHostAutoUpdateDefault is opt-in (disabled by default)', () => {
+test('resolveSelfHostAutoUpdateDefault ignores old opt-in', () => {
   assert.equal(resolveSelfHostAutoUpdateDefault({}), false);
-  assert.equal(resolveSelfHostAutoUpdateDefault({ HAPPIER_SELF_HOST_AUTO_UPDATE: '1' }), true);
+  assert.equal(resolveSelfHostAutoUpdateDefault({ HAPPIER_SELF_HOST_AUTO_UPDATE: '1' }), false);
 });
 
 test('resolveSelfHostAutoUpdateIntervalMinutes provides a safe default and bounds invalid values', () => {
@@ -1895,102 +1222,6 @@ test('resolveSelfHostAutoUpdateIntervalMinutes provides a safe default and bound
   assert.equal(resolveSelfHostAutoUpdateIntervalMinutes({ HAPPIER_SELF_HOST_AUTO_UPDATE_INTERVAL_MINUTES: '60' }), 60);
   assert.equal(resolveSelfHostAutoUpdateIntervalMinutes({ HAPPIER_SELF_HOST_AUTO_UPDATE_INTERVAL_MINUTES: '0' }), 1440);
   assert.equal(resolveSelfHostAutoUpdateIntervalMinutes({ HAPPIER_SELF_HOST_AUTO_UPDATE_INTERVAL_MINUTES: 'abc' }), 1440);
-});
-
-test('renderUpdaterSystemdUnit runs self-host update without restart loops', () => {
-  const unit = renderUpdaterSystemdUnit({
-    updaterLabel: 'happier-server-updater',
-    hstackPath: '/home/me/.happier/bin/hstack',
-    channel: 'publicdev',
-    mode: 'user',
-    workingDirectory: '/home/me/.happier/self-host',
-    stdoutPath: '/home/me/.happier/self-host/logs/updater.out.log',
-    stderrPath: '/home/me/.happier/self-host/logs/updater.err.log',
-    wantedBy: 'default.target',
-  });
-  assert.match(unit, /ExecStart=\/home\/me\/\.happier\/bin\/hstack self-host update --channel=dev --mode=user --non-interactive/);
-  assert.match(unit, /Restart=no/);
-  assert.match(unit, /WantedBy=default\.target/);
-});
-
-test('renderUpdaterLaunchdPlistXml runs self-host update without keepalive loops', () => {
-  const plist = renderUpdaterLaunchdPlistXml({
-    updaterLabel: 'happier-server-updater',
-    hstackPath: '/Users/me/.happier/bin/hstack',
-    channel: 'preview',
-    mode: 'user',
-    intervalMinutes: 60,
-    workingDirectory: '/Users/me/.happier/self-host',
-    stdoutPath: '/Users/me/.happier/self-host/logs/updater.out.log',
-    stderrPath: '/Users/me/.happier/self-host/logs/updater.err.log',
-  });
-
-  assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
-  assert.match(plist, /<key>StartInterval<\/key>\s*<integer>3600<\/integer>/);
-  assert.doesNotMatch(plist, /<key>StartCalendarInterval<\/key>/);
-  assert.doesNotMatch(plist, /<key>KeepAlive<\/key>/);
-  assert.match(plist, /<key>PATH<\/key>/);
-  assert.match(plist, /<string>\/Users\/me\/\.happier\/bin\/hstack<\/string>/);
-  assert.match(plist, /<string>self-host<\/string>/);
-  assert.match(plist, /<string>update<\/string>/);
-  assert.match(plist, /<string>--channel=preview<\/string>/);
-  assert.match(plist, /<string>--mode=user<\/string>/);
-  assert.match(plist, /<string>--non-interactive<\/string>/);
-});
-
-test('renderUpdaterLaunchdPlistXml supports daily time-of-day schedules', () => {
-  const plist = renderUpdaterLaunchdPlistXml({
-    updaterLabel: 'happier-server-updater',
-    hstackPath: '/Users/me/.happier/bin/hstack',
-    channel: 'stable',
-    mode: 'user',
-    at: '03:15',
-    workingDirectory: '/Users/me/.happier/self-host',
-    stdoutPath: '/Users/me/.happier/self-host/logs/updater.out.log',
-    stderrPath: '/Users/me/.happier/self-host/logs/updater.err.log',
-  });
-  assert.match(plist, /<key>StartCalendarInterval<\/key>/);
-  assert.match(plist, /<key>Hour<\/key>\s*<integer>3<\/integer>/);
-  assert.match(plist, /<key>Minute<\/key>\s*<integer>15<\/integer>/);
-  assert.doesNotMatch(plist, /<key>StartInterval<\/key>/);
-});
-
-test('renderUpdaterSystemdTimerUnit schedules periodic updater runs', () => {
-  const timer = renderUpdaterSystemdTimerUnit({
-    updaterLabel: 'happier-server-updater',
-    intervalMinutes: 60,
-  });
-  assert.match(timer, /OnUnitActiveSec=60m/);
-  assert.doesNotMatch(timer, /OnCalendar=/);
-  assert.match(timer, /Unit=happier-server-updater\.service/);
-  assert.match(timer, /WantedBy=timers\.target/);
-});
-
-test('renderUpdaterSystemdTimerUnit supports daily time-of-day schedules', () => {
-  const timer = renderUpdaterSystemdTimerUnit({
-    updaterLabel: 'happier-server-updater',
-    at: '03:15',
-  });
-  assert.match(timer, /OnCalendar=\*-\*-\*\s+03:15:00/);
-  assert.doesNotMatch(timer, /OnUnitActiveSec=/);
-  assert.match(timer, /Unit=happier-server-updater\.service/);
-});
-
-test('renderUpdaterScheduledTaskWrapperPs1 runs self-host update without node dependencies', () => {
-  const wrapper = renderUpdaterScheduledTaskWrapperPs1({
-    updaterLabel: 'happier-server-updater',
-    hstackPath: 'C:\\\\Users\\\\me\\\\.happier\\\\bin\\\\hstack.exe',
-    channel: 'publicdev',
-    mode: 'user',
-    workingDirectory: 'C:\\\\Users\\\\me\\\\.happier\\\\self-host',
-    stdoutPath: 'C:\\\\Users\\\\me\\\\.happier\\\\self-host\\\\logs\\\\updater.out.log',
-    stderrPath: 'C:\\\\Users\\\\me\\\\.happier\\\\self-host\\\\logs\\\\updater.err.log',
-  });
-
-  assert.match(
-    wrapper,
-    /hstack\.exe"\s+"self-host"\s+"update"\s+"--channel=dev"\s+"--mode=user"\s+"--non-interactive"/i
-  );
 });
 
 test('renderSelfHostStatusText reports dev as the public channel label for the publicdev ring', () => {
@@ -2027,36 +1258,6 @@ test('resolveSelfHostReleaseTargets preserves stable release tags without fallba
   const targets = resolveSelfHostReleaseTargets('stable');
   assert.equal(targets.serverTag, 'server-stable');
   assert.deepEqual(targets.serverTags, ['server-stable']);
-});
-
-test('buildUpdaterScheduledTaskCreateArgs uses DAILY schedule when at is provided', () => {
-  const args = buildUpdaterScheduledTaskCreateArgs({
-    backend: 'schtasks-user',
-    taskName: 'Happier\\\\happier-server-updater',
-    definitionPath: 'C:\\\\Users\\\\me\\\\.happier\\\\self-host\\\\services\\\\happier-server-updater.ps1',
-    at: '03:15',
-    windowsLauncher: { sourcePath: 'C:\\package\\happier-service-launcher.exe', version: 'test' },
-  });
-  assert.ok(args.includes('DAILY'));
-  assert.ok(args.includes('03:15'));
-  assert.equal(args.includes('MINUTE'), false);
-});
-
-test('buildUpdaterScheduledTaskCreateArgs uses the native windowless launcher for user tasks', () => {
-  const plan = planUpdaterScheduledTaskCreate({
-    backend: 'schtasks-user',
-    taskName: 'Happier\\\\happier-server-updater',
-    definitionPath: 'C:\\\\Users\\\\me\\\\.happier\\\\self-host\\\\services\\\\happier-server-updater.ps1',
-    windowsLauncher: { sourcePath: 'C:\\package\\happier-service-launcher.exe', version: 'test' },
-  });
-  const args = plan.args;
-  const action = args[args.indexOf('/TR') + 1];
-  assert.equal(plan.copies.length, 1);
-  assert.equal(plan.copies[0].validation, 'windows-service-launcher-x64-v1');
-  assert.ok(action.includes(plan.copies[0].destinationPath));
-  assert.match(action, /^".*happier-service-launcher\.exe" --wrapper /);
-  assert.match(action, /--diagnostic-log /);
-  assert.doesNotMatch(action, /powershell\.exe/);
 });
 
 test('mergeEnvTextWithDefaults preserves overrides while backfilling new default keys', () => {
@@ -2216,7 +1417,7 @@ test('buildSelfHostDoctorChecks resolves Windows PATHEXT commands without an ext
 test('normalizeSelfHostAutoUpdateState upgrades legacy boolean config to structured config', () => {
   assert.deepEqual(
     normalizeSelfHostAutoUpdateState({ autoUpdate: true }, { fallbackIntervalMinutes: 1440 }),
-    { enabled: true, intervalMinutes: 1440, at: '' },
+    { enabled: false, intervalMinutes: 1440, at: '' },
   );
   assert.deepEqual(
     normalizeSelfHostAutoUpdateState({ autoUpdate: false }, { fallbackIntervalMinutes: 1440 }),
@@ -2227,11 +1428,11 @@ test('normalizeSelfHostAutoUpdateState upgrades legacy boolean config to structu
 test('normalizeSelfHostAutoUpdateState preserves explicit interval and bounds invalid values', () => {
   assert.deepEqual(
     normalizeSelfHostAutoUpdateState({ autoUpdate: { enabled: true, intervalMinutes: 60 } }, { fallbackIntervalMinutes: 1440 }),
-    { enabled: true, intervalMinutes: 60, at: '' },
+    { enabled: false, intervalMinutes: 60, at: '' },
   );
   assert.deepEqual(
     normalizeSelfHostAutoUpdateState({ autoUpdate: { enabled: true, intervalMinutes: 0 } }, { fallbackIntervalMinutes: 1440 }),
-    { enabled: true, intervalMinutes: 1440, at: '' },
+    { enabled: false, intervalMinutes: 1440, at: '' },
   );
   assert.deepEqual(
     normalizeSelfHostAutoUpdateState({}, { fallbackIntervalMinutes: 1440 }),
@@ -2239,17 +1440,17 @@ test('normalizeSelfHostAutoUpdateState preserves explicit interval and bounds in
   );
 });
 
-test('decideSelfHostAutoUpdateReconcile maps configured state to an install/uninstall action', () => {
+test('decideSelfHostAutoUpdateReconcile never installs or uninstalls OS jobs', () => {
   assert.deepEqual(
     decideSelfHostAutoUpdateReconcile({ autoUpdate: true }, { fallbackIntervalMinutes: 1440 }),
-    { action: 'install', enabled: true, intervalMinutes: 1440, at: '' },
+    { action: 'none', enabled: false, intervalMinutes: 1440, at: '' },
   );
   assert.deepEqual(
     decideSelfHostAutoUpdateReconcile({ autoUpdate: false }, { fallbackIntervalMinutes: 1440 }),
-    { action: 'uninstall', enabled: false, intervalMinutes: 1440, at: '' },
+    { action: 'none', enabled: false, intervalMinutes: 1440, at: '' },
   );
   assert.deepEqual(
     decideSelfHostAutoUpdateReconcile({}, { fallbackIntervalMinutes: 1440 }),
-    { action: 'uninstall', enabled: false, intervalMinutes: 1440, at: '' },
+    { action: 'none', enabled: false, intervalMinutes: 1440, at: '' },
   );
 });

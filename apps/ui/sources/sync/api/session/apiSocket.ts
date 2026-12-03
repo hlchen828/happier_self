@@ -333,6 +333,24 @@ class ApiSocket {
         this.messageHandlers.delete(event);
     }
 
+    /** Bind multi-step wire negotiation to this transport's existing credentials and crypto. */
+    captureSessionRpcIssuanceGuard(sessionId: string): () => void {
+        const config = this.config;
+        const endpoint = config?.endpoint;
+        const token = config?.token;
+        const encryption = this.encryption;
+        const sessionEncryption = encryption?.getSessionEncryption(sessionId);
+        let socket = this.socket;
+        return () => {
+            if (this.config !== config || this.config?.endpoint !== endpoint || this.config?.token !== token
+                || this.encryption !== encryption || this.encryption?.getSessionEncryption(sessionId) !== sessionEncryption
+                || (socket && this.socket !== socket)) {
+                throw new Error('Session RPC transport changed during negotiation');
+            }
+            socket ??= this.socket;
+        };
+    }
+
     /**
      * RPC call for sessions - uses session-specific encryption
      */

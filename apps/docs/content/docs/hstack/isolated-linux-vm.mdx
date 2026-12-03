@@ -7,6 +7,10 @@ If you want to validate hstack or a Happier PR using `hstack review-pr` on a **f
 
 This avoids Docker/container UX issues (browser opening, Expo networking, file watching) while still being truly “clean”.
 
+<Callout type="warn">
+The provisioning and published-package commands below are upstream workflow references, not a deployment or validation recipe for the unreleased custom branch. Do not use their official `npx` or moving-branch downloads as custom fallback. Prepare the authorized custom runtime/source externally inside the VM first; custom setup/bootstrap only consumes existing source, and a fresh empty workspace fails rather than cloning a replacement. See [custom setup](/hstack/setup) and the [custom update policy](/releases/updates).
+</Callout>
+
 ## Option A (recommended): Lima + Ubuntu ARM64
 
 ### 1) Install Lima (macOS host)

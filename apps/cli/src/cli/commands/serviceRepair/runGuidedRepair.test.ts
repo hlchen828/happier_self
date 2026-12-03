@@ -51,38 +51,6 @@ describe('runGuidedRepair running daemon CLI mismatch repair', () => {
     vi.restoreAllMocks();
   });
 
-  it('stops the stale repair walk after a successful self update', async () => {
-    const { runGuidedRepair } = await import('./runGuidedRepair');
-    const findings: RepairFinding[] = [{
-      kind: 'cli_self_update_available', severity: 'info', autoApplyWithoutPrompt: false,
-      releaseChannel: 'dev', currentVersion: '0.12.0', latestVersion: '0.12.1',
-    }, makeRunningDaemonCliMismatch()];
-    const applyOldPlan = await runGuidedRepair({
-      findings, currentCli: { releaseChannel: 'dev', version: '0.12.0', invoker: 'hdev' },
-    });
-    expect(applyOldPlan).toBe(false);
-    expect(spawnSyncMock).toHaveBeenCalledTimes(1);
-    expect(spawnSyncMock).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['self', 'update', '--dev']), expect.any(Object));
-  });
-
-  it('updates the stale relay in its installed channel and scope', async () => {
-    promptInputMock.mockResolvedValueOnce('y');
-    const { runGuidedRepair } = await import('./runGuidedRepair');
-    await runGuidedRepair({
-      currentCli: { releaseChannel: 'dev', version: '0.12.3', invoker: 'hdev' },
-      findings: [{
-        kind: 'local_relay_version_stale', severity: 'info', autoApplyWithoutPrompt: false,
-        latestVersion: '0.12.3',
-        entry: { releaseChannel: 'dev', ringId: 'publicdev', mode: 'system', version: '0.12.1',
-          serviceActive: true, serviceEnabled: true, healthy: true,
-          relayUrl: 'http://localhost:3005', port: 3005, installRoot: '/opt/happier-dev' },
-      }],
-    });
-    expect(spawnSyncMock).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining([
-      'relay', 'host', 'install', '--channel', 'dev', '--mode', 'system', '--preserve-active-server', '--yes',
-    ]), expect.any(Object));
-  });
-
   it('keeps the default interactive answer on daemon restart only', async () => {
     const { runGuidedRepair } = await import('./runGuidedRepair');
 

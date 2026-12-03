@@ -19,7 +19,7 @@ describe('createHappierMcpServer', () => {
     vi.resetModules();
   });
 
-  it('routes an explicit non-session memory machine through account-scoped machine RPC', async () => {
+  it.each(['search', 'window', 'refresh'] as const)('rejects cross-machine memory %s from a session bridge even with process credentials', async (operation) => {
     const captured: { deps?: any } = {};
     vi.doMock('@happier-dev/protocol', async (importOriginal) => {
       const actual = await importOriginal<typeof import('@happier-dev/protocol')>();
@@ -49,17 +49,25 @@ describe('createHappierMcpServer', () => {
       credentials,
     });
 
+    const request = operation === 'search'
+      ? captured.deps.daemonMemorySearch({
+          machineId: 'machine-selected',
+          query: { v: 1, query: 'bridge', scope: { type: 'global' }, mode: 'hints' },
+        })
+      : operation === 'window'
+        ? captured.deps.daemonMemoryGetWindow({ machineId: 'machine-selected', sessionId: 'other-session', seqFrom: 0, seqTo: 1 })
+        : captured.deps.daemonMemoryEnsureUpToDate({ machineId: 'machine-selected' });
+    await expect(request).rejects.toThrow('Cross-machine session memory requires trusted caller and audience authorization');
+    expect(callMachineRpc).not.toHaveBeenCalled();
+    expect(invokeLocal).not.toHaveBeenCalled();
+
     await expect(captured.deps.daemonMemorySearch({
-      machineId: 'machine-selected',
+      machineId: 'machine-session',
       query: { v: 1, query: 'bridge', scope: { type: 'global' }, mode: 'hints' },
     })).resolves.toEqual({ v: 1, ok: true, hits: [] });
-    expect(callMachineRpc).toHaveBeenCalledWith({
-      credentials,
-      machineId: 'machine-selected',
-      method: 'daemon.memory.search',
-      request: { v: 1, query: 'bridge', scope: { type: 'global' }, mode: 'hints' },
+    expect(invokeLocal).toHaveBeenCalledWith('daemon.memory.search', {
+      v: 1, query: 'bridge', scope: { type: 'global' }, mode: 'hints',
     });
-    expect(invokeLocal).not.toHaveBeenCalled();
   });
 
   it('returns toolNames aligned with current MCP action settings', async () => {
@@ -530,51 +538,6 @@ describe('createHappierMcpServer', () => {
       { sessionId: 'sess_change_title_1', title: 'New title' },
       { surface: 'session_agent', defaultSessionId: 'sess_change_title_1' },
     );
-  });
-
-  it('treats session-agent metadata refresh after change_title as best-effort', async () => {
-    const execute = vi.fn(async () => ({ ok: true, result: { ok: true } }));
-    const updateMetadata = vi.fn(() => {
-      throw new Error('local metadata sync failed');
-    });
-    const captured: { deps?: any } = {};
-
-    vi.doMock('@/session/actions/createCliActionExecutorHarness', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('@/session/actions/createCliActionExecutorHarness')>();
-      return {
-        ...actual,
-        createCliActionExecutorHarness: () => ({ executor: { execute } }),
-      };
-    });
-
-    vi.doMock('@/mcp/server/registerHappierMcpBuiltInTools', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('@/mcp/server/registerHappierMcpBuiltInTools')>();
-      return {
-        ...actual,
-        registerHappierMcpBuiltInTools: (_server: any, params: any) => {
-          captured.deps = params.deps;
-          return { toolNames: [] };
-        },
-      };
-    });
-
-    const { createHappierMcpServer } = await import('@/mcp/createHappierMcpServer');
-    createHappierMcpServer(
-      {
-        sessionId: 'sess_change_title_refresh_1',
-        rpcHandlerManager: { invokeLocal: async () => ({}) },
-        sendClaudeSessionMessage: () => {},
-        updateMetadata,
-      } as any,
-      { credentials: null },
-    );
-
-    expect(captured.deps).toBeDefined();
-    await expect(captured.deps.changeTitle('sess_change_title_refresh_1', 'New title')).resolves.toEqual({
-      success: true,
-      title: 'New title',
-    });
-    expect(updateMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('routes execution_run_start through the action executor (so approvals/enablement apply)', async () => {

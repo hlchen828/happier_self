@@ -18,6 +18,7 @@ describe('memorySettings', () => {
     expect(parsed.v).toBe(1);
     expect(parsed.enabled).toBe(true);
     expect(parsed.indexMode).toBe('hints');
+    expect(parsed.nativeSources).toEqual([]);
   });
 
   it('parses coverage policies for full and bounded semantic history', () => {
