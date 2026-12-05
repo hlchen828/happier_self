@@ -1,3 +1,5 @@
+import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR, parseExplicitSpawnEnvKeysFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
+
 export function applyProfileToProcessEnv(params: Readonly<{
   profileId: string;
   envOverlayExpanded: Record<string, string>;
@@ -11,6 +13,8 @@ export function applyProfileToProcessEnv(params: Readonly<{
     appliedKeys.push(key);
   }
 
+  const explicitKeys = new Set([...parseExplicitSpawnEnvKeysFromProcessEnv(process.env), ...appliedKeys]);
+  process.env[HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR] = JSON.stringify([...explicitKeys]);
   return appliedKeys;
 }
 

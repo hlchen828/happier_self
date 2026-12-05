@@ -412,8 +412,18 @@ for credential selection: it cannot substitute another account. Without caller c
 unavailable target returns the built-in catalog for the current call and leaves cached observations
 untouched. Malformed JSON, non-object user settings roots and non-string helper settings are
 skipped, matching Claude Code's non-interactive settings loading. Project helpers are not executed without
-Claude Code's workspace-trust decision. The helper receives the effective profile/session
-environment and selected session directory, and its credential kind and value remain part of the existing endpoint-scoped cache identity. Helper, HTTP
+Claude Code's workspace-trust decision. For unbound native discovery with the `user` source allowed, the target resolver reads that selected
+user settings file once and overlays its string-valued `env` on a private copy of the inherited
+environment, matching native Claude's user-setting precedence. Project/local env files are not read
+by discovery. Connected-account selection and actual authored profile endpoint/authentication overrides keep their
+prior authority instead of receiving another native account's defaults. Profile identity alone does
+not establish authentication: the default machine-login and prompt/model-only profiles still use
+native settings. Runtime discovery recognizes the existing explicit-env-key provenance and connected
+selection owners, rather than re-resolving a projected profile. Terminal profile application publishes
+its applied keys through that same existing provenance marker. The parsed settings are
+shared with the helper reader, so an env variable cannot cause a second settings-file selection.
+Neither the process-global environment nor settings/credentials on disk are mutated. The helper
+receives the effective environment and selected session directory, and its credential kind and value remain part of the existing endpoint-scoped cache identity. Helper, HTTP
 and installed-runtime parser phases share the caller's deadline, cancellation and owned-resource
 cleanup. Helper output uses both API-key and Bearer headers without the subscription OAuth beta
 header. Custom endpoint path prefixes are preserved, while saved subscription credentials remain restricted to Anthropic.

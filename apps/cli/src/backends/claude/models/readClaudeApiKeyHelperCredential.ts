@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 
+import { readClaudeUserSettings, type ClaudeModelUserSettings } from './readClaudeUserSettings';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import { withCatalogProbeLifecycle, type CatalogProbeLifecycle, type RegisterNativeCatalogCleanup } from '@/capabilities/probes/catalogProbeLifecycle';
 import { logger } from '@/ui/logger';
@@ -24,6 +23,7 @@ export async function readClaudeApiKeyHelperCredential(params: CatalogProbeLifec
   claudeConfigDir: string;
   cwd?: string;
   env: NodeJS.ProcessEnv;
+  userSettings?: ClaudeModelUserSettings;
   onNativeCleanup?: RegisterNativeCatalogCleanup;
 }>): Promise<ClaudeApiKeyHelperCredential> {
   let child: ReturnType<typeof spawn> | undefined;
@@ -42,26 +42,10 @@ export async function readClaudeApiKeyHelperCredential(params: CatalogProbeLifec
   })();
   try {
     const result = await withCatalogProbeLifecycle(params, async (lifecycle): Promise<ClaudeApiKeyHelperCredential> => {
-      let settings: unknown;
-      try {
-        settings = JSON.parse(await readFile(join(params.claudeConfigDir, 'settings.json'), { encoding: 'utf8', signal: lifecycle.signal }));
-      } catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-          return { status: 'absent' };
-        }
-        // Claude Code's non-interactive path skips malformed user JSON; no helper was loaded.
-        // https://code.claude.com/docs/en/settings#fix-a-broken-settings-file
-        if (error instanceof SyntaxError) {
-          logger.warnFile('[claude-models] Invalid user settings JSON; apiKeyHelper settings skipped');
-          return { status: 'absent' };
-        }
-        throw error;
-      }
-      if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-        logger.warnFile('[claude-models] Invalid user settings root; apiKeyHelper settings skipped');
-        return { status: 'absent' };
-      }
-      const command = (settings as Record<string, unknown>).apiKeyHelper;
+      const settings = params.userSettings ?? await readClaudeUserSettings({
+        claudeConfigDir: params.claudeConfigDir, signal: lifecycle.signal,
+      });
+      const command = settings.apiKeyHelper;
       if (command === undefined || command === null || command === '') return { status: 'absent' };
       if (typeof command !== 'string') {
         logger.warnFile('[claude-models] Invalid apiKeyHelper setting type; helper settings skipped');

@@ -182,12 +182,19 @@ export async function fetchAnthropicModels(
     : null;
   if (!gatewayLogin && !apiKey && !accessToken && !apiKeyHelperValue) return null;
 
+  const modelsUrl = resolveAnthropicModelsUrl(params.baseUrl);
+  if (!modelsUrl) return null;
+  const customGateway = new URL(modelsUrl).origin !== new URL(DEFAULT_ANTHROPIC_BASE_URL).origin;
   const fetchImpl = params.fetchImpl
     ?? (gatewayLogin ? createCertificatePinnedFetch(gatewayLogin.tlsCertificateSha256) : fetch);
   const headers: Record<string, string> = {
     'Accept': 'application/json',
     'anthropic-version': ANTHROPIC_VERSION,
-    'User-Agent': resolveClaudeCodeUserAgent(params.userAgent),
+    // This is Happier's catalog request, not a Claude inference request. Some gateways return
+    // Claude-compatibility aliases for a Claude-branded agent, unlike their native picker IDs.
+    // Keep the existing first-party/pinned-login client contract and explicit overrides intact.
+    'User-Agent': params.userAgent?.trim()
+      || (customGateway && !gatewayLogin ? 'happier-cli' : resolveClaudeCodeUserAgent()),
   };
   if (gatewayLogin) {
     headers['Authorization'] = `Bearer ${gatewayLogin.accessToken}`;
@@ -200,9 +207,6 @@ export async function fetchAnthropicModels(
   } else if (apiKey) {
     headers['x-api-key'] = apiKey;
   }
-
-  const modelsUrl = resolveAnthropicModelsUrl(params.baseUrl);
-  if (!modelsUrl) return null;
 
   try {
     return await withCatalogProbeLifecycle(params, async ({ signal }) => {

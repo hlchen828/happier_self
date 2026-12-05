@@ -23,6 +23,11 @@ import {
 } from '@/capabilities/probes/catalogProbeLifecycle';
 import { DEFAULT_ANTHROPIC_BASE_URL } from './fetchAnthropicModels';
 import { readClaudeApiKeyHelperCredential } from './readClaudeApiKeyHelperCredential';
+import { readClaudeUserSettings, type ClaudeModelUserSettings } from './readClaudeUserSettings';
+import { logger } from '@/ui/logger';
+import { findConnectedServiceChildSelection } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { parseExplicitSpawnEnvKeysFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
+import { CLAUDE_AUTH_ENV_KEYS } from '@/backends/claude/auth/claudeAuthEnvKeys';
 
 export type ClaudeModelProbeCredential =
   | Readonly<{
@@ -51,6 +56,7 @@ export type ClaudeProbeBinding = Readonly<{
 }>;
 
 const CLAUDE_PROBE_SERVICE_IDS = ['claude-subscription', 'anthropic'] as const;
+const CLAUDE_MODEL_AUTH_ENV_KEYS: ReadonlySet<string> = new Set([...CLAUDE_AUTH_ENV_KEYS, 'ANTHROPIC_BASE_URL']);
 
 function readNonBlankString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -199,6 +205,7 @@ export async function resolveClaudeModelProbeTarget(
   const processEnv = params.processEnv ?? process.env;
   let effectiveEnv: NodeJS.ProcessEnv = { ...processEnv };
   const profileId = readNonBlankString(params.profileId);
+  let hasProfileAuthOverrides = false;
   if (profileId) {
     if (!params.credentials || !params.accountSettings) return null;
     try {
@@ -213,16 +220,39 @@ export async function resolveClaudeModelProbeTarget(
         promptSecretFn: null,
         startedBy: 'daemon',
       });
+      hasProfileAuthOverrides = Object.keys(overlay.envOverlayExpanded).some((key) => CLAUDE_MODEL_AUTH_ENV_KEYS.has(key));
       effectiveEnv = { ...processEnv, ...overlay.envOverlayExpanded };
     } catch {
       return null;
     }
   }
 
+  const binding = resolveClaudeProbeBinding(params.connectedServices);
+  let userSettings: ClaudeModelUserSettings | undefined;
+  let userConfigDir: string | undefined;
+  // A selected Happier profile/account owns its endpoint and credential. Native defaults must
+  // not redirect that credential to a different user's gateway or substitute another account.
+  const hasRuntimeSelection = parseExplicitSpawnEnvKeysFromProcessEnv(effectiveEnv).some((key) => CLAUDE_MODEL_AUTH_ENV_KEYS.has(key))
+    || CLAUDE_PROBE_SERVICE_IDS.some((serviceId) => findConnectedServiceChildSelection(effectiveEnv, serviceId) !== null);
+  if (!hasProfileAuthOverrides && !binding && !hasRuntimeSelection && resolveClaudeSettingSources(params.accountSettings ?? {}).includes('user')) {
+    const claudeConfigDir = resolveConfiguredClaudeConfigDir({ env: effectiveEnv });
+    userConfigDir = claudeConfigDir;
+    try {
+      userSettings = await withCatalogProbeLifecycle(params, async ({ signal }) => readClaudeUserSettings({
+        claudeConfigDir, signal,
+      }));
+    } catch {
+      logger.warnFile('[claude-models] Native user settings unavailable; model discovery skipped');
+      return null;
+    }
+    // Native Claude applies an allowed user's settings.env over its inherited environment.
+    // Keep this per-probe: neither the daemon nor other sessions inherit the resulting values.
+    effectiveEnv = { ...effectiveEnv, ...userSettings.env };
+  }
+
   const baseUrl = normalizeExplicitBaseUrl(effectiveEnv);
   if (baseUrl === 'invalid') return null;
 
-  const binding = resolveClaudeProbeBinding(params.connectedServices);
   if (binding) {
     if (!params.credentials) return null;
     try {
@@ -249,7 +279,8 @@ export async function resolveClaudeModelProbeTarget(
   // then saved login. User settings eligibility comes from the same policy as native launch.
   if (resolveClaudeSettingSources(params.accountSettings ?? {}).includes('user')) {
     const helperKey = await readClaudeApiKeyHelperCredential({
-      claudeConfigDir: resolveConfiguredClaudeConfigDir({ env: effectiveEnv }),
+      claudeConfigDir: userConfigDir ?? resolveConfiguredClaudeConfigDir({ env: effectiveEnv }),
+      userSettings,
       env: effectiveEnv,
       cwd: params.cwd,
       timeoutMs: params.timeoutMs,
@@ -271,7 +302,7 @@ export async function resolveClaudeModelProbeTarget(
 
   // Saved logins come last, as in Claude Code. A claude.ai login only ever talks to the Anthropic
   // API, so it is never paired with an explicitly configured endpoint.
-  const claudeConfigDir = resolveConfiguredClaudeConfigDir({ env: effectiveEnv });
+  const claudeConfigDir = userConfigDir ?? resolveConfiguredClaudeConfigDir({ env: effectiveEnv });
   try {
     // Saved logins can wait on the macOS keychain, so they share the discovery deadline.
     return await withCatalogProbeLifecycle(params, async ({ signal }) => {

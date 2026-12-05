@@ -54,6 +54,18 @@ function okResponse(): Response {
 }
 
 describe('fetchAnthropicModels', () => {
+  it('keeps gateway model ids aligned with the native picker rather than requesting Claude-branded aliases', async () => {
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const header = new Headers(init?.headers).get('user-agent') ?? '';
+      const id = /claude/i.test(header) ? 'claude-compatibility-alias' : 'gateway-native-model';
+      return new Response(JSON.stringify({ data: [{ id, display_name: 'Gateway model' }] }));
+    };
+    const result = await fetchAnthropicModels({
+      baseUrl: 'https://gateway.example', accessToken: 'synthetic-gateway-auth', timeoutMs: 1_000, fetchImpl,
+    });
+    expect(result?.map(model => model.id)).toEqual(['gateway-native-model']);
+  });
+
   it('does not grant HTTP a fresh budget after credential preparation exhausts the probe deadline', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => okResponse());
     await expect(fetchAnthropicModels({ apiKey: 'key', timeoutMs: 5_000,

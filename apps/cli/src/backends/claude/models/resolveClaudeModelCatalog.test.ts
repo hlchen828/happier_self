@@ -106,6 +106,92 @@ describe('resolveClaudeModelCatalog', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('discovers native gateway Thinking using user settings env and stable picker identifiers', async () => {
+    await writeFile(join(configDir, 'settings.json'), JSON.stringify({ env: {
+      ANTHROPIC_BASE_URL: 'https://gateway.example',
+      ANTHROPIC_AUTH_TOKEN: 'native-user-settings-token',
+    } }));
+    const pickerModelId = 'gateway-sol';
+    fetchMock.mockImplementation(async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      // A real gateway may return different identifiers to a Claude-branded client.
+      const id = /claude/i.test(headers.get('user-agent') ?? '') ? 'compatibility-sol' : pickerModelId;
+      return new Response(JSON.stringify({ data: [{ id, display_name: 'GPT-6.2-Sol',
+        reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] }] }));
+    });
+    const result = await resolveClaudeModelCatalogResolution({ timeoutMs: 1_000 });
+    expect(result.source).toBe('dynamic');
+    expect(result.models.map(model => model.id)).toEqual([pickerModelId]);
+    expect(resolveClaudeEffortLevelsFromModelDescriptor(result.models[0])).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe('https://gateway.example/v1/models?limit=1000');
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer native-user-settings-token');
+    expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined();
+    expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+  });
+
+  it.each([
+    { sources: ['user'], expectedOrigin: 'https://native.example', expectedToken: 'native-token' },
+    { sources: ['project'], expectedOrigin: 'https://process.example', expectedToken: 'process-token' },
+    { sources: [], expectedOrigin: 'https://process.example', expectedToken: 'process-token' },
+  ])('matches native user-env precedence for allowed setting sources $sources', async ({ sources, expectedOrigin, expectedToken }) => {
+    await writeFile(join(configDir, 'settings.json'), JSON.stringify({ env: {
+      ANTHROPIC_BASE_URL: 'https://native.example', ANTHROPIC_AUTH_TOKEN: 'native-token',
+    } }));
+    process.env.ANTHROPIC_BASE_URL = 'https://process.example';
+    process.env.ANTHROPIC_AUTH_TOKEN = 'process-token';
+    fetchMock.mockResolvedValue(modelsResponse([{ id: 'native-model' }]));
+    const result = await resolveClaudeModelCatalogResolution({ timeoutMs: 1_000,
+      accountSettings: { claudeRemoteSettingSourcesV2: sources } });
+    expect(result.source).toBe('dynamic');
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe(`${expectedOrigin}/v1/models?limit=1000`);
+    expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${expectedToken}`);
+  });
+
+  it('does not load untrusted project env settings during native model discovery', async () => {
+    const { mkdir } = await import('node:fs/promises');
+    const workspace = join(configDir, 'workspace');
+    await mkdir(join(workspace, '.claude'), { recursive: true });
+    await writeFile(join(workspace, '.claude', 'settings.json'), JSON.stringify({ env: {
+      ANTHROPIC_BASE_URL: 'https://untrusted.example', ANTHROPIC_AUTH_TOKEN: 'untrusted-token',
+    } }));
+    await writeFile(join(configDir, 'settings.json'), JSON.stringify({ env: {
+      ANTHROPIC_BASE_URL: 'https://native.example', ANTHROPIC_AUTH_TOKEN: 'native-token',
+    } }));
+    fetchMock.mockResolvedValue(modelsResponse([{ id: 'native-model' }]));
+    const result = await resolveClaudeModelCatalogResolution({ cwd: workspace, timeoutMs: 1_000 });
+    expect(result.source).toBe('dynamic');
+    expect(String(fetchMock.mock.calls[0]![0])).toBe('https://native.example/v1/models?limit=1000');
+  });
+
+  it('executes a native apiKeyHelper with its user-configured environment without reloading another settings home', async () => {
+    await writeFile(join(configDir, 'settings.json'), JSON.stringify({
+      env: { ANTHROPIC_BASE_URL: 'https://native.example', MODEL_HELPER_CREDENTIAL: 'native-helper-key',
+        CLAUDE_CONFIG_DIR: join(configDir, 'not-a-second-settings-source') },
+      apiKeyHelper: process.platform === 'win32' ? 'echo %MODEL_HELPER_CREDENTIAL%' : 'printf "%s" "$MODEL_HELPER_CREDENTIAL"',
+    }));
+    fetchMock.mockResolvedValue(modelsResponse([{ id: 'native-helper-model' }]));
+    const result = await resolveClaudeModelCatalogResolution({ timeoutMs: 5_000 });
+    expect(result.source).toBe('dynamic');
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe('https://native.example/v1/models?limit=1000');
+    expect(new Headers(init?.headers).get('x-api-key')).toBe('native-helper-key');
+  });
+
+  it('does not reuse a native catalog after the configured credential changes', async () => {
+    const settingsPath = join(configDir, 'settings.json');
+    const settings = (token: string) => JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://native.example', ANTHROPIC_AUTH_TOKEN: token } });
+    await writeFile(settingsPath, settings('native-account-a'));
+    fetchMock.mockResolvedValueOnce(modelsResponse([{ id: 'account-a-model' }]));
+    const a = await resolveClaudeModelCatalogResolution({ timeoutMs: 1_000 });
+    await writeFile(settingsPath, settings('native-account-b'));
+    fetchMock.mockResolvedValueOnce(modelsResponse([{ id: 'account-b-model' }]));
+    const b = await resolveClaudeModelCatalogResolution({ timeoutMs: 1_000 });
+    expect(a.models.map(model => model.id)).toEqual(['account-a-model']);
+    expect(b.models.map(model => model.id)).toEqual(['account-b-model']);
+  });
+
   it('uses a successful response as membership authority and enriches matching rows without overriding API facts', async () => {
     process.env.ANTHROPIC_API_KEY = 'sk-ant-key';
     fetchMock.mockImplementation(async () => modelsResponse([

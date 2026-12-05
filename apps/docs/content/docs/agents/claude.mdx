@@ -265,6 +265,10 @@ The request goes directly to the issuing gateway over HTTPS and requires the TLS
 Claude Code pinned at sign-in. If the sign-in expires, Happier shows its built-in catalog until
 Claude Code refreshes the sign-in in a session. This behavior is not yet available in a released build.
 
+In the unreleased custom build, native model discovery also reads `env` from Claude's selected user `settings.json` when **Setting sources** includes user settings. Those native values override inherited environment values for discovery, without changing the daemon's environment. Explicitly configured profile authentication and connected accounts retain their existing endpoint and credential authority; native defaults do not redirect them. A default or prompt/model-only profile still uses native gateway settings when it has not supplied authentication or an endpoint. Discovery never reads project `env` settings without the native trust decision.
+
+Custom gateway catalog requests use Happier's client identity so gateways such as Magpie return the same model IDs as their native picker configuration rather than Claude-branded compatibility aliases. Inference requests, first-party catalog requests and certificate-pinned gateway sign-ins retain their existing behavior.
+
 In the unreleased custom build, a gateway such as Magpie can advertise reasoning levels for a model even if it does not return the standard Anthropic effort capability. With **Discover available models** on, Happier uses those advertised levels for the **Thinking** control on a compatible Claude Code runtime. The standard capability takes precedence when present, and Happier does not add levels the gateway did not advertise. The gateway and upstream model still determine how the requested level is applied.
 
 For the full user-facing MCP guide in Happier, see:
