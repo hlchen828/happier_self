@@ -76,6 +76,262 @@ Pinned sessions appear during the first paint of a long list rather than after
 you scroll, which is the point of pinning them. Archiving a session removes it
 from the pinned list and gives the pin quota back.
 
+## Session workbench
+
+In custom development builds, choose **Session workbench** at the bottom of
+the sessions list to see several sessions together. The longest waits for your
+input appear first. Other active sessions follow their latest meaningful
+progress. Machine heartbeats do not move a session up the list.
+
+If two sessions request permission to write to the same file on the same
+machine, both cards show a warning. This check covers pending Edit, Write and
+MultiEdit requests with a known absolute path. It does not lock the file.
+
+On a wide desktop window, choose one, two or three columns. Cards have equal
+heights: scroll inside a card for its latest result and request details, and
+scroll the workbench for more sessions. The normal session sidebar stays in
+place. Narrow windows and phones use one column.
+
+Select a status count to filter the cards. On a card, select the machine to
+see its sessions or the path to focus on that directory and machine. A `~`
+represents the home directory. Open **Details** on the same line to see the
+full session name, machine and path without changing the filter.
+
+**Review result** means the Agent
+reported a result. Check the output and any tests yourself before choosing
+**Review and archive**. Archiving a live session also requires stopping it.
+
+Each card keeps its own draft. In custom builds with the compact composer,
+start typing directly in the single line at the bottom of the card. It grows
+up to four lines, then scrolls within the field. Use the arrow to send, the
+chat icon to **View full conversation**, or the globe to open **Browser**
+when remote browsing is enabled and available for that session.
+
+Typing holds the current order so another session's update does not move the
+card you are editing. The next step you enter goes only to that session through
+its existing message delivery and resume behavior. Your existing prompt-history
+preference still applies; recalling a prompt does not send it.
+
+A card's supervision switch reports an acknowledged target-session grant, not a
+local preference. A relay or Agent without supervision support cannot enable
+it. Viewing results and sending your own messages do not require supervision.
+
+### Check sessions and review suggestions
+
+In custom builds with supervision enabled, open **Supervisor settings** and
+start the supervision agent on your own machine or a managed machine you
+can control. On a managed machine, only the account running the supervisor
+can check sessions or cancel a check. You can check sessions you manage on
+that machine once their keys are ready. In the workbench, select
+**Check sessions now**. Check the target list before confirming. With no
+selection the check covers eligible sessions under the current filters. On a
+managed machine this can include work in progress. On your own machine it
+covers sessions waiting for input, ready for review or marked as failed.
+Select individual cards to narrow the list. You can check stopped sessions
+without waking them.
+
+The check sends the listed status and available title or summary to the
+supervision model. It can incur model charges. It uses no tools and grants
+no control over a session. Cancel from the workbench while the check runs.
+If delivery is unclear, refresh the status before starting another check.
+
+Choose **Supervisor suggestions** for current recommendations. Each card shows
+the latest matching decision and its reason. **Use and edit** fills an empty
+draft. Review it before sending. Permission and question responses stay in
+the original request. **Ignore** hides this decision until you leave the
+workbench. The decision log remains available in supervisor settings.
+
+The counters overlap. A supervised session can still need your confirmation.
+The executed filter counts sessions whose latest matching decision was
+executed. The workbench can also flag a loaded final API error as failed even
+when the Agent reported that the turn finished.
+
+### Resume or take over several sessions
+
+Open **History** for stopped, unarchived sessions. Choose **Resume and prepare
+for takeover** on a compatible Claude session to resume it on its original
+machine in its original directory. To prepare several sessions, select their
+cards and choose **Prepare selected sessions**. Check each card for further
+steps. You may need to send a regular message to start the SDK or finish
+isolation. Preparation sends no message and grants no permissions.
+
+When the sessions are ready, choose **Take over selected sessions**. Check
+the supervisor and the eligible targets before confirming. Review each card
+for the outcome. A failed target does not undo other grants. Use the switch
+on an individual card to revoke supervision.
+
+### Teach the supervision agent
+
+In custom development builds with `sessions.supervision` enabled on the relay,
+open **Supervision agent** in settings. Select the machine and enable **Run in
+background**. Supervision requires an active, isolated Claude Agent SDK target
+with no settings sources or plugins and an explicit working directory. Confirm
+supervision on each target card or for an explicit selection.
+
+If the card offers **Prepare takeover**, confirm it and send a normal message
+to the session. Claude resumes without user or project settings, plugins or
+external MCP configuration. The change lasts until the session process restarts.
+Once the switch becomes available, confirm supervision separately. Other
+sessions keep their settings. Unified terminal sessions require a new session
+using the Claude Agent SDK.
+
+If startup fails, check the reason in **Supervision agent**. For an authentication
+failure, check the provider address and credentials on the selected machine.
+An isolated Claude launch can reuse the machine user’s model endpoint, token or
+API key, and model mappings without loading hooks or running credential helpers.
+An explicit provider connection or profile with its own endpoint needs its own
+credentials. Choosing a model alone does not supply them.
+
+If the relay cannot confirm the supervision chat, check the machine’s connection
+to the relay and restart supervision. Check the chat history before resending an
+instruction: the Agent may have acted even if its reply was not saved.
+
+For a managed session, choose the machine running that session. Wait for key
+access before enabling supervision. The machine and the session process need
+separate CLI support. Updating the daemon does not update an existing session.
+If the card reports that supervision is unavailable, finish any work in progress
+before restarting the session with an updated CLI. You can still chat normally.
+
+A managed machine runs one supervisor at a time. Switching machines stops your
+previous supervisor before starting the next one. A relay reconnect rechecks
+access. The updated daemon saves your settings encrypted on the managed machine.
+After a restart it checks your original access with the relay before starting a
+new supervisor, even when the app is closed. A new run can incur model charges.
+It does not resume a check, send a draft or take over the old targets. Confirm
+control again for any sessions you still want it to supervise.
+
+Turning supervision off or revoking access prevents automatic restart. If you
+lose access to the selected machine, turn off **Run in background** to clear
+the selection or choose another machine. The app checks with the relay before
+detaching the missing machine. An offline machine may still need to reconnect
+before it can acknowledge a stop.
+
+After an
+upgrade from a version that did not save these settings, choose **Restart
+supervision** once from the original account. Use the same control if a restart
+fails, after checking the connection and credentials. On managed machines, use the **Default**
+profile and credentials configured on the machine. Custom profiles belong to
+your account and are available only on machines signed in to that account.
+
+An administrator can stop another account’s supervisor. This does not grant
+access to that account’s private chat, decisions or proposed rules.
+
+Start with **Suggest only**. In **Chat with supervision agent**, try “When a
+component already exists, suggest reusing it unless it lacks an essential
+feature. Propose this as a project rule.” Chat instructions are temporary.
+Review the proposed condition, exception, scope and expiry before saving. A
+project rule matches an exact working directory, including the same path on
+other machines. Choose a single session instead if that would be too broad.
+
+Review the **Decision log** and use **Correct with a new rule** to teach a
+preference. A delivered instruction does not mean the target completed it.
+**Observe only** prevents interventions. **Act on matching rules** requires
+a current rule citation; **Act within permissions** allows judgment without
+one. Both depend on model judgment and preserve mandatory human review. The
+optional **Automatic action limit** counts attempts per target during the
+current supervision run. Restarting resets the count. The limit does not cap
+model costs. Happier blocks repeated sequences of identical follow-ups and
+repeat answers to the same request. Set a limit to cover loops where the Agent
+rephrases its messages.
+
+The supervisor can send conversational follow-ups, not slash commands. Revoking
+supervision blocks queued instructions that Happier has not yet submitted. It
+does not undo instructions already sent to the Agent.
+
+### View a remote page
+
+In custom development builds with `sessions.browser` enabled on the relay,
+open **Browser** in an active end-to-end encrypted session. Select **Connect to
+remote browser**. Chrome or Chromium must be available on the session machine.
+Here `localhost` refers to that environment, not the device you are using.
+Addresses from command output are suggestions, not verified running services.
+
+On a machine without a desktop login, the operator can set `HAPPIER_BROWSER_EXECUTABLE`
+in the daemon environment to the absolute path of a trusted Chrome Headless Shell.
+Keep that installation updated. If the configured file is missing or not executable,
+the daemon reports the browser as unavailable instead of launching desktop Chrome.
+
+You can connect to a browser you own. On a managed machine, administrators
+and members need machine key access and an encrypted session grant with admin
+and permission approval rights. A regular session share alone is not enough.
+
+Other authorized accounts can see the session’s browser, even in manual mode.
+Check who has access before entering sensitive information. To take over from
+another account, choose **Take control** and confirm the account shown. If
+control has changed, reconnect and check the current controller first.
+
+With the interactive client and daemon, a new browser lets this session’s authorized
+Agent see and operate pages by default, including signed-in pages. This is
+independent of supervision. The browser tool still requires a supported Agent
+with `bypassPermissions` or `yolo` permission mode. Older versions may start
+in manual mode. Check the control indicator before entering private information.
+
+In a new session with an updated CLI, ask the Agent to open a URL in the session
+browser. If you switch tabs or change control, the Agent may need to inspect the
+page again. Check the page before repeating an action that might have submitted a form.
+
+Choose **Take control** to withdraw the Agent’s access. If you’re the controller,
+clicking the page or navigating while AI control is enabled also takes control.
+Click a field to type or paste directly. Actions already submitted can still take
+effect. Reconnecting to an existing browser does not grant the Agent access again.
+
+Use the **More actions** menu to choose **Share view only** for screenshots without
+interaction, **Hand over to AI** to restore control, or **End browser** to close it.
+
+With an updated client and daemon, a link or button that opens a new window
+selects it as a tab in the same remote browser. This also works for an authorized
+Agent's click. When a sign-in window closes, Happier returns to the tab that
+opened it if that tab is still available. A site that tries to open a window
+without a user gesture may be blocked. Check the address before entering private
+information. If you see a sign-in page after submitting a form, check its result
+before submitting again.
+
+On clients and machines with browser recovery support, a website alert, confirmation,
+or text prompt appears in the browser panel. Check the site's origin before you
+respond. Only the human controller can answer. Happier doesn't confirm for you.
+
+If the picture stops updating, Happier tries to restore it. To interrupt a stuck
+action, take control and use the recovery action in **More actions**. This keeps
+the current tab and site data and doesn't resubmit your last action. Check the
+page before trying that action again. Ending the browser or restarting the machine's
+daemon closes temporary tabs and can require signing in again.
+
+### When a hidden browser closes
+
+Hiding the panel stops that viewer’s stream of images. It doesn’t revoke Agent
+access or close the tabs. In custom builds with idle cleanup, the daemon stops
+capturing frames and releases the cached image after five idle minutes. Websites
+can still run scripts. After **30 idle minutes** by default, the daemon closes
+that session’s tabs. Save unfinished work before leaving. Choose **End browser**
+to release the tabs immediately.
+
+Viewing the page on any device or using the browser through the Agent resets
+the timer. The countdown starts after the last browser request finishes. Chat
+alone and background website updates don’t count. If the browser expires,
+connect again and sign in if needed.
+
+The machine operator can set `HAPPIER_BROWSER_IDLE_TIMEOUT_MINUTES` in the
+daemon environment to `5`, `15`, `30`, or `60`. Set `0` to disable automatic
+closing while keeping the five-minute capture pause. An invalid value uses 30
+minutes. Restart the daemon to apply a change; restarting closes temporary tabs.
+
+### Share a browser login
+
+New browsers start with isolated site data by default. To reuse a sign-in, select
+**Join shared login** and confirm in each session on the same machine and Happier
+account. On managed machines only the administrator can use shared login,
+and other accounts cannot join that environment. If an isolated browser is already open, connect to it and choose **End
+browser** first. Each session keeps its own tabs and control settings.
+
+<Callout type="warn">
+  Shared sessions use the same cookies and site data. An Agent with browser access
+  in another participating session may see signed-in content or act as you. Taking
+  control in one session leaves the others' permissions unchanged.
+</Callout>
+
+**End browser** closes this session's tabs. Happier discards shared site data when
+the last participating session ends its browser or exits.
+
 ## Colors
 
 In development builds, you can give a project or a single session a color so
@@ -121,6 +377,31 @@ Agent's conversation and is separate from the Happier ID.
 
 You can also type `@` in the message composer and choose a session from the
 suggestions; `@session:` narrows the suggestions to sessions.
+
+## Archived sessions
+
+In development builds, the archive groups sessions by **machine → working
+folder**, with the most recently archived sessions first inside each folder.
+These are the actual checkout directories, not saved session folders or a
+worktree's main repository. Machines on different servers stay separate, even
+when their names match. Missing machine or path information is shown as unknown.
+
+Groups start expanded. Collapse a machine to hide all its folders, or a folder
+to hide only its sessions. Reopening a machine preserves the folder folds you
+made while on this screen, including as more sessions load.
+
+When **Hide inactive sessions** is enabled, open **Inactive and archived sessions**
+to find unpinned inactive sessions above the archive. Both sections group sessions
+by machine and working folder. Each inactive session shows when it was last
+active. Within each folder, the most recently active sessions appear first,
+followed by sessions with an unknown activity time. Collapsing a machine or
+folder in one section leaves the other section unchanged.
+
+Open, restore and delete use the existing session actions. Restoring or deleting
+refreshes the current server's archive from the first page. If loading a page
+fails, the sessions already shown remain available; use **Retry** to restart from
+the first page. This organization is development-only, not a claim that every
+released client or server has the new archive behavior.
 
 ## Deleting a session
 

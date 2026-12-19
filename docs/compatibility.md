@@ -1063,3 +1063,80 @@ Existing clients keep their original owner controls against the updated relay.
 This is source-contract evidence, not live old/new deployment certification. The
 updated app and relay are required for the newly available admin controls; no
 persisted-data migration or fleet-wide client rejection is introduced.
+
+### Managed browser and supervision RPCs (custom development)
+
+Older daemons such as `supervision.20261216.02` can answer a workbench
+inspection request with ordinary status. Clients require an explicit acceptance
+and report an unconfirmed check on any other response. Existing clients continue
+to read the original status and decision shapes. Inspection requires encrypted transport.
+The `inspection.20261216.03` daemon supports owned checks only. For managed
+checks and unattended recovery, update the relay and daemon together: the
+`workbench.20261215.02` relay lacks `supervision.managed.check.v1`. An absent
+or unverified response cannot authorize recovery or model dispatch. Existing
+managed installations need one explicit controller configuration after upgrade.
+Old unversioned managed decision journals cannot prove the original grant and
+are not imported. Before downgrading the daemon, disable supervision with the
+new daemon online and confirm the stop. Older daemons cannot retire its intent.
+Keep the relay's private session access and key distribution filters when reverting
+clients. Never pair a relay lacking these filters with a daemon that distributes
+every session key to every machine grant recipient. Stopping a supervisor leaves
+its private history in storage.
+
+The cancellable request ID is opt-in on the
+first detail page; older readers never receive the additional field. Plain
+hosts serve only status summaries, not private decisions or proposals.
+Resume and batch operations reuse the existing
+session RPCs and negotiate isolation per running target.
+
+The relay's `sessions.browser` and `sessions.supervision` bits do not promise a
+registered daemon or session handler. An older CLI can continue ordinary work.
+Missing RPC methods disable that operation only. Check connection and permissions
+separately. Upgrade the daemon for browser and supervisor hosting, and start a
+compatible target process for supervision. Do not infer target support from the
+daemon version. A browser registration without the actor-binding version is
+rejected rather than forwarding a managed request to a handler that cannot
+validate it. Managed controls require the updated relay, UI and CLI together.
+
+Supervision status and target GET negotiate `includeFailureReason` and
+`includeIsolation` independently. The `browser.20261216.09` CLI ignores these
+read options. Older UIs strictly parse the original responses, so newer CLIs
+omit both optional fields on legacy reads and presence updates. Only send
+`{prepareIsolation:true}` to a target advertising preparation. The relay uses
+the existing account-authorized SET method. Upgrading a daemon leaves older
+runners unchanged. Restart a target after finishing its work to use preparation.
+The restricted Claude supervisor needs Runtime Activity v2 and Pending Input v1.
+Without publisher confirmation it fails closed. A scoped `relay_unavailable`
+reason falls back to an unspecified failure on clients that ignore unknown codes.
+
+The interactive browser extends `daemon.browser.v1` without changing relay admission.
+The `workbench.20261215.02` UI ignores extra tab metadata and creates manual
+workspaces. Its daemon rejects `initialControl` as `forbidden` before opening;
+the interactive UI may retry only that open without the initial grant, keeping the
+same encrypted target and shared-login choice. Without tab `viewport` metadata,
+use the original 1280 × 800 aspect ratio and click, scroll, key and text commands.
+Retire that negotiation when the .02 daemon is no longer supported.
+
+The `browser.20261216.01` daemon does not support `recover` or `respondDialog`.
+Offer these human-only operations only with the new tab metadata; do not infer
+support from the relay flag. The .01 client strips unknown tab fields and cannot
+answer native JavaScript dialogs. Use an updated client to resolve them. Neither
+recovery nor dialog handling changes the encrypted envelope or relay registration.
+A daemon restart ends its temporary browser contexts, even on rollback.
+
+The `browser.20261216.03` daemon manages explicitly created tabs only. Automatic
+website windows need the updated daemon and a client that follows a selection
+change on `frame`. A cached `browser.20261216.02` UI may stop streaming on that
+revision change. Refresh the client and reconnect. No new relay method or grant
+is required. Old revisions still cannot direct input to a newly selected tab.
+
+The `browser.20261216.05` session runner expects the Agent to supply a revision
+for mutations. Updated session runners can supply it for the Agent, using the
+same daemon RPC and permission checks. Existing runners keep their loaded MCP
+tools across daemon upgrades. Start a new session to use the updated bridge.
+
+The `browser.20261216.07` daemon keeps hidden browsers until explicitly closed
+or the session ends. Daemons with idle cleanup use the existing `frame` reads
+and authenticated browser actions, including those from older clients. Expiry
+returns the existing `closed` error. Rolling back disables idle cleanup and, as
+with any daemon restart, does not restore temporary tabs.
