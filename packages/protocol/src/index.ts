@@ -1618,6 +1618,10 @@ export {
 } from './installables.js';
 export { applyInstallablePolicyOverride, resolveInstallablePolicy, type InstallablePolicyOverride } from './installablesPolicy.js';
 export { SOCKET_RPC_EVENTS, type SocketRpcEvent } from './socketRpc.js';
+export { SupervisionSettingsV1Schema, DEFAULT_SUPERVISION_SETTINGS_V1, SupervisionRuntimeStateV1Schema,
+  SupervisionExperienceRuleV1Schema, SupervisionDecisionV1Schema, findSupervisionConflicts,
+  type SupervisionExperienceRuleV1, type SupervisionDecisionV1,
+  type SupervisionSettingsV1, type SupervisionRuntimeStateV1 } from './account/settings/supervisionSettings.js';
 export type { SocketRpcTargetFailureV1 } from './socketRpc.js';
 export { SESSION_UPDATE_INTEREST_SOCKET_AUTH_FIELD, LIVE_TRANSCRIPT_DISABLED_SOCKET_AUTH_FIELD } from './socketSessionUpdateInterest.js';
 export * from './tools/structuredQuestionAnswersV1.js';
@@ -3837,3 +3841,5 @@ export {
   type SupporterKindV1,
   type SupporterRecordFactsV1,
 } from './plans/supporterV1.js';
+
+export * from './sessionBrowser.js';

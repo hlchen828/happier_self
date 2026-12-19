@@ -127,6 +127,8 @@ export const FeatureGatesSchema = lazySchema(() => z.object({
       agentSwitching: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
       folders: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
       drafts: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
+      browser: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
+      supervision: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
       usageLimitRecovery: FeatureGateSchema.optional().default(DEFAULT_GATE_DISABLED),
       handoff: z
         .object({
@@ -141,6 +143,8 @@ export const FeatureGatesSchema = lazySchema(() => z.object({
       agentSwitching: DEFAULT_GATE_DISABLED,
       folders: DEFAULT_GATE_DISABLED,
       drafts: DEFAULT_GATE_DISABLED,
+      browser: DEFAULT_GATE_DISABLED,
+      supervision: DEFAULT_GATE_DISABLED,
       usageLimitRecovery: DEFAULT_GATE_DISABLED,
       handoff: { enabled: false },
     }),

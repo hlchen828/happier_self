@@ -12,6 +12,7 @@ export const RPC_METHODS = {
   DAEMON_SPAWN_SESSION_RESOLVE: 'daemon.spawnSession.resolve',
   DAEMON_SPAWN_SESSION_ABANDON: 'daemon.spawnSession.abandon',
   DAEMON_EXECUTION_RUNS_LIST: 'daemon.executionRuns.list',
+  DAEMON_BROWSER: 'daemon.browser.v1',
   DAEMON_TERMINAL_ENSURE: 'daemon.terminal.ensure',
   DAEMON_TERMINAL_STREAM_READ: 'daemon.terminal.stream.read',
   DAEMON_TERMINAL_INPUT: 'daemon.terminal.input',
@@ -228,6 +229,7 @@ export type SocketRpcAuthorizationContext = SocketRpcSessionWriteAuthorizationCo
 const MAX_SOCKET_RPC_AUTHORIZATION_SESSION_ID_LENGTH = 512;
 
 const SOCKET_RPC_SESSION_WRITE_AUTHORIZATION_METHODS = new Set<string>([
+  RPC_METHODS.DAEMON_BROWSER,
   RPC_METHODS.STOP_SESSION,
   RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART,
   RPC_METHODS.SESSION_AGENT_TRANSITION,
@@ -319,6 +321,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_PERMISSION_RESPOND_LEGACY: 'permission',
   SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1: 'session.permission.respondToOccurrence.v1',
   SESSION_STRUCTURED_QUESTION_RESPOND_V1: 'session.structuredQuestion.respond.v1',
+  SESSION_USER_ACTION_ANSWER_V1: 'session.userAction.answer.v1',
   SESSION_USER_MESSAGE_SEND: 'session.userMessage.send',
   SESSION_PENDING_QUEUE_MATERIALIZE_NEXT: 'session.pendingQueue.materializeNext',
   SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1: 'session.pendingQueue.wakeCapability.v1.get',
@@ -362,7 +365,8 @@ export const SESSION_RPC_METHODS = {
 export function isDelegatedSessionApprovalRpcMethod(methodSuffix: string): boolean {
   return methodSuffix === SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY
     || methodSuffix === SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1
-    || methodSuffix === SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1;
+    || methodSuffix === SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1
+    || methodSuffix === SESSION_RPC_METHODS.SESSION_USER_ACTION_ANSWER_V1;
 }
 
 export function isRpcMethodNotFoundResult(value: unknown): value is { error: string; errorCode?: string } {

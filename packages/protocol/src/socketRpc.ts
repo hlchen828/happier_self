@@ -53,13 +53,98 @@ export const SocketRpcMemoryRootAuthorizationSchema = lazySchema(() => z.object(
   machineId: z.string().trim().min(1),
 }).strict());
 
+/** Minted by the relay. Machine credentials may exercise only an existing human delegation. */
+export const SocketRpcBrowserAuthorizationSchema = lazySchema(() => z.object({
+  v: z.literal(1),
+  accountId: z.string().min(1),
+  machineId: z.string().min(1),
+  sessionId: z.string().min(1),
+  role: z.enum(['owner', 'admin', 'member', 'machine']),
+  // Opaque session grant IDs change when a recipient loses and regains access.
+  grantIds: z.array(z.string().min(1)),
+}).strict());
+export type SocketRpcBrowserAuthorization = z.infer<typeof SocketRpcBrowserAuthorizationSchema>;
+
+/** Relay-derived origin. It is never read from encrypted/model-controlled params. */
+export const SocketRpcSupervisionAuthorizationSchema = lazySchema(() => z.discriminatedUnion('kind', [
+  z.object({ v: z.literal(1), kind: z.literal('account'), accountId: z.string().min(1),
+    machineGrant: z.object({ administrator: z.boolean(), createdAt: z.number().int().nonnegative() }).strict().optional(),
+  }).strict(),
+  z.object({ v: z.literal(1), kind: z.literal('supervisor'), accountId: z.string().min(1),
+    sessionId: z.string().min(1), runtimeId: z.string().min(1) }).strict(),
+]));
+export type SocketRpcSupervisionAuthorization = z.infer<typeof SocketRpcSupervisionAuthorizationSchema>;
+
+export const SUPERVISION_MANAGED_CHECK_RPC_METHOD = 'supervision.managed.check.v1';
+export const SUPERVISION_RUNTIME_BIND_RPC_METHOD = 'supervision.runtime.bind.v1';
+export const SUPERVISION_RUNTIME_VALIDATE_RPC_METHOD = 'supervision.runtime.validate.v1';
+export const SUPERVISION_RUNTIME_RELEASE_RPC_METHOD = 'supervision.runtime.release.v1';
+export const DAEMON_SUPERVISION_STATUS_RPC_METHOD = 'daemon.supervision.status.v1';
+export const DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD = 'daemon.supervision.configure.v1';
+
+// Negotiated on status: an ordinary status reply is never an inspection acknowledgement.
+const inspectionKey = () => ({ sessionId: z.string().min(1), runtimeId: z.string().min(1), requestId: z.string().uuid() });
+export const SupervisionInspectRequestV1Schema = lazySchema(() => z.object({
+  inspect: z.object({
+    ...inspectionKey(),
+    targets: z.array(z.object({
+      sessionId: z.string().min(1), machineId: z.string().min(1), project: z.string().nullable(),
+      status: z.enum(['pending', 'ready', 'failed']), summary: z.string(),
+    }).strict()).min(1).refine(rows => new Set(rows.map(row => row.sessionId)).size === rows.length),
+  }).strict(),
+}).strict());
+export type SupervisionInspectRequestV1 = z.infer<typeof SupervisionInspectRequestV1Schema>;
+export const SupervisionCancelInspectRequestV1Schema = lazySchema(() => z.object({
+  cancelInspect: z.object(inspectionKey()).strict(),
+}).strict());
+export type SupervisionCancelInspectRequestV1 = z.infer<typeof SupervisionCancelInspectRequestV1Schema>;
+
+/** Preserve strict v1 journal rows; the workbench correlates the original target order. */
+export function supervisionInspectDecisionId(requestId: string, index: number): string {
+  return `workbench.inspect:${requestId}:${index + 1}`;
+}
+
+/** The immutable create-session tag scopes managed key delivery, including historical replays. */
+export function privateSupervisionSessionTag(accountId: string, nonce: string): string {
+  return `supervision-private-v1:${encodeURIComponent(accountId)}:${nonce}`;
+}
+
+export function canReceiveSupervisionSession(tag: string, accountId: string): boolean {
+  return !tag.startsWith('supervision-private-v1:') || tag.startsWith(privateSupervisionSessionTag(accountId, ''));
+}
+
+export const SESSION_SUPERVISION_RPC_METHODS = {
+  GET: 'session.supervision.get.v1',
+  SET: 'session.supervision.set.v1',
+} as const;
+
+// Separate from enabled/disabled. A legacy target must reject preparation, never interpret it as a grant or revoke.
+export const SessionSupervisionPrepareV1Schema = lazySchema(() => z.object({ prepareIsolation: z.literal(true) }).strict());
+export const SessionSupervisionSetV1Schema = lazySchema(() => z.discriminatedUnion('enabled', [
+  z.object({ enabled: z.literal(false), supervisorSessionId: z.string().min(1).optional(), supervisorRuntimeId: z.string().min(1).optional() }).strict(),
+  z.object({ enabled: z.literal(true), supervisorSessionId: z.string().min(1), supervisorRuntimeId: z.string().min(1) }).strict(),
+]));
+export const SessionSupervisionStateV1Schema = lazySchema(() => z.object({
+  supported: z.boolean(),
+  enabled: z.boolean(),
+  // Returned only on an explicit capability read or preparation ACK. Legacy projections are strict.
+  isolation: z.enum(['available', 'pending']).optional(),
+  supervisorSessionId: z.string().nullable(),
+  supervisorRuntimeId: z.string().nullable(),
+  processingRequestIds: z.array(z.string()),
+  unavailableReason: z.enum(['execution_guard_unavailable', 'untrusted_launch_settings', 'working_directory_unavailable']).nullable().optional(),
+}).strict());
+export type SessionSupervisionStateV1 = z.infer<typeof SessionSupervisionStateV1Schema>;
+
 export type SocketRpcRequestPayload = Readonly<{
   method: string;
   params: unknown;
   requestId?: string;
   authorization?: SocketRpcAuthorizationContext;
   memoryAuthorization?: SocketRpcMemoryAuthorization;
+  browserAuthorization?: SocketRpcBrowserAuthorization;
   memoryRoot?: SocketRpcMemoryRoot;
+  supervisionAuthorization?: SocketRpcSupervisionAuthorization;
   transportResponseEnvelopeVersion?: 1;
 }>;
 

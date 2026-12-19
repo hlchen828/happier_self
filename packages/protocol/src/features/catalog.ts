@@ -213,6 +213,18 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['sessions'],
     representation: 'server',
   },
+  'sessions.browser': {
+    description: 'Encrypted remote Chromium for active sessions, available to owners and authorized managed accounts.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['sessions'],
+    representation: 'server',
+  },
+  'sessions.supervision': {
+    description: 'Account-scoped background supervision with target-owned grants and restricted execution.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['sessions'],
+    representation: 'server',
+  },
   'sessions.drafts': {
     description: 'Cross-device composer and new-session draft synchronization.',
     defaultFailMode: 'fail_closed',

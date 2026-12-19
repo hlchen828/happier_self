@@ -322,6 +322,209 @@ audience; Session Agent, MCP and Voice memory tools remain disabled. This
 contract does not claim installed-agent acceptance or general post-acknowledgement
 native-call readiness.
 
+### Background supervision (custom development)
+
+An owner or the current managed controller can request a one-shot check over the encrypted machine RPC
+`daemon.supervision.status.v1` with an `inspect` object containing `sessionId`,
+`runtimeId`, a UUID `requestId` and a `targets` array. Each entry carries its
+session and machine IDs, project path, status and summary. `cancelInspect`
+uses the same three request identifiers. Only `{accepted: true}` acknowledges
+admission. The private decision history publishes each result under action
+`workbench.inspect`, keyed by request ID and one-based target position. Public
+presence carries the revision alone. Neither message grants target access.
+On the first private history page, `details: true, includeInspection: true`
+negotiates `inspectionRequestId` while the caller’s check is cancellable. This
+allows a reopened workbench to cancel the original request even if admission
+was not acknowledged. Plain machines return the summary only.
+
+The `sessions.supervision` feature introduces account-authorized target control through
+`<sessionId>:session.supervision.get.v1` and `session.supervision.set.v1`. A successful
+receiver acknowledgement, not an account preference, establishes takeover. The target
+control owner binds the grant to the account, target, supervision session and runtime
+instance; stopping that instance or restarting the target control owner invalidates it.
+
+A daemon binds its supervision runtime through `supervision.runtime.bind.v1` and releases
+it through `supervision.runtime.release.v1`. The resulting credential uses a separate
+signing service: ordinary HTTP authentication does not accept it, and its socket can
+only invoke the restricted session message, permission-occurrence and user-action
+methods. The relay derives origin outside encrypted arguments and verifies current
+session access and runtime ownership. Targets revalidate that runtime through
+`supervision.runtime.validate.v1`, including at actual Claude tool admission; model text,
+client type, an action's `safe` label and rules are not authorization.
+
+An account can negotiate `includeIsolation: true` on the existing target GET.
+Only a target reporting `isolation: available` accepts the separate SET payload
+`{prepareIsolation:true}`. Its `pending` acknowledgment grants no actions. The
+next SDK launch uses isolated settings for this runner. A successful guard
+installation and a separate human-confirmed SET are still required.
+
+The supervisor waits for the session's Runtime Activity publisher registration
+before starting the SDK. It reports `starting` until the relay acknowledges a
+provider reply or successful turn record. Human instructions use the same Pending
+consumer as ordinary Claude sessions. A failed registration or unconfirmed message
+write reports `relay_unavailable`, not a provider login failure. Only scoped status requests with
+`includeFailureReason: true` may receive a `failureReason` code on failure.
+The daemon omits it from shared presence and never projects provider error text.
+
+The current target implementation is limited to an active, isolated Claude Agent SDK
+launch with no user/project settings sources or plugins and a known bounded working
+directory. File operations need explicit absolute paths; runtime/configuration/dependency
+paths, shell commands, wrappers and unknown risks remain human-owned. Other launch modes
+and unguarded execution-run or local/unified request owners are unavailable for takeover.
+Manual session operations remain available. This is source-level custom development,
+not a published or live-model-validated guarantee; no cross-restart grant persistence,
+failover or exactly-once delivery is provided.
+
+`supervisionSettingsV1` retains the original free-text guidance. Optional `experience`
+entries carry the user-confirmed version, prior snapshots, scope, condition, guidance,
+exception and optional expiry (UTC epoch milliseconds). Target identity comes from the
+supervised session, not the machine hosting the supervisor. Project scope is an exact
+path match, so the same path on different machines matches; use session scope for a
+single target. Neither preferences nor example cases confer permissions.
+
+The default `suggest` mode records a recommendation without sending it to the target;
+`observe` blocks intervention. `rules` requires the model to cite a current applicable
+rule and `autonomous` permits judgment without a citation. The runtime checks scope,
+expiry, exact-condition conflicts, the explicit target and the current context before
+forwarding to the restricted bridge. Natural-language relevance and exceptions remain
+model judgments, not security checks. A sent reply is not proof that work succeeded.
+`suggest_experience` and `suggest_rules` only propose edits for human confirmation.
+
+Within each run the supervisor counts automatic attempts per target, including
+failed dispatches. It keeps in-memory digests of trimmed follow-ups and blocks
+a message that would complete two consecutive copies of the same sequence.
+Approval attempts are deduplicated by the host-reviewed request ID and occurrence
+ID. Changing preferences preserves these checks and the current count. Suggested
+or blocked actions do not consume the budget.
+
+Machine state publishes lifecycle and an opaque `decisionRevision`, not rule proposals
+or case bodies. The owner requests details with `daemon.supervision.status.v1` and
+`{details:true}`. If the history exceeds the encrypted reply budget, send the returned
+`nextDecisionCursor` as `decisionCursor` with the same `decisionRevision` and
+`details:true`. Restart from the first page on revision change. The model's review
+context covers pending requests. The host pins the reviewed occurrence when answering;
+a reused request ID cannot silently redirect an approval. The supervised task input is
+not copied into the decision record;
+models must supply a non-sensitive summary and concise rationale. With account key
+material the supervisor keeps an encrypted local history scoped to relay, account and
+supervisor machine. Without keys, history is memory-only. Case search uses executed
+decisions for the same target, optional configured local embeddings, or keyword search
+without a local provider. History does not restore grants. Direct accounts use machine ownership. For managed machines the relay routes
+`daemon.supervision.configure.v1` and status requests to the machine identity,
+attaching the authenticated controller and current machine grant outside the
+ciphertext. The daemon separates public lifecycle from controller-only details.
+An administrator may replace the controller without inheriting private history.
+Managed targets and the supervising runtime must be on the same machine.
+Managed presence masks both runtime and session IDs. The private response
+requires the same controller and `MachineGrant.createdAt`. A machine-scoped
+socket uses `supervision.managed.check.v1` with `controllerAccountId` and
+`grantCreatedAt` before recovery and on access changes. For inspection it adds
+`inspection: { sessionId, runtimeId, targetSessionIds }` before model dispatch
+and before accepting suggestions. The relay checks the bound runtime, persisted
+machine ownership, unarchived targets and actual controller key/approval access
+as a set. Only `{ok:true,current:true}` admits the operation. Neither preferences
+nor target summaries are part of this check.
+Managed configuration is E2EE only: a disconnect, key change or unknown result
+must not replay the write via a fallback connection. Public presence is not
+an authorization to open a private supervision chat. The restricted supervisor
+socket receives RPC acknowledgements only. It joins dedicated revocation rooms
+and revalidates the issuer after joining. Release, replacement or issuer
+disconnect retires the runtime and disconnects its callers. The separate chat
+connection continues to use the session's normal access checks.
+Grant identity is per confirmation, including when the runtime is unchanged. The host
+marks supervised Pending inputs with a `supervision:` local ID. This marker requires a
+matching live in-memory grant for each provider input and cannot authorize a replay.
+Supervised follow-ups cannot invoke slash commands. The Claude SDK runner rechecks
+permission immediately before submitting input, including after a foreground turn has
+deferred it. A rejected follow-up leaves the active SDK prompt identity and model
+unchanged. A supervised approval stays bound to the grant that admitted it. Each
+recipient checks that grant before using the result, including concurrent waiters
+and callers receiving the cached decision.
+
+### Session browser (custom development)
+
+The `sessions.browser` gate controls `daemon.browser.v1`. The relay requires an active,
+unarchived E2EE session owned by the account of the exact machine. A delegated
+caller needs a ready managed machine grant and an encrypted admin share with
+approval rights. Ordinary shares do not qualify. Registration requires
+`browserAuthorizationVersion: 1` on that machine's socket. The relay forwards
+its authenticated actor and target independently of the encrypted payload. The
+daemon checks local liveness, session binding and control revision. When the
+returned `controllerAccountId` differs from the caller, `takeover` requires
+both `confirmControllerId` and the current revision. Visible clients request JPEG
+frames over encrypted machine RPC. Chromium uses a private debugging pipe.
+Only the machine operator selects a browser executable, via the daemon's
+`HAPPIER_BROWSER_EXECUTABLE` absolute path or, when unset, system discovery.
+Neither client nor Agent requests can supply this path.
+
+The daemon measures inactivity per session, not per Chrome process or shared
+login. Valid frame reads from any viewer and accepted human or Agent calls keep
+the workspace alive. The idle interval starts when the last request settles.
+Website activity and rejected stale input do not renew it. After five idle
+minutes the daemon stops the screencast and releases its cached frame; the next
+frame request restarts it. At the configured deadline (30 minutes by default),
+the daemon closes the workspace through the normal session-close path. A later
+request receives `closed` until a human opens the browser again. Only the last
+workspace releases Chromium. No panel-close message or polling job is needed.
+
+A new stream restores the active page's focus and committed viewport and can
+use a screenshot to seed the first frame. A viewer returns frame credit after
+decoding; the latest paint remains available to slower viewers. Recovery waits
+for pixels from the new revision before accepting new input. If a page action or
+navigation expects a paint and the stream stays silent through the next idle read,
+the daemon restarts the stream and takes a snapshot. Idle reads do not continually
+capture the screen. A missing Chromium reply expires at the socket heartbeat;
+late replies cannot complete another request. No input is automatically retried.
+
+A user-initiated website window becomes a tab only through its active opener
+in the same Chromium context. The daemon adopts the target Chromium created,
+preserving POST data and opener callbacks without replaying a navigation.
+Automatic selection and return rotate the opaque revision while retaining the
+controller and grant. An outstanding or late `frame` from the same control
+period can receive the new selection without pixels. Drop queued input, start
+a fresh stream and wait for paint. Stale actions are never retried. An Agent
+can request a new `snapshot` without specifying the old revision.
+
+Tabs advertise `recovery: true` and may report `recovering` or `unresponsive`.
+Only the controlling account's human client receives the active tab's JavaScript
+`dialog` (origin, type, message, optional prompt default and opaque id). A manual
+controller can issue `respondDialog` with the current revision, dialog id and
+explicit decision, or `recover` to interrupt work and reconnect the same tab
+without navigating or accepting dialogs. Both advance the revision. `close` can
+also interrupt busy work, but discards the session's tabs. These commands are
+not Agent actions.
+
+`open` reconnects an existing workspace or creates an isolated temporary context.
+Only a human owner or managed administrator can request `open` with
+`sharedLogin: true`. Other accounts cannot attach to this context. Participants on the same
+machine and account share one temporary browser context, including cookies and site
+storage. Each session keeps its own tabs, control and revision. Shared workspaces
+return `sharedLogin: true`. An existing isolated workspace returns `mode-conflict`
+when asked to join. The user must close it before switching.
+
+The `session_browser` MCP tool fixes the actor, target and machine outside model input.
+Only a supported unrestricted session can use it. The session bridge remembers the
+last observed revision across MCP requests for the same stdio caller. A new
+stdio caller cannot use the previous caller’s screenshot. After a main-frame
+navigation, the daemon rejects input against the previous document even when
+the active tab has not changed. A fast-start bridge cannot issue browser
+RPCs until attached to its real session. A first `navigate` can obtain a revision
+with an authorized snapshot. Other input needs an observation; a supplied revision
+must match it. The daemon still checks every mutation. Navigation (including
+history and reload), a selection change, a stale result or an uncertain outcome
+requires a new snapshot even with an explicit revision. The bridge never resends
+a mutation. The interactive UI sends
+`initialControl: 'agent'` on human `open`. The daemon applies this only while creating
+a workspace, binding the grant to the initiating controller. An attach never grants
+access. Omitting the field creates a manual workspace. Only the human controller
+can size the viewport. Pointer, wheel and shortcut commands are human-only;
+the MCP schema remains limited to page actions. The UI takes control before
+forwarding the controller's direct input when AI control is enabled.
+`agent-view` permits snapshots only; `agent` also permits page actions. Takeover and
+machine disconnect revoke access. They do not reverse an already submitted operation.
+Closing a browser or ending a session releases its tabs. The last member to leave
+disposes the context. A concurrent join after the last departure gets fresh storage.
+
 ## HTTP endpoints by area
 See `api.md` for the full HTTP endpoint catalog and auth flows.
 
