@@ -83,9 +83,7 @@ import type { DeferredApiSessionTarget } from '@/agent/runtime/startup/DeferredA
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
 import {
-    createBackendRunRuntimeActivityLifecycle,
     initializeBackendRunSession,
-    type BackendRunRuntimeActivityLifecycle,
 } from '@/agent/runtime/initializeBackendRunSession';
 import { createStartupMetadataOverrides } from '@/agent/runtime/createStartupMetadataOverrides';
 import type { PushNotificationClient } from '@/api/pushNotifications';
@@ -111,9 +109,7 @@ import {
 import { prepareClaudeUnifiedTerminalInitialMode } from './startup/prepareUnifiedTerminalInitialMode';
 import { buildClaudeAgentState } from '@/backends/claude/localControl/buildClaudeAgentState';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
-import type { SessionRuntimeActivityContributionHandle } from '@/session/runtimeActivity/types';
-import type { RuntimeActivityApplicability } from '@/session/runtimeActivity/types';
-import { createClaudeProviderRuntimeActivityBindingOwner } from './providerActivity/createClaudeProviderRuntimeActivityAdapter';
+import { createClaudeBackendRunRuntimeActivityLifecycle } from './providerActivity/createClaudeBackendRunRuntimeActivityLifecycle';
 import { createPendingFirstInputCommitter } from '@/daemon/spawn/pendingFirstInput';
 
 function routeClaudeSessionHookAtCallerBoundary(params: Readonly<{
@@ -200,50 +196,6 @@ async function runClaudeStartupPhase<T>(
         });
         throw error;
     }
-}
-
-type ClaudeBackendRunRuntimeActivityLifecycle = Readonly<{
-    lifecycle: BackendRunRuntimeActivityLifecycle;
-    activateProviderRuntime: (() => Promise<Readonly<{
-        providerTasks: SessionRuntimeActivityContributionHandle;
-        isCurrentRuntime: () => boolean;
-    }>>) | null;
-}>;
-
-async function createClaudeBackendRunRuntimeActivityLifecycle(
-    runtimeActivityApplicability: RuntimeActivityApplicability,
-): Promise<ClaudeBackendRunRuntimeActivityLifecycle> {
-    let providerTasks: SessionRuntimeActivityContributionHandle | null = null;
-    const baseLifecycle = await createBackendRunRuntimeActivityLifecycle({
-        runtimeActivityApplicability,
-        ...(runtimeActivityApplicability === 'supported'
-            ? {
-                configureAgentRuntime: (contributionHandle: SessionRuntimeActivityContributionHandle) => {
-                    providerTasks = contributionHandle;
-                },
-            }
-            : {}),
-        resolvePublisher: (sessionClient) => sessionClient.getRuntimeActivitySnapshotPublisher?.() ?? null,
-    });
-    if (runtimeActivityApplicability === 'supported' && !providerTasks) {
-        await baseLifecycle.dispose();
-        throw new Error('Claude runtime Activity contributors were not configured before sealing');
-    }
-    const bindingOwner = providerTasks
-        ? createClaudeProviderRuntimeActivityBindingOwner(providerTasks)
-        : null;
-    const lifecycle: BackendRunRuntimeActivityLifecycle = Object.freeze({
-        clientConfig: baseLifecycle.clientConfig,
-        attachSession: baseLifecycle.attachSession,
-        dispose: async () => {
-            bindingOwner?.invalidate();
-            await baseLifecycle.dispose();
-        },
-    });
-    return {
-        lifecycle,
-        activateProviderRuntime: bindingOwner ? bindingOwner.activate : null,
-    };
 }
 
 export async function runClaude(credentials: Credentials, options: StartOptions = {}): Promise<void> {

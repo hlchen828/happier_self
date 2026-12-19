@@ -20,8 +20,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     } }) + '\n');
   }
   if (message.type === 'user') {
+    if (process.env.HAPPIER_E2E_FAKE_CLAUDE_HANG) { process.stdin.resume(); setInterval(() => {}, 1000); return; }
     process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 'fixture-session',
-      result: 'command accepted', is_error: false, duration_ms: 1, duration_api_ms: 0, num_turns: 1,
+      result: process.env.HAPPIER_E2E_FAKE_CLAUDE_RESULT ?? 'command accepted', is_error: false, duration_ms: 1, duration_api_ms: 0, num_turns: 1,
       total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: {}, permission_denials: [] }) + '\n');
   }
 });
