@@ -148,6 +148,8 @@ export interface ResumeSessionOptions {
     attachMetadataIdentityPolicy?: SessionAttachMetadataIdentityPolicy;
     /** Optional explicit server scope for resume spawn routing. */
     serverId?: string;
+    /** Recheck a confirmed target at exact emission, after settings, service and route resolution. */
+    isCurrent?: () => boolean;
     /**
      * Optional: publish an explicit UI-selected permission mode at resume time.
      * Use only when the UI selection is newer than metadata.permissionModeUpdatedAt.
@@ -331,6 +333,9 @@ async function runResumeSession(
             serverId,
             timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
             ...(preferScopedMachineRpc ? { preferScoped: true } : {}),
+            ...(options.isCurrent ? { onIssued: () => {
+                if (!options.isCurrent?.()) throw new Error('Resume target changed');
+            } } : {}),
         }, {
             backendTarget,
             connectedServices: parsedConnectedServices,

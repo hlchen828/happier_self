@@ -28,6 +28,7 @@ export const PrimaryCircleIconButton = React.memo(
   (
     props: Readonly<{
       active: boolean;
+      accent?: boolean;
       disabled?: boolean;
       loading?: boolean;
       testID?: string;
@@ -52,10 +53,11 @@ export const PrimaryCircleIconButton = React.memo(
 
     const computedDisabled = Boolean(props.disabled || props.loading || !props.onPress);
     const primary = theme.colors.button?.primary;
-    const backgroundColor = props.active
+    const accented = props.active && props.accent;
+    const backgroundColor = accented ? theme.colors.text.link : props.active
       ? (primary?.background ?? theme.colors.surface.inset ?? theme.colors.surface.base)
       : (primary?.disabled ?? theme.colors.border.default);
-    const tintColor = primary?.tint ?? theme.colors.text.primary;
+    const tintColor = accented ? theme.colors.surface.base : primary?.tint ?? theme.colors.text.primary;
     const child = props.children;
     // App icons render SVGs or views. A text wrapper adds a baseline offset to SVGs on web.
     const content = React.isValidElement(child) && child.type === Icon
@@ -90,7 +92,7 @@ export const PrimaryCircleIconButton = React.memo(
             },
           ]}
         >
-          {props.active && primary?.gradient ? (
+          {props.active && !accented && primary?.gradient ? (
             <GradientSurface
               fallbackColor={backgroundColor}
               gradient={primary.gradient}

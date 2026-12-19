@@ -258,6 +258,13 @@ describe('SettingsView (runs entry)', () => {
         expect(routerPushSpy).toHaveBeenCalledWith('/runs');
     });
 
+    it('offers the supervision settings entry without claiming runtime availability', async () => {
+        const screen = await renderSettingsViewUnderTest();
+        expect(screen.findRowByTitle('supervision.title')).toBeTruthy();
+        await screen.pressRowByTitle('supervision.title');
+        expect(routerPushSpy).toHaveBeenCalledWith('/settings/supervision');
+    });
+
     it('includes a Transcript entry that routes to /settings/session/transcript', async () => {
         const screen = await renderSettingsViewUnderTest();
         expect(screen.findRowByTitle('settings.transcript')).toBeTruthy();

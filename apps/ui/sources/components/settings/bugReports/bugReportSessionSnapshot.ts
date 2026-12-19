@@ -3,7 +3,7 @@ type SessionLike = {
     createdAt?: number;
     updatedAt?: number;
     agent?: string;
-    machineId?: string;
+    machineId?: string | null;
     permissionMode?: string | null;
     modelMode?: string | null;
 };

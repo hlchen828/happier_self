@@ -18,6 +18,7 @@ import {
 import {
     buildInboxSessionState,
     buildInboxSessionSummary,
+    hasTerminalApiFailure,
     resolveNextInboxSessionStateFreshnessAtMs,
     type InboxSessionState,
 } from './buildInboxSessionState';
@@ -58,8 +59,10 @@ export function buildInboxSessionSourceSignature(session: Session): string {
         readNumber(session.pendingRequestObservedAt),
         readNumber(session.pendingBlockedCount),
         buildStableJsonSignature(session.lastRuntimeIssue),
+        session.machineId ?? '',
+        session.owner ?? '',
         session.accessLevel ?? '',
-        session.canApprovePermissions === true ? 1 : 0,
+        session.canApprovePermissions ?? '',
         buildStableJsonSignature(session.metadata),
         buildStableJsonSignature(session.agentState),
     ].join('\u001f');
@@ -154,14 +157,12 @@ function collectInboxSessionSourceBuckets(
                 sessionListViewDataByServerId[serverId] = [item];
             }
         }
-        // The session-list renderable is already the canonical, transcript-aware projection for
-        // a list member. Feeding the hydrated session beside it makes the shared Inbox builder
-        // discard that projection and rebuild it from metadata, agent state and messages just to
-        // answer the closed-surface boolean. Keep hydrated fallback work only for sessions that
-        // have no list projection; the focused Inbox model still consumes full session detail.
-        const hasProjectedListMember = byServerId !== undefined && byServerId.size > 0;
+        // The list projection omits the terminal answer. Only hydrate the exceptional case,
+        // and never import a different server's transcript for a matching bare session id.
+        const needsDetail = !byServerId?.size || (session?.serverId && hasTerminalApiFailure(state.sessionMessages[sessionId])
+            && [...byServerId.keys()].some(serverId => areServerProfileIdentifiersEquivalent(serverId, session.serverId)));
         buckets.set(sessionId, {
-            sessions: session && !hasProjectedListMember ? [session] : [],
+            sessions: session && needsDetail ? [session] : [],
             sessionListViewDataByServerId,
         });
     }

@@ -44,6 +44,7 @@ export type InboxReviewSessionEntry = Readonly<{
     sessionId: string;
     session: InboxAttentionSession;
     reason: InboxReviewReason;
+    apiFailure?: boolean;
 }>;
 
 export type InboxSessionState = Readonly<{
@@ -54,6 +55,7 @@ export type InboxSessionState = Readonly<{
         serverId: string | null;
         sessionId: string;
         session: InboxAttentionSession;
+        working?: boolean;
     }>>;
 }>;
 
@@ -232,6 +234,20 @@ function latestPendingRequestObservedAt(requests: readonly PendingPermissionRequ
     return latest;
 }
 
+// Gateways can finish a turn successfully at the transport layer with an API error as its answer.
+// Read just the loaded tail without materializing a transcript for every navigation badge.
+export function hasTerminalApiFailure(stored: StorageState['sessionMessages'][string] | undefined): boolean {
+    if (!stored) return false;
+    const ids = stored.messageIdsOldestFirst;
+    for (let i = ids.length - 1; i >= 0; i--) {
+        const message = stored.messagesById[ids[i]];
+        if (!message || message.kind === 'user-text') break;
+        if (message.kind !== 'agent-text' || message.isThinking) continue;
+        return /^\s*API Error:\s*[45]\d{2}\b/i.test(message.text);
+    }
+    return false;
+}
+
 function evaluateInboxSessionCandidate(params: Readonly<{
     entry: InboxSessionCandidateEntry;
     sessionMessagesById?: StorageState['sessionMessages'];
@@ -257,6 +273,9 @@ function evaluateInboxSessionCandidate(params: Readonly<{
         sessionKey: entry.key,
         nowMs: params.nowMs,
     });
+    const apiFailure = isHydrated && (placement.kind === 'ready' || (renderable.latestTurnStatus === 'completed'
+        && (placement.kind === 'none' || placement.kind === 'unread')))
+        && hasTerminalApiFailure(params.sessionMessagesById?.[entry.sessionId]);
     const runtimeInput = buildPendingInboxRuntimeInput({
         session: entry.session,
         pendingPermissions,
@@ -266,7 +285,8 @@ function evaluateInboxSessionCandidate(params: Readonly<{
         pendingPermissions,
         pendingUserActions,
         renderable,
-        placement,
+        apiFailure,
+        placement: apiFailure ? { ...placement, kind: 'failed' as const } : placement,
         runtimeInput,
     };
 }
@@ -275,11 +295,7 @@ export function buildInboxSessionState(input: BuildInboxSessionStateInput): Inbo
     const { sessions, sessionListViewDataByServerId, sessionMessagesById, nowMs } = normalizeBuildInboxSessionStateInput(input);
     const sessionsNeedingAttention: InboxSessionAttentionEntry[] = [];
     const candidates = collectInboxSessionEntries({ sessions, sessionListViewDataByServerId });
-    const sessionByKey = new Map(candidates.map((entry) => [entry.key, {
-        serverId: entry.serverId,
-        sessionId: entry.sessionId,
-        session: entry.session,
-    }] as const));
+    const sessionByKey = new Map<string, Omit<InboxSessionCandidateEntry, 'key'> & { working?: boolean }>();
 
     const reviewSessions: InboxReviewSessionEntry[] = [];
     const markAllReadTargets: SessionBulkActionTarget[] = [];
@@ -288,6 +304,12 @@ export function buildInboxSessionState(input: BuildInboxSessionStateInput): Inbo
             entry,
             sessionMessagesById,
             nowMs,
+        });
+        sessionByKey.set(entry.key, {
+            serverId: entry.serverId,
+            sessionId: entry.sessionId,
+            session: entry.session,
+            ...(evaluation?.placement.kind === 'working' ? { working: true } : {}),
         });
         if (!evaluation) continue;
         const {
@@ -314,9 +336,10 @@ export function buildInboxSessionState(input: BuildInboxSessionStateInput): Inbo
         // list projection already owns precedence between working, completion,
         // failure and raw unread state. Only terminal review placements belong here;
         // plain unread and working remain in the session list until a turn completes.
-        if (placement.kind !== 'ready' && placement.kind !== 'failed') continue;
-        reviewSessions.push({ ...entry, reason: placement.kind });
-        if (placement.kind === 'ready' && renderable.hasUnreadMessages === true) {
+        const reason = placement.kind;
+        if (reason !== 'ready' && reason !== 'failed') continue;
+        reviewSessions.push({ ...entry, reason, ...(evaluation.apiFailure ? { apiFailure: true } : {}) });
+        if (reason === 'ready' && renderable.hasUnreadMessages === true) {
             markAllReadTargets.push({
                 key: entry.key,
                 sessionId: entry.sessionId,

@@ -5,6 +5,8 @@ import {
     NotificationsSettingsV1Schema,
     buildSettingArtifacts,
     defineSettingDefinitions,
+    SupervisionSettingsV1Schema,
+    DEFAULT_SUPERVISION_SETTINGS_V1,
 } from '@happier-dev/protocol';
 import { z } from 'zod';
 
@@ -14,6 +16,12 @@ import {
 } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 
 export const ACCOUNT_WORKFLOW_SETTING_DEFINITIONS = defineSettingDefinitions({
+    supervisionSettingsV1: {
+        schema: SupervisionSettingsV1Schema,
+        default: DEFAULT_SUPERVISION_SETTINGS_V1,
+        description: 'Background supervision runtime preferences and user-confirmed long-term rules; never target authorization',
+        storageScope: 'account',
+    },
     preferredLanguage: {
         schema: z.string().nullable(),
         default: null,

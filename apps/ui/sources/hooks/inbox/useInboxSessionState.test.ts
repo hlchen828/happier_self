@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { StorageState } from '@/sync/store/types';
 import { buildInboxSessionSummary } from './buildInboxSessionState';
 
@@ -34,6 +36,20 @@ describe('buildInboxSessionSourceSignature', () => {
 });
 
 describe('createInboxSessionSummarySelector', () => {
+    it('keeps a loaded API failure visible in the projected inbox summary only on its own server', () => {
+        const session = createSessionFixture({ id: 'a', serverId: 'relay-a', seq: 4, lastViewedSessionSeq: 4,
+            latestTurnStatus: 'completed', latestTurnStatusObservedAt: 100, latestReadyEventSeq: 4, latestReadyEventAt: 100 });
+        const reply = { id: 'reply', kind: 'agent-text' as const, text: 'API Error: 502', createdAt: 99, seq: 4, localId: null };
+        const renderable = buildSessionListRenderableFromSession(session, [reply]);
+        const summary = (serverId: string) => createInboxSessionSummarySelector(100)({
+            sessions: { a: session }, sessionListRenderables: { a: renderable },
+            sessionMessages: { a: createSessionMessagesFixture({ messagesById: { reply }, messageIdsOldestFirst: ['reply'] }) },
+            sessionListViewDataByServerId: { [serverId]: [{ type: 'session', serverId, session: renderable }] },
+        } as unknown as StorageState);
+        expect(summary('relay-b').hasContent).toBe(false);
+        expect(summary('relay-a').hasContent).toBe(true);
+    });
+
     it('classifies list members from the existing renderable projection without rebuilding hydrated session detail', () => {
         const nowMs = 1_000_000;
         const session = createSessionFixture({

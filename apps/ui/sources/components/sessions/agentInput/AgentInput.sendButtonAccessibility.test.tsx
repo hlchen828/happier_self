@@ -263,6 +263,29 @@ vi.mock('@/sync/domains/sessionControl/configOptionsControl', () => ({
 }));
 
 describe('AgentInput (send button accessibility)', () => {
+    it('reports input focus and blur without submitting or changing another composer draft', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const onInputFocusChange = vi.fn();
+        const onSend = vi.fn();
+        const onChangeText = vi.fn();
+        const screen = await renderScreen(<AgentInput
+            sessionId="session-1"
+            value="Keep this draft"
+            placeholder="Type"
+            onChangeText={onChangeText}
+            onSend={onSend}
+            onInputFocusChange={onInputFocusChange}
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />);
+        const input = screen.root.findAll((node) => String(node.type) === 'MultiTextInput')[0];
+        await act(async () => { input.props.onFocus(); });
+        await act(async () => { input.props.onBlur(); });
+        expect(onInputFocusChange.mock.calls).toEqual([[true], [false]]);
+        expect(onSend).not.toHaveBeenCalled();
+        expect(onChangeText).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
     it('exposes available send choices to assistive technology and dismisses without changing the draft', async () => {
         const { AgentInput } = await import('./AgentInput');
         const { Popover } = await import('@/components/ui/popover');

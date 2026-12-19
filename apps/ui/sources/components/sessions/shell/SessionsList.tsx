@@ -2280,6 +2280,12 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         return (
             <ItemGroup style={styles.footerContainer}>
                 <Item
+                    testID="session-list-open-workbench"
+                    title={t('sessionWorkbench.title')}
+                    icon={<Icon name="grid-four" size={20} color={theme.colors.text.secondary} />}
+                    onPress={() => router.push('/session/workbench')}
+                />
+                <Item
                     title={hideInactiveSessions
                         ? t('sessionInfo.inactiveAndArchivedSessions')
                         : t('sessionInfo.archivedSessions')}

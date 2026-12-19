@@ -261,6 +261,13 @@ export const SettingsView = React.memo(function SettingsView() {
                 onPress={() => pushRoute('/settings/updates')}
             />
             <Item
+                testID="settings-supervision-row"
+                title={t('supervision.title')}
+                subtitle={t('supervision.subtitle')}
+                icon={<Icon name="robot" size={29} color={theme.colors.accent.blue} />}
+                onPress={() => pushRoute('/settings/supervision')}
+            />
+            <Item
                 title={t('settings.appearance')}
                 subtitle={t('settings.appearanceSubtitle')}
                 icon={<Icon name="palette" size={29} color={theme.colors.accent.indigo} />}

@@ -116,6 +116,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     isSending?: boolean;
     isStopping?: boolean;
     hasSendableContent: boolean;
+    accentSend?: boolean;
     canStop?: boolean;
     micPressHandler?: (() => void) | undefined;
     micActive: boolean;
@@ -135,6 +136,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     const sendMenuAnchorRef = React.useRef<View>(null);
     const [sendMenuOpen, setSendMenuOpen] = React.useState(false);
     const [sendTooltipOpen, setSendTooltipOpen] = React.useState(false);
+    const accentSend = props.accentSend && props.hasSendableContent && !props.disabled;
     const hasSendIntent = props.hasSendableContent || props.armedContinuationTarget != null;
     const sendMenuEnabled = props.hasSendableContent && !props.disabled && !props.isSending
         && !props.armedContinuationTarget && Boolean(props.sendMenuItems?.length);
@@ -239,6 +241,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
           <AgentInputSubmitShape>
             <PrimaryCircleIconButton
                 testID={props.testID}
+                accent={accentSend}
                 active={props.hasSendableContent || props.isSending || Boolean(props.micPressHandler) || showStopWhenEmpty}
                 loading={props.isSending || (showStopWhenEmpty && props.isStopping)}
                 disabled={disabled}
@@ -278,7 +281,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                     <Icon
                         name="arrow-up"
                         size={16}
-                        color={theme.colors.button.primary.tint}
+                        color={accentSend ? theme.colors.surface.base : theme.colors.button.primary.tint}
                         style={{ marginTop: Platform.OS === 'web' ? 2 : 0 }}
                     />
                 ) : props.micPressHandler ? (

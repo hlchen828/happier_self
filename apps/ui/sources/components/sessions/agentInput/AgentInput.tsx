@@ -3,7 +3,7 @@ import * as React from 'react';
 import { View, Platform, useWindowDimensions, ViewStyle, Pressable, ScrollView } from 'react-native';
 import { layout } from '@/components/ui/layout/layout';
 import { MultiTextInput, KeyPressEvent, type MultiTextInputSubmitBehavior } from '@/components/ui/forms/MultiTextInput';
-import { MULTI_TEXT_INPUT_BASE_FONT_SIZE } from '@/components/ui/forms/multiTextInputTypography';
+import { MULTI_TEXT_INPUT_BASE_FONT_SIZE, MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
 import {
     areActiveWordsEqual,
     areLiveInputTextStatusesEqual,
@@ -261,6 +261,8 @@ interface AgentInputProps {
     value: string;
     placeholder: string;
     onChangeText: (text: string) => void;
+    /** Multi-session surfaces keep the focused card stable while its composer is being edited. */
+    onInputFocusChange?: (focused: boolean) => void;
     sessionId?: string;
     onSend: (options?: AgentInputSendOptions) => void;
     sendMenuModes?: readonly MessageSendMode[];
@@ -431,6 +433,8 @@ interface AgentInputProps {
     envVarsCount?: number;
     onEnvVarsClick?: () => void;
     envVarsPopover?: AgentInputContentPopoverConfig;
+    /** Text-only hosts can put Send beside the input instead of rendering the toolbar. */
+    inlineSubmitMaxLines?: number;
     contentPaddingHorizontal?: number;
     panelStyle?: ViewStyle;
     maxWidthCap?: number | null;
@@ -699,6 +703,24 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     panelShadowGlass: {
         ...buildGlassCastShadowStyle(theme.colors.shadowLevels[4], theme.colors.glass.castShadow, true),
     },
+    inlinePanel: {
+        paddingTop: 0,
+        paddingBottom: 0,
+        paddingHorizontal: 0,
+        borderWidth: 1,
+        borderRadius: 12,
+        borderColor: theme.colors.border.strong,
+    },
+    inlinePanelFocused: { borderColor: theme.colors.text.link },
+    inlineRow: { flexDirection: 'row', alignItems: 'flex-end' },
+    inlineField: { flex: 1, minWidth: 0 },
+    inlineInput: {
+        minHeight: 40,
+        justifyContent: 'center',
+        paddingVertical: 9,
+    },
+    inlineText: { fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE, lineHeight: MULTI_TEXT_INPUT_BASE_LINE_HEIGHT },
+    inlineButton: { minHeight: 40, justifyContent: 'center' },
     inputContainer: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -1209,7 +1231,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             footerHeight: actionFooterHeightPx + composerAttentionHeightPx,
         });
     }, [actionFooterHeightPx, composerAttentionHeightPx, effectivePanelMaxHeight]);
-    const fallbackInputMaxHeight = props.inputMaxHeight ?? defaultInputMaxHeight;
+    const inlineSubmit = props.inlineSubmitMaxLines != null;
+    const inputPadding = inlineSubmit ? 0 : Platform.OS === 'web' ? 10 : 8;
+    const fontScale = useLocalSetting('uiFontScale');
+    const fallbackInputMaxHeight = props.inlineSubmitMaxLines != null
+        ? Math.ceil(props.inlineSubmitMaxLines * MULTI_TEXT_INPUT_BASE_LINE_HEIGHT * fontScale)
+        : props.inputMaxHeight ?? defaultInputMaxHeight;
     const minimumMeasuredPanelFixedChromeHeight = Platform.OS === 'web'
         ? actionFooterHeightPx
             + composerAttentionHeightPx
@@ -1734,6 +1761,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         setHistoryFlicksArmed(false);
         composerKeyboardLayoutForFocus?.setComposerInputFocused?.(true);
         setIsInputFocused(true);
+        props.onInputFocusChange?.(true);
         const focusedActiveWord = findActiveWord(
             inputStateRef.current.text,
             inputStateRef.current.selection,
@@ -1746,13 +1774,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             setHasAutocompleteTextInteraction(true);
         }
         messageHistory.warmup();
-    }, [composerKeyboardLayoutForFocus, messageHistory, props.autocompleteKinds]);
+    }, [composerKeyboardLayoutForFocus, messageHistory, props.autocompleteKinds, props.onInputFocusChange]);
 
     const handleComposerBlur = React.useCallback(() => {
         inputRef.current?.flushPendingTextChange?.();
         composerKeyboardLayoutForFocus?.setComposerInputFocused?.(false);
         setIsInputFocused(false);
-    }, [composerKeyboardLayoutForFocus]);
+        props.onInputFocusChange?.(false);
+    }, [composerKeyboardLayoutForFocus, props.onInputFocusChange]);
 
     const applyHistoryInputText = React.useCallback((next: string) => {
         const nextState = { text: next, selection: { start: next.length, end: next.length } };
@@ -3001,18 +3030,24 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             ref={composerAnchorRef}
             collapsable={false}
             testID="agent-input-composer-input-container"
-            style={[styles.inputContainer, props.minHeight ? { minHeight: props.minHeight } : undefined]}
+            style={[inlineSubmit ? styles.inlineInput : styles.inputContainer, props.minHeight ? { minHeight: props.minHeight } : undefined]}
             onLayout={(event) => {
                 updateNullableLayoutHeight(setInputContainerHeightPx, event.nativeEvent.layout.height);
             }}
         >
+            {/* Keep the padding clickable without exposing partial lines in the scrolling field. */}
+            {inlineSubmit && !props.disabled ? (
+                <Pressable accessible={false} focusable={false} tabIndex={-1}
+                    style={StyleSheet.absoluteFillObject} onPress={handleComposerFocusShortcut} />
+            ) : null}
             <MultiTextInput
                 ref={inputRef}
                 testID={props.sessionId ? AGENT_INPUT_TEST_IDS.sessionInput : AGENT_INPUT_TEST_IDS.newSessionInput}
-                textStyle={props.sessionId ? styles.sessionInputText : styles.newSessionInputText}
+                textStyle={inlineSubmit ? styles.inlineText : props.sessionId ? styles.sessionInputText : styles.newSessionInputText}
                 value={props.value}
-                paddingTop={Platform.OS === 'web' ? 10 : 8}
-                paddingBottom={Platform.OS === 'web' ? 10 : 8}
+                paddingTop={inputPadding}
+                paddingBottom={inputPadding}
+                paddingLeft={inlineSubmit ? 12 : undefined}
                 paddingRight={shouldReserveInputExpansionToggleSpace ? INPUT_EXPANSION_TOGGLE_INPUT_PADDING_RIGHT : undefined}
                 onChangeText={handleComposerTextChange}
                 placeholder={props.placeholder}
@@ -3142,6 +3177,26 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         </>
     );
 
+    const submitButton = (
+        <AgentInputSubmitButton
+            testID={props.sessionId ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
+            sessionId={props.sessionId}
+            submitAccessibilityLabel={props.submitAccessibilityLabel}
+            disabled={Boolean(props.disabled || props.isSendDisabled || props.isSending)}
+            isSending={props.isSending}
+            isStopping={isAborting}
+            hasSendableContent={hasSendableContent}
+            accentSend={inlineSubmit}
+            canStop={canStopFromComposer}
+            micPressHandler={micPressHandler}
+            micActive={micActive}
+            armedContinuationTarget={props.armedContinuationTarget ?? null}
+            onSend={handleSend}
+            sendMenuItems={sendMenuItems}
+            onStop={handleAbortPress}
+        />
+    );
+
     const renderActionRows = () => (
         <View style={styles.actionButtonsContainer}>
             <View
@@ -3170,22 +3225,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             {renderedActionControlNodes as any}
                         </View>
                     )}
-                    <AgentInputSubmitButton
-                        testID={props.sessionId ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
-                        sessionId={props.sessionId}
-                        submitAccessibilityLabel={props.submitAccessibilityLabel}
-                        disabled={Boolean(props.disabled || props.isSendDisabled || props.isSending)}
-                        isSending={props.isSending}
-                        isStopping={isAborting}
-                        hasSendableContent={hasSendableContent}
-                        canStop={canStopFromComposer}
-                        micPressHandler={micPressHandler}
-                        micActive={micActive}
-                        armedContinuationTarget={props.armedContinuationTarget ?? null}
-                        onSend={handleSend}
-                        sendMenuItems={sendMenuItems}
-                        onStop={handleAbortPress}
-                    />
+                    {submitButton}
                 </View>,
                 showSecondaryControlsRow ? (
                     actionBarShouldScroll ? (
@@ -3279,7 +3319,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 onLayout={(event) => {
                     updateNullableLayoutHeight(setRootHeightPx, event.nativeEvent.layout.height);
                 }}
-                style={[
+                style={inlineSubmit ? styles.innerContainer : [
                     styles.container,
                     { paddingHorizontal: props.contentPaddingHorizontal ?? (screenWidth > 700 ? 16 : 8) },
                 ]}
@@ -3496,6 +3536,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     style={[
                         styles.unifiedPanel,
                         isGlassComposer ? styles.unifiedPanelGlass : null,
+                        inlineSubmit && styles.inlinePanel,
+                        inlineSubmit && isInputFocused && styles.inlinePanelFocused,
                         props.panelStyle,
                         typeof effectivePanelMaxHeight === 'number' ? { maxHeight: effectivePanelMaxHeight } : null,
                     ]}
@@ -3519,7 +3561,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             </View>
                         </View>
                     ) : null}
-                    {Platform.OS === 'web' ? (
+                    {inlineSubmit ? (
+                        <View style={styles.inlineRow}>
+                            <View style={styles.inlineField}>{renderComposerInput()}</View>
+                            <View style={styles.inlineButton}>{submitButton}</View>
+                        </View>
+                    ) : Platform.OS === 'web' ? (
                         <>
                             {renderComposerAttentionRequests()}
                             <ScrollView

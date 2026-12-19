@@ -531,6 +531,16 @@ describe('SessionsList pinning + per-group ordering', () => {
         expect(row.props.rowModel.attentionStandingEnabled).toBe(false);
     });
 
+    it('opens the workbench from the sessions list without going through supervision settings', async () => {
+        const screen = await renderSessionsList();
+        const entry = expectPresent(
+            findTestInstanceByTypeContainingText(screen.root, 'Pressable', 'sessionWorkbench.title'),
+            'expected workbench entry',
+        );
+        await act(async () => { pressTestInstance(entry, 'expected workbench entry'); });
+        expect(routerPushSpy).toHaveBeenCalledWith('/session/workbench');
+    });
+
     it('renders the archived sessions footer on web and routes to archived sessions', async () => {
         const screen = await renderSessionsList();
 

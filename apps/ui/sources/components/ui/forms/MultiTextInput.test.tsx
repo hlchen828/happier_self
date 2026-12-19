@@ -72,17 +72,24 @@ describe('MultiTextInput', () => {
     });
 
     it('uses the caller textStyle font size as the scaled native input base', async () => {
-        localSettingState.uiFontScale = 1.25;
-
-        const { MultiTextInput } = await import('./MultiTextInput');
-        const tree = (await renderScreen(<MultiTextInput
-                    testID="composer-input"
-                    value=""
-                    textStyle={{ fontSize: 16 }}
-                    onChangeText={() => {}}
-                />)).tree;
-        const input = tree.findByType('TextInput' as any);
-        expect(flattenStyle(input.props.style).fontSize).toBe(20);
+        // AppTextInput delegates scaling to the browser on web. Exercise its native path here.
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        try {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+            localSettingState.uiFontScale = 1.25;
+            const { MultiTextInput } = await import('./MultiTextInput');
+            const tree = (await renderScreen(<MultiTextInput
+                testID="composer-input"
+                value=""
+                textStyle={{ fontSize: 16, lineHeight: 22 }}
+                onChangeText={() => {}}
+            />)).tree;
+            const input = tree.findByType('TextInput' as any);
+            expect(flattenStyle(input.props.style)).toMatchObject({ fontSize: 20, lineHeight: 27.5 });
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
     });
 
     it('derives the native return key type from submit behavior', async () => {
