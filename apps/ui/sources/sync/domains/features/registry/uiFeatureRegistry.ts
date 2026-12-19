@@ -360,6 +360,14 @@ export const UI_FEATURE_REGISTRY = {
             icon: { ioniconName: 'sparkles-outline', color: '#AF52DE' },
         },
     },
+    'sessions.browser': {
+        settingsToggle: undefined,
+        analytics: { trackPreference: false, trackEffective: false },
+    },
+    'sessions.supervision': {
+        settingsToggle: undefined,
+        analytics: { trackPreference: false, trackEffective: false },
+    },
     'memory.search': {
         settingsToggle: {
             showInSettings: true,

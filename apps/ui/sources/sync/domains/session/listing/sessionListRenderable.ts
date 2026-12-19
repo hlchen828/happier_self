@@ -55,6 +55,7 @@ export interface SessionListRenderableMetadata {
     sessionRepositoryV1?: SessionRepositoryV1 | null;
     /** Canonical Agent identity resolved before discarding full metadata evidence. */
     flavor?: string | null;
+    supervisionSessionV1?: true;
     directTranscriptPendingV1?: true;
     directSessionV1?: {
         v: 1;
@@ -96,6 +97,7 @@ export interface SessionListRenderableMetadata {
 
 export interface SessionListRenderableSession {
     id: string;
+    machineId?: Session['machineId'];
     seq: number;
     createdAt: number;
     updatedAt: number;
@@ -287,6 +289,7 @@ export function buildSessionListRenderableMetadata(metadata: Metadata | null | u
         machineId: typeof metadata.machineId === 'string' ? metadata.machineId : null,
         sessionRepositoryV1: readSessionRepositoryV1FromMetadata(metadata),
         flavor: resolveAgentIdFromSessionMetadata(metadata),
+        ...(metadata.supervisionSessionV1 === true ? { supervisionSessionV1: true } : {}),
         ...(metadata.directTranscriptPendingV1 === true ? { directTranscriptPendingV1: true } : {}),
         directSessionV1,
         readStateV1,
@@ -336,6 +339,7 @@ export function buildSessionListRenderableFromSession(
     const hasUnreadMessages = deriveSessionListRenderableHasUnreadMessagesFromSession(session, messages, aggregate);
     return {
         id: session.id,
+        machineId: session.machineId,
         seq: session.seq,
         createdAt: session.createdAt,
         updatedAt: session.updatedAt,
@@ -565,6 +569,7 @@ function areSessionListRenderableMetadataEqual(
         && (previous.machineId ?? null) === (next.machineId ?? null)
         && areSessionRepositoriesEqual(previous.sessionRepositoryV1, next.sessionRepositoryV1)
         && (previous.flavor ?? null) === (next.flavor ?? null)
+        && previous.supervisionSessionV1 === next.supervisionSessionV1
         && previous.directTranscriptPendingV1 === next.directTranscriptPendingV1
         && (previous.directSessionV1?.v ?? null) === (next.directSessionV1?.v ?? null)
         && (previous.directSessionV1?.providerId ?? null) === (next.directSessionV1?.providerId ?? null)
@@ -573,6 +578,13 @@ function areSessionListRenderableMetadataEqual(
         && (previous.readStateV1?.pendingActivityAt ?? null) === (next.readStateV1?.pendingActivityAt ?? null)
         && (previous.readStateV1?.updatedAt ?? null) === (next.readStateV1?.updatedAt ?? null)
         && (previous.hiddenSystemSession === true) === (next.hiddenSystemSession === true);
+}
+
+function sameSessionAccess(previous: SessionListRenderableSession, next: SessionListRenderableSession): boolean {
+    return (previous.machineId ?? null) === (next.machineId ?? null)
+        && (previous.owner ?? null) === (next.owner ?? null)
+        && (previous.accessLevel ?? null) === (next.accessLevel ?? null)
+        && (previous.canApprovePermissions ?? null) === (next.canApprovePermissions ?? null);
 }
 
 export function areSessionListRenderablesEqual(
@@ -613,9 +625,7 @@ export function areSessionListRenderablesEqual(
         && (previous.optimisticThinkingAt ?? null) === (next.optimisticThinkingAt ?? null)
         && (previous.resumingAt ?? null) === (next.resumingAt ?? null)
         && (previous.thinkingGraceUntil ?? null) === (next.thinkingGraceUntil ?? null)
-        && (previous.owner ?? null) === (next.owner ?? null)
-        && (previous.accessLevel ?? null) === (next.accessLevel ?? null)
-        && (previous.canApprovePermissions ?? null) === (next.canApprovePermissions ?? null)
+        && sameSessionAccess(previous, next)
         && (previous.hasPendingPermissionRequests ?? null) === (next.hasPendingPermissionRequests ?? null)
         && (previous.hasPendingUserActionRequests ?? null) === (next.hasPendingUserActionRequests ?? null)
         && (previous.pendingRequestObservedAt ?? null) === (next.pendingRequestObservedAt ?? null)
@@ -790,6 +800,7 @@ export function didSessionListRenderableEmbeddedListRowFieldsChange(
     // row-store overlays. Keep embedded list data structural/identity-focused
     // so live streaming does not republish the whole list array.
     if ((previous.metadataUnavailable === true) !== (next.metadataUnavailable === true)) return true;
+    if (!sameSessionAccess(previous, next)) return true;
     if (!areSessionListRenderableEmbeddedRowMetadataEqual(previous.metadata, next.metadata)) return true;
 
     return false;
@@ -809,6 +820,7 @@ function areSessionListRenderableEmbeddedRowMetadataEqual(
         && (previous.machineId ?? null) === (next.machineId ?? null)
         && areSessionRepositoriesEqual(previous.sessionRepositoryV1, next.sessionRepositoryV1)
         && (previous.flavor ?? null) === (next.flavor ?? null)
+        && previous.supervisionSessionV1 === next.supervisionSessionV1
         && previous.directTranscriptPendingV1 === next.directTranscriptPendingV1
         && (previous.directSessionV1?.v ?? null) === (next.directSessionV1?.v ?? null)
         && (previous.directSessionV1?.providerId ?? null) === (next.directSessionV1?.providerId ?? null)
@@ -979,6 +991,7 @@ export function didSessionListRenderableWarmCacheFieldsChange(
     if ((prevMeta?.machineId ?? null) !== (nextMeta?.machineId ?? null)) return true;
     if ((prevMeta?.flavor ?? null) !== (nextMeta?.flavor ?? null)) return true;
     if ((prevMeta?.hiddenSystemSession === true) !== (nextMeta?.hiddenSystemSession === true)) return true;
+    if (prevMeta?.supervisionSessionV1 !== nextMeta?.supervisionSessionV1) return true;
     if (prevMeta?.directTranscriptPendingV1 !== nextMeta?.directTranscriptPendingV1) return true;
     if ((prevMeta?.directSessionV1?.v ?? null) !== (nextMeta?.directSessionV1?.v ?? null)) return true;
     if ((prevMeta?.directSessionV1?.providerId ?? null) !== (nextMeta?.directSessionV1?.providerId ?? null)) return true;

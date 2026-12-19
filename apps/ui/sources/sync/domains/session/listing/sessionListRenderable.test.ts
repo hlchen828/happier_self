@@ -51,6 +51,14 @@ beforeEach(async () => {
     registerStorageStateReader(readStorageState);
 });
 
+it('keeps the relay binding separate from the metadata host and publishes binding-only changes', () => {
+    const initial = createSessionFixture({ machineId: 'bound', accessLevel: 'admin', canApprovePermissions: true });
+    const projected = buildSessionListRenderableFromSession(initial);
+    expect(projected).toMatchObject({ machineId: 'bound', accessLevel: 'admin', canApprovePermissions: true });
+    expect(areSessionListRenderablesEqual(projected, { ...projected, machineId: null })).toBe(false);
+    expect(buildSessionListRenderableFromSession(createSessionFixture()).machineId ?? null).toBeNull();
+});
+
 function buildRenderable(
     overrides: Partial<SessionListRenderableSession> & Pick<SessionListRenderableSession, 'id'>,
 ): SessionListRenderableSession {
@@ -209,6 +217,17 @@ describe('preserveSessionListRenderableStaleFields', () => {
         // its metadata, because that is what the row/array reuse checks upstream compare.
         expect(result).toBe(previous);
         expect(result.metadata).toBe(previous.metadata);
+    });
+
+    it('preserves the supervisor role, but not its controller, when refreshing a workbench row', () => {
+        const metadata = { path: '/repo', host: 'host' };
+        const previous = buildRenderable({ id: 's1', metadata: buildSessionListRenderableMetadata(createSessionFixture({ metadata }).metadata) });
+        const session = createSessionFixture({ metadata: { ...metadata, supervisionSessionV1: true, supervisionControllerAccountIdV1: 'private' } });
+        const next = { ...previous, metadata: buildSessionListRenderableMetadata(session.metadata) };
+        const updated = preserveSessionListRenderableStaleFields(previous, next);
+        expect(updated.metadata).toHaveProperty('supervisionSessionV1', true);
+        expect(updated.metadata).not.toHaveProperty('supervisionControllerAccountIdV1');
+        expect(areSessionListRenderablesEqual(previous, updated)).toBe(false);
     });
 
     it('takes the new metadata object when a field actually changed', () => {

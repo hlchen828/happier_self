@@ -126,6 +126,8 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
             },
             sessions: {
                 enabled: false,
+                browser: { enabled: false },
+                supervision: { enabled: false },
                 drafts: {
                     enabled: false,
                 },

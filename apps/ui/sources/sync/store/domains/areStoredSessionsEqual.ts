@@ -105,6 +105,7 @@ export function areStoredSessionsEqual(
         && (previous.permissionModeUpdatedAt ?? null) === (next.permissionModeUpdatedAt ?? null)
         && (previous.modelMode ?? null) === (next.modelMode ?? null)
         && (previous.modelModeUpdatedAt ?? null) === (next.modelModeUpdatedAt ?? null)
+        && (previous.machineId ?? null) === (next.machineId ?? null)
         && (previous.owner ?? null) === (next.owner ?? null)
         && (previous.accessLevel ?? null) === (next.accessLevel ?? null)
         && (previous.canApprovePermissions ?? null) === (next.canApprovePermissions ?? null)

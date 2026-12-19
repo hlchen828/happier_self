@@ -95,7 +95,7 @@ describe('serverFetch auth invalidation', () => {
         );
     });
 
-    it('retries idempotent requests once with refreshed credentials after invalidating a rejected token', async () => {
+    it.each([undefined, false])('respects retryWithFreshCredentials=%s after a rejected token', async retryWithFreshCredentials => {
         vi.doMock('@/sync/domains/server/serverRuntime', () => ({
             getActiveServerSnapshot: () => ({
                 serverId: 'server-a',
@@ -140,16 +140,16 @@ describe('serverFetch auth invalidation', () => {
             headers: {
                 Authorization: 'Bearer token-invalid',
             },
-        }, { includeAuth: false });
+        }, { includeAuth: false, retryWithFreshCredentials });
 
-        expect(resp.status).toBe(200);
+        expect(resp.status).toBe(retryWithFreshCredentials === false ? 401 : 200);
         expect(invalidateCredentialsTokenForServerUrl).toHaveBeenCalledTimes(1);
         expect(invalidateCredentialsTokenForServerUrl).toHaveBeenCalledWith(
             'http://localhost:3012',
             'token-invalid',
             { serverId: 'server-a' },
         );
-        expect(getCredentials).toHaveBeenCalledTimes(1);
-        expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/v1/account/profile')).toHaveLength(2);
+        expect(getCredentials).toHaveBeenCalledTimes(retryWithFreshCredentials === false ? 0 : 1);
+        expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/v1/account/profile')).toHaveLength(retryWithFreshCredentials === false ? 1 : 2);
     });
 });

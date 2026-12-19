@@ -28,7 +28,9 @@ import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErr
 import { isRetryOfKnownFailure } from '@/sync/runtime/connectivity/isRetryOfKnownFailure';
 import { isSocketIoAckTimeoutError } from '@happier-dev/protocol/rpcErrors';
 import { raceSocketIoAckTimeout } from '@/sync/runtime/socketIoAckTimeout';
-import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
+import { randomUUID } from '@/platform/randomUUID';
+import { requiresEncryptedMachineRpc } from '@/sync/encryption/machineEncryption';
+import { RPC_METHODS, type SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import { t } from '@/text';
 
 const STATIC_EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS =
@@ -441,23 +443,42 @@ class ApiSocket {
         },
     ): Promise<R> {
         const machineEncryption = this.encryption?.getMachineEncryption(machineId);
-        if (!machineEncryption) {
+        const browser = method === RPC_METHODS.DAEMON_BROWSER;
+        const sensitive = requiresEncryptedMachineRpc(method, params);
+        if (!machineEncryption || (sensitive && machineEncryption.mode !== 'e2ee')) {
             throw createRpcCallError({ error: t('errors.machineRpcDecryptionFailed'), errorCode: 'machine_rpc_context_unavailable' });
         }
-
+        // Socket.IO otherwise buffers inputs while disconnected. Never queue a sensitive
+        // operation or move it onto a new connection after asynchronous encryption.
+        const socket = this.socket;
+        const connectionId = socket?.id;
+        const checkConnectionBinding = () => {
+            if (sensitive && (!connectionId || !socket?.connected || socket !== this.socket || socket.id !== connectionId
+                || machineEncryption !== this.encryption?.getMachineEncryption(machineId))) {
+                throw new Error('Machine connection changed');
+            }
+        };
+        checkConnectionBinding();
+        const payload = await machineEncryption.encodeRpcPayload(params);
+        checkConnectionBinding();
         const result: any = await this.emitWithAck(
             SOCKET_RPC_EVENTS.CALL,
-            buildSocketRpcCallPayload({
-                method: `${machineId}:${method}`,
-                payload: await machineEncryption.encodeRpcPayload(params),
-                timeoutMs: options?.timeoutMs,
-                authorization: options?.authorization,
-            }),
+            {
+                ...buildSocketRpcCallPayload({
+                    method: `${machineId}:${method}`,
+                    payload,
+                    timeoutMs: options?.timeoutMs,
+                    authorization: options?.authorization,
+                }),
+                ...(browser ? { requestId: randomUUID() } : {}),
+            },
             options,
         );
 
         if (result.ok) {
-            return await machineEncryption.decodeRpcResult(result.result) as R;
+            const decoded = await machineEncryption.decodeRpcResult(result.result) as R;
+            checkConnectionBinding();
+            return decoded;
         }
         throw createRpcCallError({
             error: typeof result.error === 'string' ? result.error : 'RPC call failed',

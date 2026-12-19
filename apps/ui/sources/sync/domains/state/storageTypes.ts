@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SessionSupervisionStateV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { PermissionMode, ModelMode } from "@/sync/domains/permissions/permissionTypes";
 import { 
     CliUpdateFactsSchema,
@@ -335,6 +336,7 @@ export const MetadataSchema = z.preprocess((value) => {
 export type Metadata = z.infer<typeof MetadataSchema>;
 
 const AgentStateObjectSchema = z.object({
+    supervision: SessionSupervisionStateV1Schema.nullish().catch(undefined),
     controlledByUser: z.boolean().nullish(),
     localControl: z.object({
         attached: z.boolean().nullish(),
@@ -434,6 +436,8 @@ export type AgentState = z.infer<typeof AgentStateSchema>;
 
 export interface Session {
     id: string,
+    /** Relay-bound machine, independent of decrypted metadata. */
+    machineId?: string | null,
     serverId?: string,
     seq: number,
     /**

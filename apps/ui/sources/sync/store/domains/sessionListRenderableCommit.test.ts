@@ -86,6 +86,13 @@ describe('sessionListRenderableCommit', () => {
         })).toBe(true);
     });
 
+    it('replaces an embedded row when the relay grants or removes managed session access', () => {
+        const managed = makeRenderable('s1', { machineId: 'host', accessLevel: 'admin', canApprovePermissions: true });
+        for (const patch of [{ machineId: null }, { accessLevel: 'edit' as const }, { canApprovePermissions: false }]) {
+            expect(didSessionListRenderableEmbeddedListRowFieldsChange(managed, { ...managed, ...patch })).toBe(true);
+        }
+    });
+
     it('ignores read-state conflict timestamps that do not change list-row output', () => {
         const previous = makeRenderable('s1', {
             metadata: {

@@ -66,6 +66,8 @@ type ServerFetchOptions = Readonly<{
      */
     recoveryRead?: 'paged' | 'unbounded' | false;
     includeAuth?: boolean;
+    /** Disable for authorization decisions bound to the original caller's token. */
+    retryWithFreshCredentials?: boolean;
     /**
      * When `none`, perform a single direct `runtimeFetch` attempt without endpoint supervision.
      * Reachability gating is skipped by default. This is used by higher-level sync loops that implement their own
@@ -519,7 +521,7 @@ export async function serverFetch<T>(
             }
 
             // Only retry idempotent requests to avoid surprising duplication.
-            if (attempt !== 0 || (method !== 'GET' && method !== 'HEAD')) {
+            if (options.retryWithFreshCredentials === false || attempt !== 0 || (method !== 'GET' && method !== 'HEAD')) {
                 break;
             }
 

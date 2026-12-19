@@ -1,3 +1,5 @@
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD, DAEMON_SUPERVISION_STATUS_RPC_METHOD } from '@happier-dev/protocol/socketRpc';
 import { createRpcCallError, interpretRpcResult } from '@/sync/runtime/rpcErrors';
 import { t } from '@/text';
 import { decodePlainMachineStoredContent, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -6,6 +8,14 @@ import { MachineMetadata, MachineMetadataSchema } from '../domains/state/storage
 import { EncryptionCache } from './encryptionCache';
 import { Decryptor, Encryptor } from './encryptor';
 import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
+
+/** Page input, inspection requests and private supervision rules must never use the keyless machine transport. */
+export function requiresEncryptedMachineRpc(method: string, payload?: unknown): boolean {
+    if (method === DAEMON_SUPERVISION_STATUS_RPC_METHOD && payload && typeof payload === 'object') {
+        return 'inspect' in payload || 'cancelInspect' in payload;
+    }
+    return method === RPC_METHODS.DAEMON_BROWSER || method === DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD;
+}
 
 export const MACHINE_ENCRYPT_RAW_ATTRIBUTION_EVENTS = {
     metadataWrite: 'sync.encryption.machine.encryptRaw.metadataWrite',

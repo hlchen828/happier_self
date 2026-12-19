@@ -112,6 +112,8 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
         },
         sessions: {
             enabled: false,
+            browser: { enabled: false },
+            supervision: { enabled: false },
             drafts: {
                 enabled: false,
             },

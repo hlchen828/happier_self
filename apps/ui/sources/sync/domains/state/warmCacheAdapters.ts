@@ -117,6 +117,7 @@ function isSessionListCacheEntryMetadataUsable(entry: SessionListCacheEntryV1 | 
         || hasNonEmptyString(entry.host)
         || hasNonEmptyString(entry.machineId)
         || hasNonEmptyString(entry.flavor)
+        || entry.supervisionSessionV1 === true
         || entry.directTranscriptPendingV1 === true
         || entry.directSessionV1 != null
         || entry.hiddenSystemSession === true;
@@ -134,6 +135,7 @@ export function readSessionListRenderableMetadataFromCacheEntry(
         host: entry.host ?? null,
         machineId: entry.machineId ?? null,
         flavor: entry.flavor ?? null,
+        supervisionSessionV1: entry.supervisionSessionV1,
         directTranscriptPendingV1: entry.directTranscriptPendingV1,
         directSessionV1: entry.directSessionV1 ?? null,
         hiddenSystemSession: entry.hiddenSystemSession === true,
@@ -190,6 +192,7 @@ function areSessionListCacheEntriesEqual(
         && nextEntry.host === previousEntry.host
         && nextEntry.machineId === previousEntry.machineId
         && nextEntry.flavor === previousEntry.flavor
+        && nextEntry.supervisionSessionV1 === previousEntry.supervisionSessionV1
         && nextEntry.directTranscriptPendingV1 === previousEntry.directTranscriptPendingV1
         && areDirectSessionCacheEntriesEqual(nextEntry.directSessionV1, previousEntry.directSessionV1)
         && nextEntry.hiddenSystemSession === previousEntry.hiddenSystemSession
@@ -355,6 +358,9 @@ export function buildSessionListCacheEntryFromRenderable(
         host: preserveMetadata ? previousEntry.host ?? null : session.metadata?.host ?? null,
         machineId: preserveMetadata ? previousEntry.machineId ?? null : session.metadata?.machineId ?? null,
         flavor: preserveMetadata ? previousEntry.flavor ?? null : session.metadata?.flavor ?? null,
+        supervisionSessionV1: preserveMetadata
+            ? previousEntry.supervisionSessionV1
+            : session.metadata?.supervisionSessionV1,
         directTranscriptPendingV1: preserveMetadata
             ? previousEntry.directTranscriptPendingV1
             : session.metadata?.directTranscriptPendingV1,

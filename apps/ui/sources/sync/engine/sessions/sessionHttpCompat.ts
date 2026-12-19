@@ -192,6 +192,7 @@ function coerceLegacySessionRecord(raw: unknown): V2SessionRecord | null {
 
     return {
         id,
+        machineId: V2SessionRecordSchema.shape.machineId.safeParse(raw.machineId).data ?? null,
         seq,
         createdAt,
         updatedAt,

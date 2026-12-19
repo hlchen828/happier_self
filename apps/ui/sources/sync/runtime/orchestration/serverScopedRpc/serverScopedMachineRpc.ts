@@ -11,6 +11,7 @@ import { resolveServerScopedContext } from '@/sync/runtime/orchestration/serverS
 import { resolveScopedMachineEncryptionContext } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import {
     MACHINE_ENCRYPT_RAW_ATTRIBUTION_EVENTS,
+    requiresEncryptedMachineRpc,
     measureMachineEncryptRawAttribution,
     type MachineEncryptRawAttributionEventName,
 } from '@/sync/encryption/machineEncryption';
@@ -149,7 +150,7 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
                 if (exactIssuanceAttempted) {
                     throw error;
                 }
-                if (!shouldFallbackToScopedMachineRpc(error)) {
+                if (requiresEncryptedMachineRpc(params.method, params.payload) || !shouldFallbackToScopedMachineRpc(error)) {
                     throw error;
                 }
                 // The timeout wrapper cannot cancel encryption already in progress. Fence that
@@ -172,6 +173,9 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
             decryptEncryptionKey: (value) => context.encryption.decryptEncryptionKey(value),
         });
 
+        if (requiresEncryptedMachineRpc(params.method, params.payload) && machineEncryptionContext.mode !== 'encrypted') {
+            throw createRpcCallError({ error: 'Encrypted machine connection required', errorCode: 'machine_rpc_context_unavailable' });
+        }
         await context.encryption.initializeMachines(
             new Map([[context.machineId, machineEncryptionContext.mode === 'plain' ? null : machineEncryptionContext.dataKey]]),
             machineEncryptionContext.mode === 'plain' ? { plainMachineIds: new Set([context.machineId]) } : undefined,
@@ -235,7 +239,7 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
                 throw error;
             }
             const rpcErrorCode = readRpcErrorCode(error);
-            if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && attempt === 0) {
+            if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && attempt === 0 && !requiresEncryptedMachineRpc(params.method, params.payload)) {
                 await delay(250);
                 continue;
             }

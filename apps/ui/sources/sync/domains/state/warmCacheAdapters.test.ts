@@ -215,6 +215,12 @@ describe('warmCacheAdapters', () => {
         const rewrittenEntry = buildSessionListCacheEntryFromRenderable(hydratedRenderable, reloadedEntry);
 
         expect(rewrittenEntry).toBe(reloadedEntry);
+
+        const supervisor = buildSessionListCacheEntryFromRenderable({
+            ...hydratedRenderable,
+            metadata: { ...hydratedRenderable.metadata!, supervisionSessionV1: true },
+        }, reloadedEntry);
+        expect(buildSessionListRenderableFromCacheEntry(supervisor).metadata).toHaveProperty('supervisionSessionV1', true);
     });
 
     it('roundtrips session unread state through cache entries', () => {

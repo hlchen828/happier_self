@@ -164,6 +164,19 @@ afterEach(() => {
 });
 
 describe('warm first-paint session-list renderables', () => {
+    it('projects relay-bound managed access on first paint and hydration without trusting a cached metadata host', async () => {
+        const row = buildUnreadPlainRow();
+        const share = { accessLevel: 'admin' as const, canApprovePermissions: true };
+        const { firstPaintRenderable, hydratedRenderable } = await runSessionListSnapshot({
+            row: { ...row, machineId: 'bound', share },
+            cachedEntry: { ...buildWarmCacheEntry(), machineId: 'cached' },
+        });
+        for (const session of [firstPaintRenderable, hydratedRenderable]) {
+            expect(session).toMatchObject({ machineId: 'bound', ...share });
+            expect(session.metadata?.machineId).not.toBe('bound');
+        }
+    });
+
     it.each(['plain-row', 'existing-encrypted-session'] as const)(
         'prefers complete identity evidence from %s over a matching legacy cache flavor',
         async (source) => {

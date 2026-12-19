@@ -346,6 +346,7 @@ describe('session record coercion carries the server-materialized unread entry f
         // makes that class of omission fail instead of pass.
         const declaredFields = Object.keys(V2SessionRecordSchema.shape);
         const parsed = parseCompatSessionByIdResponse({ session: rawSessionRow({
+            machineId: 'relay-bound-host',
             meaningfulActivityAt: 25,
             archivedAt: null,
             encryptionMode: 'plain',
@@ -374,7 +375,7 @@ describe('session record coercion carries the server-materialized unread entry f
         }) });
         const coerced = parsed?.session;
 
-        expect(coerced).toBeDefined();
+        expect(coerced?.machineId).toBe('relay-bound-host');
         expect(declaredFields.length).toBeGreaterThan(20);
         const missing = declaredFields.filter((field) => !(field in (coerced as Record<string, unknown>)));
         expect(missing).toEqual([]);

@@ -351,6 +351,7 @@ function buildRenderableFromRowAndCache(
 
     return {
         id: row.id,
+        machineId: row.machineId,
         seq: row.seq,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
@@ -399,11 +400,17 @@ function buildRenderableFromRowAndCache(
     };
 }
 
+function hasCurrentSessionAccess(row: SessionListRow, current: SessionListRenderableSession | Session): boolean {
+    return (current.machineId ?? null) === (row.machineId ?? null)
+        && current.accessLevel === normalizeAccessLevel(row.share?.accessLevel)
+        && current.canApprovePermissions === (row.share?.canApprovePermissions ?? undefined);
+}
+
 function isCurrentRenderableCompleteForWarmHydration(
     row: SessionListRow,
     currentRenderable: SessionListRenderableSession | null | undefined,
 ): boolean {
-    if (!currentRenderable) return false;
+    if (!currentRenderable || !hasCurrentSessionAccess(row, currentRenderable)) return false;
     if (currentRenderable.seq < row.seq) return false;
     if (currentRenderable.updatedAt < row.updatedAt) return false;
     if (currentRenderable.metadataVersion < row.metadataVersion) return false;
@@ -467,7 +474,7 @@ function needsWarmHydration(params: {
     if (params.isRequiredHydrationRow) return true;
     const existingSession = params.existingSession;
     if (existingSession) {
-        if (canReuseDecryptedSessionPayload(row, existingSession)) {
+        if (hasCurrentSessionAccess(row, existingSession) && canReuseDecryptedSessionPayload(row, existingSession)) {
             return false;
         }
         return true;

@@ -145,6 +145,16 @@ describe('machineRpcWithServerScope', () => {
         getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a', serverUrl: 'https://server-a.example.test', generation: 1 });
         listServerProfilesSpy.mockReturnValue([{ id: 'server-b', serverUrl: 'https://server-b.example.test' }]);
         const { machineRpcWithServerScope } = await import('./serverScopedMachineRpc');
+        if (accountMode === 'plain') {
+            const { DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD, DAEMON_SUPERVISION_STATUS_RPC_METHOD } = await import('@happier-dev/protocol/socketRpc');
+            await expect(machineRpcWithServerScope({ machineId: 'machine-1', method: DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD,
+                payload: { rules: 'private' }, serverId: 'server-b' })).rejects.toMatchObject({ rpcErrorCode: 'machine_rpc_context_unavailable' });
+            for (const payload of [{ inspect: { targets: [] } }, { cancelInspect: { requestId: 'private' } }]) {
+                await expect(machineRpcWithServerScope({ machineId: 'machine-1', method: DAEMON_SUPERVISION_STATUS_RPC_METHOD,
+                    payload, serverId: 'server-b' })).rejects.toMatchObject({ rpcErrorCode: 'machine_rpc_context_unavailable' });
+            }
+            expect(emitWithAck).not.toHaveBeenCalled();
+        }
         const result = machineRpcWithServerScope({ machineId: 'machine-1', method: 'method-test', payload: { path: '/repo' }, serverId: 'server-b' });
         if (accountMode === 'e2ee') {
             await expect(result).rejects.toMatchObject({ rpcErrorCode: 'machine_rpc_context_unavailable' });

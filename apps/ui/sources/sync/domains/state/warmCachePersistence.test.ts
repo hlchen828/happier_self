@@ -90,6 +90,7 @@ describe('warmCachePersistence', () => {
                 host: 'mbp',
                 machineId: 'm1',
                 hiddenSystemSession: false,
+                supervisionSessionV1: true,
                 hasPendingPermissionRequests: false,
                 hasPendingUserActionRequests: true,
             },
@@ -100,6 +101,7 @@ describe('warmCachePersistence', () => {
                 sessionId: 's1',
                 metadataVersion: 2,
                 agentStateVersion: 3,
+                supervisionSessionV1: true,
                 name: 'Repo',
             }),
         });

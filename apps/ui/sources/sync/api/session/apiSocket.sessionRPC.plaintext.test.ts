@@ -1,3 +1,4 @@
+import { DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD, DAEMON_SUPERVISION_STATUS_RPC_METHOD } from '@happier-dev/protocol/socketRpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ioMock = vi.hoisted(() => vi.fn());
@@ -28,6 +29,82 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
         storageMock.getState.mockReset();
         beforeNativeEncrypt.mockReset();
         beforeNativeEncrypt.mockImplementation(async () => {});
+    });
+
+    it('encrypts a shared browser opt-in for the exact session and preserves a mode conflict', async () => {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { apiSocket } = await import('./apiSocket');
+        const { requestSessionBrowser } = await import('./browserApi');
+        const encryption = await Encryption.create(Uint8Array.from({ length: 32 }, () => 1));
+        await encryption.initializeMachines(new Map([['m1', Uint8Array.from({ length: 32 }, () => 2)]]));
+        const machine = encryption.getMachineEncryption('m1')!;
+        const command = { action: 'open', sharedLogin: true } as const;
+        const conflict = { ok: false, error: 'mode-conflict' };
+        const emitWithAck = async (_event: string, data: { params: string }) => {
+            expect(data).toMatchObject({ method: 'm1:daemon.browser.v1', requestId: expect.any(String),
+                authorization: { kind: 'session.write', sessionId: 's1' }, params: expect.any(String) });
+            expect(await machine.decryptRaw(data.params)).toEqual({ sessionId: 's1', source: 'user', command });
+            return { ok: true, result: await machine.encodeRpcPayload(conflict) };
+        };
+        const transport = apiSocket as unknown as { socket: unknown; encryption: unknown };
+        transport.socket = { connected: true, id: 'online', timeout: () => ({ emitWithAck }) };
+        transport.encryption = encryption;
+        await expect(requestSessionBrowser({ sessionId: 's1', machineId: 'm1', command, isCurrent: () => true })).resolves.toEqual(conflict);
+    });
+
+    it('connects manually to workbench.20261215.02 without repeating the AI grant or changing the login scope', async () => {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { apiSocket } = await import('./apiSocket');
+        const { requestSessionBrowser } = await import('./browserApi');
+        const encryption = await Encryption.create(new Uint8Array(32).fill(1));
+        await encryption.initializeMachines(new Map([['m1', new Uint8Array(32).fill(2)]]));
+        const machine = encryption.getMachineEncryption('m1')!;
+        const seen: unknown[] = [];
+        const emitWithAck = async (_event: string, data: { params: string }) => {
+            seen.push(await machine.decryptRaw(data.params));
+            // The .02 daemon rejects unknown open fields before creating a workspace.
+            const reply = seen.length === 1 ? { ok: false, error: 'forbidden' } : {
+                ok: true, sharedLogin: true, control: 'user', revision: 'r', controllerAccountId: 'owner',
+                activeTab: 't', tabs: [{ id: 't', title: '' }], url: 'about:blank',
+            };
+            return { ok: true, result: await machine.encodeRpcPayload(reply) };
+        };
+        const transport = apiSocket as unknown as { socket: unknown; encryption: unknown };
+        transport.socket = { connected: true, id: 'online', timeout: () => ({ emitWithAck }) };
+        transport.encryption = encryption;
+        const command = { action: 'open', sharedLogin: true, initialControl: 'agent' } as const;
+        await expect(requestSessionBrowser({ sessionId: 's1', machineId: 'm1', command, isCurrent: () => true })).resolves.toMatchObject({ control: 'user' });
+        expect(seen).toEqual([{ source: 'user', sessionId: 's1', command },
+            { source: 'user', sessionId: 's1', command: { action: 'open', sharedLogin: true } }]);
+    });
+
+    describe.each(['browser', 'supervision', 'inspection', 'cancelInspection'])('%s input', (kind) => {
+        it.each(['offline', 'reconnected', 'new-key', 'plaintext'] as const)('never queues or retargets input after %s', async (change) => {
+            const { Encryption } = await import('@/sync/encryption/encryption');
+            const { apiSocket } = await import('./apiSocket');
+            const { requestSessionBrowser } = await import('./browserApi');
+            const encryption = await Encryption.create(new Uint8Array(32).fill(1));
+            await encryption.initializeMachines(new Map([['m1', new Uint8Array(32).fill(2)]]),
+                change === 'plaintext' ? { plainMachineIds: new Set(['m1']) } : undefined);
+            const emit = vi.fn(async () => ({ ok: false }));
+            const socket = { connected: true, id: 'first', emitWithAck: emit, timeout: () => ({ emitWithAck: emit }) };
+            const transport = apiSocket as unknown as { socket: unknown; encryption: unknown };
+            transport.socket = socket;
+            transport.encryption = encryption;
+            beforeNativeEncrypt.mockImplementationOnce(async () => {
+                if (change === 'offline') socket.connected = false;
+                if (change === 'reconnected') socket.id = 'second';
+                if (change === 'new-key') await encryption.initializeMachines(new Map([['m1', new Uint8Array(32).fill(3)]]));
+            });
+            const request = kind === 'browser'
+                ? requestSessionBrowser({ sessionId: 's1', machineId: 'm1', revision: 'rev',
+                    command: { action: 'text', text: 'example' }, isCurrent: () => true })
+                : kind === 'cancelInspection' ? apiSocket.machineRPC('m1', DAEMON_SUPERVISION_STATUS_RPC_METHOD, { cancelInspect: { requestId: 'private' } }, { timeoutMs: 5000 })
+                : kind === 'inspection' ? apiSocket.machineRPC('m1', DAEMON_SUPERVISION_STATUS_RPC_METHOD, { inspect: { targets: [] } }, { timeoutMs: 5000 })
+                : apiSocket.machineRPC('m1', DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD, { rules: 'private' }, { timeoutMs: 5000 });
+            await expect(request).rejects.toThrow();
+            expect(emit).not.toHaveBeenCalled();
+        });
     });
 
     it('sends plaintext params when session encryptionMode is plain and session encryption is missing', async () => {
