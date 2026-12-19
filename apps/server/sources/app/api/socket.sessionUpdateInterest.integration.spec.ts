@@ -179,6 +179,7 @@ it('excludes opted-out sockets from live transcripts while delivering durable se
         const accountSockets = [...optsOut, ...receivesTranscript];
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: userId, metadata: '{}' } });
+        await db.session.create({ data: { id: sessionId, machineId, accountId: userId, tag: randomUUID(), metadata: '{}' } });
         const machine = makeSocket({ clientType: 'machine-scoped', machineId });
         await Promise.all([...accountSockets, machine].map(({ socket }) => open(socket)));
         const sessionUpdates = [`message:${sessionId}`, `activity:${sessionId}`];

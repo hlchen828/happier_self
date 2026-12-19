@@ -34,6 +34,8 @@ import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverF
 import { readMachineTransferFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readSessionScopedSocketBinding, resolveSessionScopedSocketBinding } from "./socket/sessionScopedBinding";
 import { createMachineSocketOwnershipRegistry } from "./socket/machineSocketOwnershipRegistry";
+import { attachSupervisorSocket, isSupervisorRuntimeCurrent, retireSupervisorRuntime } from './socket/supervisionSocketAuthorization';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { publishMachinePresenceSnapshot } from "@/app/presence/publishMachinePresenceSnapshot";
 import { describeLoggableError } from "@/utils/logging/describeLoggableError";
@@ -169,7 +171,12 @@ export function startSocket(app: Fastify) {
             return next(rejectSocket({ statusCode: 400, error: 'missing-machine-id' }));
         }
 
-        const verified = await auth.verifyToken(token);
+        const ordinary = await auth.verifyToken(token);
+        const supervisor = ordinary ? null : await auth.verifySupervisorToken(token);
+        if (supervisor && (clientType !== 'user-scoped' || !await isSupervisorRuntimeCurrent(io, supervisor))) {
+            return next(rejectSocket({ statusCode: 403, error: 'supervision-runtime-unavailable' }));
+        }
+        const verified = ordinary ?? (supervisor ? { userId: supervisor.accountId } : null);
         if (!verified) {
             return next(rejectSocket({ statusCode: 401, error: 'invalid-token' }));
         }
@@ -233,6 +240,7 @@ export function startSocket(app: Fastify) {
             socketData.sessionScopedBinding = binding.binding;
         }
 
+        if (supervisor) socketData.supervisor = supervisor;
         socketData.userId = verified.userId;
         socketData.clientType = clientType;
         socketData.clientPurpose = clientPurpose;
@@ -284,6 +292,36 @@ export function startSocket(app: Fastify) {
 
         if (!userId) {
             socket.disconnect();
+            return;
+        }
+        let userRpcListeners = rpcListeners.get(userId);
+        if (!userRpcListeners) {
+            userRpcListeners = new Map<string, Socket>();
+            rpcListeners.set(userId, userRpcListeners);
+        }
+        rpcHandler(userId, socket, userRpcListeners, rpcListeners, {
+            io,
+            redisRegistry: shouldEnableRedisAdapter ? { enabled: true, instanceId } : { enabled: false },
+            sessionPublisherPresence,
+        });
+        if (socketData.supervisor) {
+            // RPC acknowledgements only. Keep this socket out of local fanout, ordinary rooms,
+            // presence snapshots and all non-RPC handlers, including the separate chat channel.
+            socket.use((packet, next) => {
+                if (packet[0] === SOCKET_RPC_EVENTS.CALL || packet[0] === SOCKET_RPC_EVENTS.CANCEL) return next();
+                const acknowledge = packet[packet.length - 1];
+                if (typeof acknowledge === 'function') acknowledge({ ok: false, error: 'Forbidden' });
+                else next(new Error('Forbidden'));
+            });
+            incrementWebSocketConnection('user-scoped');
+            socket.once('disconnect', () => {
+                websocketEventsCounter.inc({ event_type: 'disconnect' });
+                decrementWebSocketConnection('user-scoped');
+            });
+            void attachSupervisorSocket(io, socket, socketData.supervisor).catch(error => {
+                socket.disconnect();
+                log({ module: 'websocket', error: describeLoggableError(error) }, 'Failed to attach supervisor socket');
+            });
             return;
         }
 
@@ -390,6 +428,7 @@ export function startSocket(app: Fastify) {
                 });
             }
             if (connection.connectionType === 'machine-scoped') {
+                retireSupervisorRuntime(socket);
                 const disconnectedMachineId = connection.machineId;
                 const disconnectedAt = Date.now();
                 void machineSocketOwnershipRegistry.releaseOwner({
@@ -434,18 +473,6 @@ export function startSocket(app: Fastify) {
 
         });
 
-        // Handlers
-        let userRpcListeners = rpcListeners.get(userId);
-        if (!userRpcListeners) {
-            userRpcListeners = new Map<string, Socket>();
-            rpcListeners.set(userId, userRpcListeners);
-        }
-        rpcHandler(userId, socket, userRpcListeners, rpcListeners, {
-            io,
-            // Cluster-aware RPC routing only works when a shared Socket.IO adapter is enabled.
-            redisRegistry: shouldEnableRedisAdapter ? { enabled: true, instanceId } : { enabled: false },
-            sessionPublisherPresence,
-        });
         usageHandler(userId, socket);
         const sessionBinding = connection.connectionType === "session-scoped"
             ? readSessionScopedSocketBinding(socket)

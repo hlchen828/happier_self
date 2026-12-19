@@ -18,6 +18,10 @@ export interface ActiveSocketRpcCancellation {
 
 export interface HappierSocketData {
     userId?: string;
+    supervisor?: import('@/app/auth/auth').SupervisorTokenClaims;
+    supervisionRuntime?: Readonly<{ sessionId: string; runtimeId: string; controllerAccountId?: string; grantCreatedAt?: number }>;
+    browserAuthorizationVersion?: 1;
+    supervisionMethods?: Record<string, 1>;
     /** The same active RPC owner used by cancellation, disconnect and terminal settlement. */
     activeRpcCalls?: Map<string, ActiveSocketRpcCancellation>;
     clientType?: "session-scoped" | "user-scoped" | "machine-scoped";

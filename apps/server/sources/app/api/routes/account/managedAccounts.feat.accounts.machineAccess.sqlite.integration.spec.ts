@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { io as connectSocket, type Socket as ClientSocket } from 'socket.io-client';
 import type { Server as SocketServer } from 'socket.io';
 import { startSocket } from '../../socket';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { privateSupervisionSessionTag, SOCKET_RPC_EVENTS, SUPERVISION_MANAGED_CHECK_RPC_METHOD, SUPERVISION_RUNTIME_BIND_RPC_METHOD, SUPERVISION_RUNTIME_RELEASE_RPC_METHOD } from '@happier-dev/protocol/socketRpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createFakeSocket, triggerSocketHandler } from '../../testkit/socketHarness';
 import { rpcHandler } from '../../socket/rpcHandler';
 import type { Socket as ServerSocket } from 'socket.io';
@@ -27,7 +27,7 @@ import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { createAccountContentPublicKeyBindingMessage } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
-import { eventRouter } from '@/app/events/eventRouter';
+import { buildAccountSettingsChangedUpdate, buildNewMessageUpdate, eventRouter } from '@/app/events/eventRouter';
 import { disableAccount } from '@/app/auth/accountDisable';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { enableAuthentication } from '../../utils/enableAuthentication';
@@ -218,6 +218,24 @@ describe('managed machine accounts (real SQLite and authenticated HTTP)', () => 
         const aliceSession = await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}`, headers: alice.headers });
         expect(aliceSession.statusCode).toBe(200);
         expect(openEnvelope(aliceSession.json<{ session: { dataEncryptionKey: string } }>().session.dataEncryptionKey, alice.content.secretKey)).toEqual(sessionKey);
+        let aliceSupervisorId: string | undefined;
+        // A legacy full-history republish may send all envelopes, including those for a private supervisor chat.
+        for (const [controller, peer] of [[{ ...administrator, headers: rootHeaders, id: root.id }, alice], [alice, { ...administrator, headers: rootHeaders, id: root.id }]] as const) {
+            const key = randomBytes(32);
+            const created = await app.inject({ method: 'POST', url: '/v1/sessions', headers: machineA.headers,
+                payload: { tag: `supervision-private-v1:${controller.id}:${randomUUID()}`, metadata: 'encrypted-supervisor', machineId: machineAId,
+                    dataEncryptionKey: envelope(key, machineA.content.publicKey) } });
+            const chatId = created.json<{ session: { id: string } }>().session.id;
+            if (controller.id === alice.id) aliceSupervisorId = chatId;
+            const recipients = [controller, peer].map(actor => ({ accountId: actor.id, dataEncryptionKey: envelope(key, actor.content.publicKey) }));
+            expect((await app.inject({ method: 'PUT', url: `/v1/machines/${machineAId}/keys`, headers: machineA.headers,
+                payload: { recipients: [], sessions: [{ sessionId: chatId, recipients }] } })).statusCode).toBe(200);
+            const chat = await app.inject({ method: 'GET', url: `/v2/sessions/${chatId}`, headers: controller.headers });
+            expect(chat.statusCode).toBe(200);
+            expect(openEnvelope(chat.json<{ session: { dataEncryptionKey: string } }>().session.dataEncryptionKey, controller.content.secretKey)).toEqual(Uint8Array.from(key));
+            expect((await app.inject({ method: 'GET', url: `/v2/sessions/${chatId}`, headers: peer.headers })).statusCode).toBe(404);
+            expect(await db.sessionShare.count({ where: { sessionId: chatId } })).toBe(1);
+        }
         const deniedSession = await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}`, headers: charlie.headers });
         expect(deniedSession.statusCode, deniedSession.body).toBe(404);
 
@@ -233,6 +251,18 @@ describe('managed machine accounts (real SQLite and authenticated HTTP)', () => 
         aliceSocket.on('ephemeral', (payload) => aliceActivity.push(payload));
         charlieSocket.on('ephemeral', (payload) => charlieActivity.push(payload));
         const daemon = await connect(machineA.token, 'machine-scoped', machineAId);
+        const controllerGrant = { controllerAccountId: alice.id, grantCreatedAt: readyGrants[0].createdAt.getTime() };
+        const bound = await daemon.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+            method: SUPERVISION_RUNTIME_BIND_RPC_METHOD, params: { ...controllerGrant, sessionId: aliceSupervisorId },
+        });
+        expect(bound).toMatchObject({ ok: true, runtimeId: expect.any(String) });
+        const inspect = (socket: ClientSocket) => socket.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+            method: SUPERVISION_MANAGED_CHECK_RPC_METHOD, params: { ...controllerGrant,
+                inspection: { sessionId: aliceSupervisorId, runtimeId: bound.runtimeId, targetSessionIds: [sessionId] } },
+        });
+        expect(await inspect(daemon)).toEqual({ ok: true, current: true });
+        expect(await inspect(aliceSocket)).toMatchObject({ ok: false });
+        const restricted = await connect(bound.token);
         const method = `${machineAId}:managed-test-read`;
         const registered = new Promise<void>((resolve) => daemon.once(SOCKET_RPC_EVENTS.REGISTERED, resolve));
         daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
@@ -281,6 +311,8 @@ describe('managed machine accounts (real SQLite and authenticated HTTP)', () => 
         const disconnected = new Promise<void>((resolve) => aliceSocket.once('disconnect', () => resolve()));
         expect((await app.inject({ method: 'DELETE', url: `/v1/machines/${machineAId}/grants/${alice.id}`, headers: rootHeaders })).statusCode).toBe(200);
         await disconnected;
+        await vi.waitFor(() => expect(restricted.connected).toBe(false));
+        expect(await inspect(daemon)).toEqual({ ok: true, current: false });
         const returnedAlice = await connect(alice.token);
         expect(await call(returnedAlice)).toMatchObject({ ok: false, error: 'Forbidden' });
         expect(await stop(returnedAlice)).toMatchObject({ ok: false, error: 'Forbidden' });
@@ -371,6 +403,88 @@ describe('managed machine accounts (real SQLite and authenticated HTTP)', () => 
         expect((await app.inject({ method: 'POST', url: '/v1/auth', payload: { ...expiredIdentity.body, inviteToken: expiresBeforeUse.token } })).statusCode).toBe(403);
         expect(await db.account.findUnique({ where: { publicKey: expiredIdentity.publicKey } })).toBeNull();
         expect((await db.managedAccountInvite.findUniqueOrThrow({ where: { id: expiresBeforeUse.id } })).consumedAt).toBeNull();
+    });
+
+    it.each(['owned', 'managed'])('isolates %s supervisor RPC sockets from account broadcasts and retires only the old runtime', async mode => {
+        const { auth } = await import('@/app/auth/auth');
+        const managed = mode === 'managed';
+        if (!managed) {
+            vi.stubEnv('HAPPIER_ADMIN_PUBLIC_KEY', undefined);
+            onTestFinished(() => { vi.unstubAllEnvs(); });
+        }
+        const owner = await db.account.create({ data: { publicKey: identity().publicKey, ...(managed ? { managedRole: 'machine' } : {}) } });
+        const controller = managed ? await db.account.create({ data: { publicKey: identity().publicKey, managedRole: 'member' } }) : owner;
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, managedIdentityAccountId: managed ? owner.id : null, metadata: 'encrypted' } });
+        const key = new Uint8Array(randomBytes(32));
+        const grant = managed ? await db.machineGrant.create({ data: { machineId, accountId: controller.id, dataEncryptionKey: key } }) : null;
+        const session = (tag: string) => db.session.create({ data: { accountId: owner.id, machineId, tag, metadata: 'encrypted' } });
+        const chat = await session(managed ? privateSupervisionSessionTag(controller.id, randomUUID()) : `supervision-${randomUUID()}`);
+        const target = await session(randomUUID());
+        await db.accessKey.create({ data: { machineId, accountId: owner.id, sessionId: target.id, data: 'encrypted' } });
+        if (managed) await db.sessionShare.create({ data: { sessionId: target.id, sharedByUserId: owner.id,
+            sharedWithUserId: controller.id, accessLevel: 'admin', canApprovePermissions: true, encryptedDataKey: key } });
+        const token = await auth.createToken(owner.id);
+        const viewer = await connect(await auth.createToken(controller.id));
+        const daemon = await connect(token, 'machine-scoped', machineId);
+        const publisher = await connect(token, 'session-scoped', machineId, target.id);
+        const chatPublisher = await connect(token, 'session-scoped', undefined, chat.id);
+        const method = `${target.id}:${SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND}`;
+        const registered = new Promise<void>(resolve => publisher.once(SOCKET_RPC_EVENTS.REGISTERED, resolve));
+        publisher.emit(SOCKET_RPC_EVENTS.REGISTER, { method, supervisionAuthorizationVersion: 1 });
+        await registered;
+        publisher.on(SOCKET_RPC_EVENTS.REQUEST, (request: { supervisionAuthorization: unknown }, ack: (value: unknown) => void) => {
+            ack(request.supervisionAuthorization);
+        });
+        const bind = async () => {
+            const result = await daemon.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method: SUPERVISION_RUNTIME_BIND_RPC_METHOD, params: { sessionId: chat.id,
+                    ...(grant ? { controllerAccountId: controller.id, grantCreatedAt: grant.createdAt.getTime() } : {}) },
+            });
+            expect(result).toMatchObject({ ok: true });
+            return { socket: await connect(result.token), runtimeId: result.runtimeId as string };
+        };
+        const release = (runtimeId: string) => daemon.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+            method: SUPERVISION_RUNTIME_RELEASE_RPC_METHOD, params: { sessionId: chat.id, runtimeId },
+        });
+        const first = await bind();
+        const leaked: string[] = [];
+        first.socket.on('update', update => leaked.push(update.body.t));
+        first.socket.on('ephemeral', event => leaked.push(event.type));
+        const broadcast = async (sid: string, userId: string, recipient: ClientSocket) => {
+            const received = new Promise<void>(resolve => recipient.once('update', update => {
+                expect(update.body).toMatchObject({ t: 'new-message', sid });
+                resolve();
+            }));
+            eventRouter.emitUpdate({ userId, recipientFilter: { type: 'all-interested-in-session', sessionId: sid },
+                payload: buildNewMessageUpdate({ id: randomUUID(), seq: 1, localId: null, createdAt: new Date(), updatedAt: new Date(),
+                    content: { t: 'encrypted', c: 'private' } }, sid, 1, randomUUID()) });
+            await received;
+        };
+        await broadcast(target.id, controller.id, viewer);
+        await broadcast(chat.id, owner.id, chatPublisher);
+        eventRouter.emitUpdate({ userId: controller.id, payload: buildAccountSettingsChangedUpdate(1, 1, randomUUID()) });
+        eventRouter.emitEphemeral({ userId: controller.id, recipientFilter: { type: 'user-scoped-only' },
+            payload: { type: 'activity', id: target.id, active: true, activeAt: 1 } });
+        // The successful RPC acknowledgement is an ordered barrier on the restricted connection.
+        const send = (socket: ClientSocket) => socket.timeout(5000).emitWithAck(SOCKET_RPC_EVENTS.CALL, { method, params: 'encrypted' });
+        expect(await send(first.socket)).toMatchObject({ ok: true, result: { kind: 'supervisor', accountId: controller.id,
+            sessionId: chat.id, runtimeId: first.runtimeId } });
+        expect.soft(leaked).toEqual([]);
+        expect.soft([...eventRouter.getConnections(controller.id) ?? []].some(c => c.socket.id === first.socket.id)).toBe(false);
+        expect(await release(first.runtimeId)).toEqual({ ok: true });
+        await broadcast(target.id, controller.id, viewer);
+        await vi.waitFor(() => expect(first.socket.connected).toBe(false));
+        expect(leaked).toEqual([]);
+        const second = await bind();
+        const successor = await bind();
+        await vi.waitFor(() => expect(second.socket.connected).toBe(false));
+        await release(second.runtimeId);
+        expect(await send(successor.socket)).toMatchObject({ ok: true, result: { runtimeId: successor.runtimeId } });
+        daemon.disconnect();
+        await vi.waitFor(() => expect(successor.socket.connected).toBe(false));
+        await broadcast(chat.id, owner.id, chatPublisher);
+        expect(viewer.connected).toBe(true);
     });
 
     it('does not submit a Redis-selected local target after its machine grant is revoked', async () => {

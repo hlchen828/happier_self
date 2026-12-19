@@ -22,6 +22,20 @@ describe("auth persistent token compatibility", () => {
         vi.resetModules();
     });
 
+    it("never admits a supervision credential as an ordinary account credential", async () => {
+        applyEnvValues({ HANDY_MASTER_SECRET: MASTER_SECRET, AUTH_TOKEN_CACHE_MAX_ENTRIES: "0" });
+        const { auth } = await import("./auth");
+        await auth.init();
+        // An account token with role extras is not a restricted identity: all current APIs accept it.
+        const token = await auth.createToken("supervision-account", { kind: "supervisor", sessionId: "supervisor" });
+        await expect(auth.verifyToken(token)).resolves.toBeNull();
+        const claims = { accountId: 'supervision-account', sessionId: 'supervisor', runtimeId: 'runtime', issuerSocketId: 'daemon-socket', machineId: 'machine' };
+        const restricted = await auth.createSupervisorToken(claims);
+        await expect(auth.verifyToken(restricted)).resolves.toBeNull();
+        await expect(auth.verifySupervisorToken(restricted)).resolves.toEqual(claims);
+        await expect(auth.verifySupervisorToken(token)).resolves.toBeNull();
+    });
+
     it("keeps attempt-0 as the only signing key while accepting historical Node and Bun tokens", async () => {
         applyEnvValues({
             HANDY_MASTER_SECRET: MASTER_SECRET,

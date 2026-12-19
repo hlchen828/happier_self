@@ -1,6 +1,6 @@
 import { Server } from "socket.io";
 import { RELEASED_CONNECTED_SERVICE_IDS, readConnectedServiceReaderSupport } from "@happier-dev/protocol";
-import { CURRENT_CONNECTED_SERVICE_READER_ROOM, getSessionUpdateTargets, getSocketRooms, RELEASED_CONNECTED_SERVICE_READER_ROOM, type SocketFanoutTarget } from "../api/socketRooms";
+import { CURRENT_CONNECTED_SERVICE_READER_ROOM, getSessionUpdateTargets, getSocketRooms, getSupervisorAccountRoom, RELEASED_CONNECTED_SERVICE_READER_ROOM, type SocketFanoutTarget } from "../api/socketRooms";
 import { projectConnectedServiceUpdateForReader } from "./projectConnectedServiceUpdateForReader";
 import { type HappierSocketData } from "../api/socket/socketData";
 import {
@@ -96,7 +96,7 @@ class EventRouter {
 
     /** Revoke live access on every Socket.IO adapter worker, not just this process. */
     disconnectAccount(userId: string): void {
-        if (this.io) this.io.in(`user:${userId}`).disconnectSockets(true);
+        if (this.io) this.io.in([`user:${userId}`, getSupervisorAccountRoom(userId)]).disconnectSockets(true);
         else for (const connection of this.userConnections.get(userId) ?? []) connection.socket.disconnect(true);
     }
 

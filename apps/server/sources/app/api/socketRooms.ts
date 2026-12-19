@@ -53,6 +53,19 @@ export function getSessionUpdateTargets(
     ];
 }
 
+export function getMachineScopedRoom(userId: string, machineId: string): string {
+    return `machine:${machineId}:${userId}`;
+}
+
+/** Revocation only. Restricted RPC callers never join ordinary fanout rooms. */
+export function getSupervisorAccountRoom(accountId: string): string {
+    return `supervisor-account:${accountId}`;
+}
+
+export function getSupervisorRuntimeRoom(runtimeId: string): string {
+    return `supervisor-runtime:${runtimeId}`;
+}
+
 export function getSocketRooms(params: {
     userId: string;
     clientType: SocketClientType;
@@ -100,7 +113,7 @@ export function getSocketRooms(params: {
         // for "all authenticated connections" events, and Bun's long-lived socket clients retain native
         // memory aggressively under websocket churn. Keep machine daemons on the dedicated per-machine room.
         rooms.push(`user-machines:${params.userId}`);
-        rooms.push(`machine:${params.machineId}:${params.userId}`);
+        rooms.push(getMachineScopedRoom(params.userId, params.machineId));
     }
 
     // Reader rooms are exclusion cohorts only; emission remains scoped to the

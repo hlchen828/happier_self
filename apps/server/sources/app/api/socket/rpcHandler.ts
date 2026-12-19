@@ -21,6 +21,11 @@ import {
     SocketRpcMemoryRootAuthorizationSchema,
     SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1,
     SocketRpcTransportResponseEnvelopeV1Schema,
+    SESSION_SUPERVISION_RPC_METHODS,
+    SUPERVISION_MANAGED_CHECK_RPC_METHOD,
+    SUPERVISION_RUNTIME_BIND_RPC_METHOD,
+    SUPERVISION_RUNTIME_VALIDATE_RPC_METHOD,
+    SUPERVISION_RUNTIME_RELEASE_RPC_METHOD,
 } from "@happier-dev/protocol/socketRpc";
 import { checkSessionAccess, requireAccessLevel } from "@/app/share/accessControl";
 import { resolveRpcForwardTimeoutMs } from "./rpcForwardTimeout";
@@ -36,6 +41,8 @@ import {
 import { readHappierSocketData, type ActiveSocketRpcCancellation } from "./socketData";
 import { db } from '@/storage/db';
 import { readMemorySearchAccount } from '@/app/account/memorySearchConsent';
+import { bindSupervisorRuntime, checkManagedSupervision, isSupervisorRuntimeCurrent, validateSupervisorReference, releaseSupervisorRuntime } from './supervisionSocketAuthorization';
+import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import type {
     CaptureExplicitMachineStopResult,
     createSessionPublisherPresence,
@@ -358,10 +365,17 @@ export function rpcHandler(
     };
 
     // RPC register - Register this socket as a listener for an RPC method
-    socket.on(SOCKET_RPC_EVENTS.REGISTER, async (data: { method?: unknown; memoryAuthorizationVersion?: unknown } | undefined) => {
+    socket.on(SOCKET_RPC_EVENTS.REGISTER, async (data: { method?: unknown; memoryAuthorizationVersion?: unknown; browserAuthorizationVersion?: unknown; supervisionAuthorizationVersion?: unknown } | undefined) => {
         const method = normalizeRpcMethodName(data?.method);
         if (!method) {
             socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: 'Invalid method name' });
+            return;
+        }
+        const browser = method.endsWith(`:${RPC_METHODS.DAEMON_BROWSER}`);
+        if (browser && (data?.browserAuthorizationVersion !== 1 || !readMachineScopedSocketMachineId(socket)
+            || method !== `${readMachineScopedSocketMachineId(socket)}:${RPC_METHODS.DAEMON_BROWSER}`)) {
+            socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
+                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
             return;
         }
         if (resolveSocketRpcMemoryMethod(method) && data?.memoryAuthorizationVersion !== 1) {
@@ -398,6 +412,11 @@ export function rpcHandler(
             }
             if (!socket.connected) return;
 
+            if (browser) readHappierSocketData(socket).browserAuthorizationVersion = 1;
+            if (data?.supervisionAuthorizationVersion === 1) {
+                const socketData = readHappierSocketData(socket);
+                socketData.supervisionMethods = { ...socketData.supervisionMethods, [method]: 1 };
+            }
             resolveUserRpcListeners('ensure').set(method, socket);
             await redisRegistry.registerMethod(method);
 
@@ -479,6 +498,41 @@ export function rpcHandler(
                 return;
             }
 
+            const supervisor = readHappierSocketData(socket).supervisor;
+            const supervisionControl = Object.values(SESSION_SUPERVISION_RPC_METHODS).some(control => method.endsWith(`:${control}`));
+            if (method === SUPERVISION_RUNTIME_RELEASE_RPC_METHOD) {
+                callback?.(releaseSupervisorRuntime(socket, callParams));
+                return;
+            }
+            if (method === SUPERVISION_MANAGED_CHECK_RPC_METHOD) {
+                callback?.(isServerFeatureEnabledForRequest('sessions.supervision', process.env)
+                    ? await checkManagedSupervision(socket, userId, callParams) : buildForbiddenRpcResponse());
+                return;
+            }
+            if (method === SUPERVISION_RUNTIME_VALIDATE_RPC_METHOD) {
+                callback?.(isServerFeatureEnabledForRequest('sessions.supervision', process.env)
+                    ? await validateSupervisorReference(ctx.io, socket, callParams) : buildForbiddenRpcResponse());
+                return;
+            }
+            if (method === SUPERVISION_RUNTIME_BIND_RPC_METHOD) {
+                callback?.(isServerFeatureEnabledForRequest('sessions.supervision', process.env)
+                    ? await bindSupervisorRuntime(socket, callParams) : buildForbiddenRpcResponse());
+                return;
+            }
+            if (supervisor || supervisionControl) {
+                if (!isServerFeatureEnabledForRequest('sessions.supervision', process.env)) { callback?.(buildForbiddenRpcResponse()); return; }
+                const targetSessionId = method.slice(0, method.indexOf(':'));
+                const access = await checkSessionAccess(userId, targetSessionId);
+                if (!access || !requireAccessLevel(access, 'edit')) { callback?.(buildForbiddenRpcResponse()); return; }
+                if (supervisor && (![
+                    SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND,
+                    SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1,
+                    SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1,
+                    SESSION_RPC_METHODS.SESSION_USER_ACTION_ANSWER_V1,
+                ].some(allowed => method === `${targetSessionId}:${allowed}`)
+                    || !await isSupervisorRuntimeCurrent(ctx.io, supervisor))) { callback?.(buildForbiddenRpcResponse()); return; }
+            }
+
             if (method.endsWith(`:${SESSION_RPC_METHODS.EXECUTION_RUN_MEMORY_AUTHORIZE}`)) {
                 callback?.(await authorizeOriginalMemoryRoot(method, data?.memoryRoot));
                 return;
@@ -490,7 +544,8 @@ export function rpcHandler(
                 return;
             }
 
-            if (resolveSocketRpcSessionWriteAuthorizationMethod(method)) {
+            const writeMethod = resolveSocketRpcSessionWriteAuthorizationMethod(method);
+            if (writeMethod) {
                 const authorization = parseSocketRpcAuthorizationContext(data?.authorization);
                 if (!authorization) {
                     if (callback) {
@@ -499,12 +554,13 @@ export function rpcHandler(
                     return;
                 }
 
-                const access = await checkSessionAccess(userId, authorization.sessionId);
-                if (!access || !requireAccessLevel(access, 'edit')) {
-                    if (callback) {
-                        callback(buildForbiddenRpcResponse());
+                // Browser admission checks the stricter machine + session grant in resolveRpcCallTarget.
+                if (writeMethod !== RPC_METHODS.DAEMON_BROWSER) {
+                    const access = await checkSessionAccess(userId, authorization.sessionId);
+                    if (!access || !requireAccessLevel(access, 'edit')) {
+                        callback?.(buildForbiddenRpcResponse());
+                        return;
                     }
-                    return;
                 }
                 rpcAuthorization = authorization;
             }
@@ -525,7 +581,15 @@ export function rpcHandler(
                 return;
             }
 
-            const { targetUserId } = targetResolution;
+            const { targetUserId, browserAuthorization, supervisionGrant } = targetResolution;
+            if (supervisionGrant && readHappierSocketData(socket).clientType !== 'user-scoped') {
+                callback?.(buildForbiddenRpcResponse()); return;
+            }
+            if (method.endsWith(`:${RPC_METHODS.DAEMON_BROWSER}`) && (!browserAuthorization || !cancellation
+                || readHappierSocketData(socket).clientType !== 'user-scoped')) {
+                callback?.(buildForbiddenRpcResponse());
+                return;
+            }
             if (cancellation && method.endsWith(`:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`)
                 && readHappierSocketData(socket).clientType === 'user-scoped') {
                 const sessionId = method.slice(0, method.indexOf(':'));
@@ -542,10 +606,22 @@ export function rpcHandler(
             }
             const requireCurrentCallerAccess = async (targetSocketId: string, selectedTarget?: Pick<Socket, 'data'>) => {
                 if (!socket.connected) throw new Error('Forbidden');
+                if (supervisor && !await isSupervisorRuntimeCurrent(ctx.io, supervisor)) throw new Error('Forbidden');
+                if (supervisor || supervisionControl) {
+                    const access = await checkSessionAccess(userId, method.slice(0, method.indexOf(':')));
+                    if (!access || !requireAccessLevel(access, 'edit')) throw new Error('Forbidden');
+                }
                 const current = await resolveRpcCallTarget({ callerUserId: userId, method, allRpcListeners, authorization: rpcAuthorization });
                 if (!socket.connected || current.type === 'forbidden' || current.targetUserId !== targetUserId) throw new Error('Forbidden');
+                if (browserAuthorization && (current.browserAuthorization?.role !== browserAuthorization.role
+                    || current.browserAuthorization.grantIds.length !== browserAuthorization.grantIds.length
+                    || current.browserAuthorization.grantIds.some((id, i) => id !== browserAuthorization.grantIds[i]))) {
+                    throw new Error('Forbidden');
+                }
+                if (supervisionGrant && (current.supervisionGrant?.createdAt !== supervisionGrant.createdAt
+                    || current.supervisionGrant.administrator !== supervisionGrant.administrator)) throw new Error('Forbidden');
                 if (memoryMethod && current.memorySearchRevision !== targetResolution.memorySearchRevision) throw new Error('Forbidden');
-                if (rpcAuthorization) {
+                if (rpcAuthorization && !browserAuthorization) {
                     const access = await checkSessionAccess(userId, rpcAuthorization.sessionId);
                     if (!access || !requireAccessLevel(access, 'edit')) throw new Error('Forbidden');
                 }
@@ -575,7 +651,11 @@ export function rpcHandler(
                 ...(cancellation ? { requestId: cancellation.targetRequestId } : {}),
                 ...(cancellation?.memoryAdmission ? { memoryRoot: { callerSocketId: socket.id, requestId: cancellation.targetRequestId } } : {}),
                 ...(rpcAuthorization ? { authorization: rpcAuthorization } : {}),
+                ...((supervisor || supervisionControl || supervisionGrant) ? { supervisionAuthorization: supervisor
+                    ? { v: 1 as const, kind: 'supervisor' as const, accountId: userId, sessionId: supervisor.sessionId, runtimeId: supervisor.runtimeId }
+                    : { v: 1 as const, kind: 'account' as const, accountId: userId, ...(supervisionGrant ? { machineGrant: supervisionGrant } : {}) } } : {}),
                 // Replaced by relay authority; never copy a client/model-supplied identity.
+                ...(browserAuthorization ? { browserAuthorization } : {}),
                 ...(memoryMethod ? { memoryAuthorization: { v: 1 as const, accountId: userId, machineId: readMachineIdPrefix(method)! } } : {}),
                 ...(explicitMachineStopRequest
                     ? {
@@ -692,7 +772,7 @@ export function rpcHandler(
                     return local?.connected ? local : null;
                 };
                 const needsRemoteMachine = Boolean(
-                    resolveSocketRpcProviderStartingMethod(method) || explicitMachineStopRequest,
+                    resolveSocketRpcProviderStartingMethod(method) || explicitMachineStopRequest || browserAuthorization || supervisionGrant || supervisor,
                 );
                 let unreachableRemoteId: string | null = null;
                 let initialRedisSocketId: string | null | undefined;
@@ -734,6 +814,17 @@ export function rpcHandler(
                     return;
                 }
 
+                if (browserAuthorization && (!targetWithMetadata
+                    || readHappierSocketData(targetWithMetadata).userId !== targetUserId
+                    || readHappierSocketData(targetWithMetadata).browserAuthorizationVersion !== 1
+                    || readMachineScopedSocketMachineId(targetWithMetadata) !== browserAuthorization.machineId)) {
+                    callback?.({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+                    return;
+                }
+                if ((supervisor || supervisionGrant) && (!targetWithMetadata || readHappierSocketData(targetWithMetadata).supervisionMethods?.[method] !== 1)) {
+                    callback?.({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+                    return;
+                }
                 if (targetWithMetadata) {
                     const stopTargetMismatch = readExplicitMachineStopTargetMismatch({
                         socket: targetWithMetadata,
@@ -744,7 +835,8 @@ export function rpcHandler(
                         return;
                     }
                     const machineId = readMachineScopedSocketMachineId(targetWithMetadata);
-                    if (!localTarget && needsRemoteMachine && !machineId) {
+                    if (supervisionGrant && machineId !== method.slice(0, method.indexOf(':'))) { callback?.(buildForbiddenRpcResponse()); return; }
+                    if (!localTarget && needsRemoteMachine && !machineId && !supervisor) {
                         callback?.({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
                         return;
                     }
@@ -782,7 +874,7 @@ export function rpcHandler(
                     return;
                 }
                 // Consent, role, and grant may have changed while the daemon was searching.
-                if (memoryMethod) await requireCurrentCallerAccess(targetSocketId, targetWithMetadata ?? undefined);
+                if (memoryMethod || browserAuthorization || supervisionGrant) await requireCurrentCallerAccess(targetSocketId, targetWithMetadata ?? undefined);
                 // Stop lifecycle effects apply even when the caller supplied no acknowledgement.
                 const forwardedResponse = await forwardTargetResponse(responses[0]);
                 callback?.(forwardedResponse);

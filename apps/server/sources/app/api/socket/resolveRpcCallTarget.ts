@@ -1,3 +1,5 @@
+import { resolveBrowserAdmission } from './browserSocketAuthorization';
+import type { SocketRpcBrowserAuthorization } from '@happier-dev/protocol/socketRpc';
 import { Socket } from "socket.io";
 import { db } from "@/storage/db";
 import { canApprovePermissions, checkSessionAccess, requireAccessLevel } from "@/app/share/accessControl";
@@ -9,6 +11,7 @@ import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverF
 import { hasCurrentSessionScopedMachineAccess } from './sessionScopedBinding';
 import { configuredAdministratorPublicKey } from '@/app/account/managedAccounts/policy';
 import { managedMachineAccess } from '@/app/account/managedAccounts/access';
+import { DAEMON_SUPERVISION_STATUS_RPC_METHOD, DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD, SESSION_SUPERVISION_RPC_METHODS } from '@happier-dev/protocol/socketRpc';
 
 export type RpcCallTargetResolution =
     | {
@@ -17,6 +20,8 @@ export type RpcCallTargetResolution =
         targetSocket: Socket | undefined;
         /** Captured only for memory calls; an off/on cycle never restores this admission. */
         memorySearchRevision?: number;
+        supervisionGrant?: Readonly<{ administrator: boolean; createdAt: number }>;
+        browserAuthorization?: SocketRpcBrowserAuthorization;
       }
     | {
         type: "forbidden";
@@ -33,6 +38,28 @@ export async function resolveRpcCallTarget(params: {
     const separator = method.indexOf(':');
     const resourceId = separator > 0 ? method.slice(0, separator) : '';
     const stopMethod = separator > 0 ? method.slice(separator + 1) : '';
+    if (stopMethod === DAEMON_SUPERVISION_STATUS_RPC_METHOD || stopMethod === DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD) {
+        if (!resourceId || !isServerFeatureEnabledForRequest('sessions.supervision', process.env)) return { type: 'forbidden' };
+        const access = await managedMachineAccess(callerUserId, resourceId);
+        if (access?.status !== 'ready' || (!configuredAdministratorPublicKey() && await isAccountDisabled({ accountId: callerUserId }))) {
+            return { type: 'forbidden' };
+        }
+        const targetUserId = access.machine.accountId;
+        const supervisionGrant = 'grant' in access ? access.grant : undefined;
+        // Direct owners use the normal synced account settings, never a second preference source.
+        if ((!access.isOwner || stopMethod === DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD) && !supervisionGrant) return { type: 'forbidden' };
+        return { type: 'target', targetUserId, targetSocket: allRpcListeners.get(targetUserId)?.get(method),
+            ...(supervisionGrant ? { supervisionGrant } : {}) };
+    }
+    if (stopMethod === RPC_METHODS.DAEMON_BROWSER) {
+        const sessionId = params.authorization?.sessionId;
+        if (!resourceId || !sessionId || !isServerFeatureEnabledForRequest('sessions.browser', process.env)) {
+            return { type: 'forbidden' };
+        }
+        const admission = await resolveBrowserAdmission(callerUserId, resourceId, sessionId);
+        if (!admission) return { type: 'forbidden' };
+        return { type: 'target', ...admission, targetSocket: allRpcListeners.get(admission.targetUserId)?.get(method) };
+    }
     const memoryMethod = resolveSocketRpcMemoryMethod(method);
     if (memoryMethod) {
         if (!resourceId || !isServerFeatureEnabledForRequest('memory.search', process.env)) return { type: 'forbidden' };
@@ -70,7 +97,10 @@ export async function resolveRpcCallTarget(params: {
         const separator = method.indexOf(':');
         if (separator <= 0) return { type: 'forbidden' };
         const resourceId = method.slice(0, separator);
-        const machine = await managedMachineAccess(callerUserId, resourceId);
+        // Supervision grants belong to a session. A machine with the same id cannot authorize them.
+        const methodName = method.slice(separator + 1);
+        const sessionControl = methodName === SESSION_SUPERVISION_RPC_METHODS.GET || methodName === SESSION_SUPERVISION_RPC_METHODS.SET;
+        const machine = sessionControl ? null : await managedMachineAccess(callerUserId, resourceId);
         if (machine) {
             if (machine.status !== 'ready') return { type: 'forbidden' };
             const targetUserId = machine.machine.accountId;
@@ -78,7 +108,8 @@ export async function resolveRpcCallTarget(params: {
         }
         const access = await checkSessionAccess(callerUserId, resourceId);
         if (!access || !requireAccessLevel(access, 'edit')) return { type: 'forbidden' };
-        if (isDelegatedSessionApprovalRpcMethod(method.slice(separator + 1)) && !await canApprovePermissions(callerUserId, resourceId)) return { type: 'forbidden' };
+        if ((isDelegatedSessionApprovalRpcMethod(methodName) || methodName === SESSION_SUPERVISION_RPC_METHODS.SET)
+            && !await canApprovePermissions(callerUserId, resourceId)) return { type: 'forbidden' };
         const session = await db.session.findUnique({ where: { id: resourceId }, select: { accountId: true } });
         if (!session) return { type: 'forbidden' };
         return { type: 'target', targetUserId: session.accountId, targetSocket: allRpcListeners.get(session.accountId)?.get(method) };

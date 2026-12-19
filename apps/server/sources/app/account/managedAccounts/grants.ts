@@ -1,3 +1,4 @@
+import { canReceiveSupervisionSession } from '@happier-dev/protocol/socketRpc';
 import * as privacyKit from 'privacy-kit';
 import { verifyAccountContentPublicKeyBinding, type MachineKeysPublishRequest, type MachineKeyRecipient } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
@@ -75,7 +76,8 @@ export async function publishMachineKeys(accountId: string, machineId: string, i
             decodeDataKeyEnvelope(recipient.dataEncryptionKey);
         }
         const sessionIds = [...new Set(input.sessions.map((session) => session.sessionId))];
-        const sessions = await tx.session.findMany({ where: { id: { in: sessionIds }, machineId, accountId: machine.accountId }, select: { id: true } });
+        const sessions = await tx.session.findMany({ where: { id: { in: sessionIds }, machineId, accountId: machine.accountId }, select: { id: true, tag: true } });
+        const sessionTags = new Map(sessions.map(session => [session.id, session.tag]));
         if (sessions.length !== sessionIds.length) throw new ManagedAccessError(403, 'session-machine-mismatch');
         const existingGrants = await tx.machineGrant.findMany({ where: { machineId }, select: { accountId: true, dataEncryptionKey: true } });
         const grantsByAccount = new Map(existingGrants.map((grant) => [grant.accountId, grant]));
@@ -93,6 +95,8 @@ export async function publishMachineKeys(accountId: string, machineId: string, i
         }
         for (const session of input.sessions) {
             for (const recipient of session.recipients) {
+                // Historical machine reconciliation includes private supervisor chats too.
+                if (!canReceiveSupervisionSession(sessionTags.get(session.sessionId)!, recipient.accountId)) continue;
                 const dataEncryptionKey = decodeDataKeyEnvelope(recipient.dataEncryptionKey);
                 const current = sharesByKey.get(`${session.sessionId}:${recipient.accountId}`);
                 if (current?.encryptedDataKey && Buffer.from(current.encryptedDataKey).equals(dataEncryptionKey)) continue;

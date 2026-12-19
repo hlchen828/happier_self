@@ -2,6 +2,15 @@ import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
 import { log } from "@/utils/logging/log";
 import { LRUTtlMap } from "@/utils/collections/lru";
+import { z } from 'zod';
+
+const SupervisorTokenClaimsSchema = z.object({ accountId: z.string().min(1), sessionId: z.string().min(1),
+    runtimeId: z.string().min(1), issuerSocketId: z.string().min(1), machineId: z.string().min(1) }).strict();
+export type SupervisorTokenClaims = z.infer<typeof SupervisorTokenClaimsSchema>;
+
+function isRestrictedSupervisorExtras(extras: unknown): boolean {
+    return extras !== null && typeof extras === 'object' && (extras as { kind?: unknown }).kind === 'supervisor';
+}
 import {
     isOAuthStateUnavailableError,
     OAuthStateUnavailableError,
@@ -42,6 +51,7 @@ type OAuthStatePayload = Readonly<{
 class AuthModule {
     private tokenCache: LRUTtlMap<string, { userId: string; extras?: any }> | null = null;
     private tokens: AuthTokens | null = null;
+    private supervisorTokens: AuthTokens | null = null;
     private oauthStateTokens: OAuthStateTokens | null = null;
     private oauthStateTokensInitPromise: Promise<OAuthStateTokens> | null = null;
 
@@ -179,6 +189,10 @@ class AuthModule {
         const masterSecret = this.requireMasterSecret(process.env);
 
         this.tokens = await this.createPersistentAuthTokens(masterSecret);
+        // A distinct signed service is essential: generic HTTP auth must never accept this token.
+        const supervisorGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'happier-supervision-v1', seed: masterSecret });
+        this.supervisorTokens = { generator: supervisorGenerator,
+            verifier: await privacyKit.createPersistentTokenVerifier({ service: 'happier-supervision-v1', publicKey: Uint8Array.from(supervisorGenerator.publicKey) }) };
 
         const tokenCacheMaxEntries = this.resolveAuthTokenCacheMaxEntriesFromEnv(process.env);
         if (tokenCacheMaxEntries > 0) {
@@ -216,6 +230,7 @@ class AuthModule {
         // Check cache first
         const cached = this.tokenCache?.get(token);
         if (cached) {
+            if (isRestrictedSupervisorExtras(cached.extras)) return null;
             return {
                 userId: cached.userId,
                 extras: cached.extras
@@ -235,6 +250,7 @@ class AuthModule {
             
             const userId = verified.user as string;
             const extras = verified.extras;
+            if (isRestrictedSupervisorExtras(extras)) return null;
 
             this.tokenCache?.set(token, { userId, extras });
             
@@ -246,6 +262,20 @@ class AuthModule {
         }
     }
     
+    async createSupervisorToken(claims: SupervisorTokenClaims): Promise<string> {
+        if (!this.supervisorTokens) throw new Error('Auth module not initialized');
+        return await this.supervisorTokens.generator.new({ user: claims.accountId, extras: SupervisorTokenClaimsSchema.parse(claims) });
+    }
+
+    async verifySupervisorToken(token: string): Promise<SupervisorTokenClaims | null> {
+        if (!this.supervisorTokens) throw new Error('Auth module not initialized');
+        try {
+            const verified = await this.supervisorTokens.verifier.verify(token);
+            const parsed = SupervisorTokenClaimsSchema.safeParse(verified?.extras);
+            return parsed.success && verified.user === parsed.data.accountId ? parsed.data : null;
+        } catch { return null; }
+    }
+
     invalidateUserTokens(userId: string): void {
         // Remove all tokens for a specific user. This is expensive but rarely needed.
         if (!this.tokenCache) {

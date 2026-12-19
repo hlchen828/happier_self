@@ -31,6 +31,7 @@ export type ServerFeatureResolver = (env: NodeJS.ProcessEnv) => FeaturesPayloadD
 
 const serverFeatureResolvers = [
     () => ({ features: { memory: { search: { enabled: true } } } }),
+    () => ({ features: { sessions: { enabled: true, browser: { enabled: true }, supervision: { enabled: true } } } }),
     (env) => resolveManagedMachineAccessFeature(env),
     (env) => resolveServerUrlCapabilitiesFeature(env),
     (env) => resolveServerRetentionCapabilitiesFeature(env),
