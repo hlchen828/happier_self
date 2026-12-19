@@ -36,7 +36,8 @@ export type ExistingSessionAttachContextFailureReason =
   | 'sessionNotFound'
   | 'missingCredentials'
   | 'invalidEncryptionKey'
-  | 'clientE2eeRequired';
+  | 'clientE2eeRequired'
+  | 'supervisionRuntimeRequired';
 
 export type ExistingSessionAttachContextFailure = Readonly<{
   ok: false;
@@ -96,6 +97,7 @@ function buildExistingSessionAttachContext(params: Readonly<{
     rawSession: params.rawSession,
     credentials: params.credentials,
   });
+  if (metadata?.supervisionSessionV1 === true) return { ok: false, reason: 'supervisionRuntimeRequired' };
   const sessionPath = resolveExistingSessionPath(metadata);
   const lastObservedMessageSeq = resolveLastObservedMessageSeq(params.rawSession);
   if (mode === 'plain') {

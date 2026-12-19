@@ -70,6 +70,20 @@ describe('listSessions', () => {
     expect('rows' in result).toBe(false);
   });
 
+  it('loads every page for an account snapshot without fetching transcript previews or filtering by machine', async () => {
+    fetchSessionsPage.mockResolvedValueOnce(createSessionListResponseFixture([
+      createSessionRecordFixture({ id: 'machine-A-session', metadata: encryptedMetadata({ machineId: 'machine-A', summary: { text: 'One' } }) }),
+    ], { nextCursor: 'later-page', hasNext: true })).mockResolvedValueOnce(createSessionListResponseFixture([
+      createSessionRecordFixture({ id: 'machine-B-session', metadata: encryptedMetadata({ machineId: 'machine-B', summary: { text: 'Two' } }) }),
+    ]));
+    const { listSessions } = await import('./listSessions');
+    const result = await listSessions({ credentials, activeOnly: false, archivedOnly: false, includeSystem: true, resumableOnly: false, allPages: true });
+    expect(result.sessions.map(session => session.id)).toEqual(['machine-A-session', 'machine-B-session']);
+    expect(result.hasNext).toBe(false);
+    expect(result.nextCursor).toBeNull();
+    expect(getSessionTranscript).not.toHaveBeenCalled();
+  });
+
   it('propagates a terminal server page', async () => {
     fetchSessionsPage.mockResolvedValue(createSessionListResponseFixture([], {
       nextCursor: null,

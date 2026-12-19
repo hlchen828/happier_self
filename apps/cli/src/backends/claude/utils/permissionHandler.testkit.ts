@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 
 import type { Session } from '../session';
 import { ClaudePermissionRpcRouter } from './permissionRpcRouter';
@@ -15,15 +16,20 @@ type Metadata = Record<string, unknown>;
 
 type RpcHandler<TPayload, TResult = unknown> = (payload: TPayload) => TResult | Promise<TResult>;
 
-export class FakeRpcHandlerManager {
-  private readonly handlers = new Map<string, unknown>();
+export class FakeRpcHandlerManager extends RpcHandlerManager {
+  private readonly capturedHandlers = new Map<string, unknown>();
+
+  constructor(sessionId = 'test-session-id') {
+    super({ scopePrefix: sessionId, encryptionKey: null, encryptionVariant: 'plain', encryptionMode: 'plain', logger: () => {} });
+  }
 
   registerHandler<TPayload, TResult = unknown>(name: string, handler: RpcHandler<TPayload, TResult>): void {
-    this.handlers.set(name, handler);
+    super.registerHandler(name, handler);
+    this.capturedHandlers.set(name, handler);
   }
 
   getHandler<TPayload = PermissionRpcPayload, TResult = unknown>(name: string): RpcHandler<TPayload, TResult> | undefined {
-    const handler = this.handlers.get(name);
+    const handler = this.capturedHandlers.get(name);
     if (typeof handler !== 'function') return undefined;
     // Test registrations are keyed by method; callers select the method-specific payload at retrieval.
     return handler as RpcHandler<TPayload, TResult>;
@@ -42,7 +48,7 @@ export class FakePermissionClient {
 
   constructor(sessionId: string, opts?: { metadata?: Metadata }) {
     this.sessionId = sessionId;
-    this.rpcHandlerManager = new FakeRpcHandlerManager();
+    this.rpcHandlerManager = new FakeRpcHandlerManager(sessionId);
     this.agentState = { requests: {}, completedRequests: {}, capabilities: {} };
     this.metadata = opts?.metadata ?? {};
   }

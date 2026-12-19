@@ -1256,6 +1256,80 @@ describe('ApiSessionClient durable mutation outbox', () => {
     }
   });
 
+  it.each(['start', 'cancel'] as const)('gates restricted supervision on the current publisher acknowledgement (%s)', async (scenario) => {
+    useRealSupervisor = true;
+    const connect = createDeferred<void>();
+    sessionConnectionGate = connect.promise;
+    const requested = [createDeferred<void>(), createDeferred<void>()];
+    const ack = [createDeferred<void>(), createDeferred<void>()];
+    const writes: boolean[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      features: { sharing: { pendingQueueV2: { enabled: true } } },
+      capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 } } },
+    }))));
+    sessionSocketStubFactory = () => {
+      const index = transportCreationCount - 1;
+      let registered = false;
+      return createApiSessionSocketStub({ connected: false, emitWithAck: async (event, payload) => {
+        if (event === 'session-runtime-activity-snapshot') {
+          const request = payload as { sessionId: string; mutationId: string; snapshot: { state: string; activeCount: number } };
+          requested[index].resolve();
+          await ack[index].promise;
+          registered = true;
+          return { status: index ? 'unchanged' : 'applied', sessionId: request.sessionId, mutationId: request.mutationId,
+            projection: { ...request.snapshot, observedAt: 1, revision: 1 } };
+        }
+        if (event === 'message') {
+          writes.push(registered);
+          const { localId } = payload as { localId: string };
+          return registered ? { ok: true, id: localId, localId, seq: writes.length, didWrite: true } : { ok: false, error: 'forbidden' };
+        }
+        if (event === 'session-runtime-activity-close') return { status: 'closed', sessionId: 'supervisor' };
+        return { ok: true };
+      } });
+    };
+    userSocketStub = createApiSessionSocketStub({ connected: false });
+    const { ApiClient } = await import('@/api/api');
+    const { openSupervisionSession } = await import('@/backends/claude/supervision/openSupervisionSession');
+    const api = await ApiClient.create({ token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array(32) } });
+    const fixture = createPlainSessionFixture({ id: 'supervisor' });
+    const stop = new AbortController();
+    const opening = openSupervisionSession(api, {
+      ...fixture, metadata: { ...fixture.metadata, machineId: 'machine-1', supervisionSessionV1: true },
+    }, stop.signal);
+    try {
+      connect.resolve();
+      expect(await Promise.race([requested[0].promise.then(() => 'registration'), opening.then(() => 'provider')])).toBe('registration');
+      expect(await Promise.race([opening.then(() => 'provider'), new Promise(resolve => setImmediate(() => resolve('waiting')))])).toBe('waiting');
+      if (scenario === 'cancel') {
+        stop.abort();
+        // A bounded socket ACK may still arrive as the journal drains on shutdown.
+        ack[0].resolve();
+        await expect(opening).rejects.toMatchObject({ name: 'AbortError' });
+        expect(writes).toEqual([]);
+        return;
+      }
+      ack[0].resolve();
+      const session = await opening;
+      const reply = { type: 'assistant', uuid: 'first', message: { role: 'assistant', content: [{ type: 'text', text: 'response' }] } } as const;
+      await session.commit(reply);
+      expect(writes).toEqual([true]);
+      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: {} });
+      disconnectSessionTransport?.();
+      await requested[1].promise;
+      const next = session.commit({ ...reply, uuid: 'second' });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(writes).toEqual([true]);
+      ack[1].resolve();
+      await next;
+      expect(writes).toEqual([true, true]);
+    } finally {
+      stop.abort();
+      ack.forEach(item => item.resolve());
+      await opening.then(session => session.close(), () => undefined);
+    }
+  });
+
   it.each([
     { recoverFeatures: false, bindLifecycleBeforeConnection: false, replaceSocketOnReconnect: false },
     { recoverFeatures: true, bindLifecycleBeforeConnection: false, replaceSocketOnReconnect: false },
@@ -1442,11 +1516,13 @@ describe('ApiSessionClient durable mutation outbox', () => {
 
     it.each([
       'publisher readiness',
+      'restricted supervision startup',
       'version-mismatch acknowledgement and matching hint',
       'version-mismatch acknowledgement without another hint',
       'idle revision required by fresher account settings',
       'idle revision on an attached deferred client',
     ] as const)('delivers Pending through the real consumer after %s without another queue mutation', async (contract) => {
+      const restricted = contract === 'restricted supervision startup';
       const versionMismatch = contract.startsWith('version-mismatch');
       const withoutSecondHint = contract === 'version-mismatch acknowledgement without another hint';
       const fresherSettingsRequireIdle = contract === 'idle revision required by fresher account settings';
@@ -1542,8 +1618,8 @@ describe('ApiSessionClient durable mutation outbox', () => {
       const decisions = vi.spyOn(logger, 'infoFile');
       const client = new ApiSessionClient('tok', createPlainSessionFixture({
         id: 's1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0,
-        metadata,
-      }));
+        metadata: restricted ? { ...metadata, supervisionSessionV1: true } : metadata,
+      }), undefined, undefined, restricted ? true : undefined);
       const controller = new AbortController();
       const queue = new MessageQueue2<null>(() => 'mode');
       let deferred: DeferredApiSessionClient | undefined;
@@ -1583,7 +1659,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
         }));
         publication = client.getRuntimeActivitySnapshotPublisher().publish({ state: 'idle', activeCount: 0 });
         await activityRequest.promise;
-        if (versionMismatch || requiresIdleRevision) {
+        if (restricted || versionMismatch || requiresIdleRevision) {
           activityAck.resolve();
           await publication;
           // Finish the real connection callback so its readiness wake cannot rescue a later lost ACK wake.
@@ -1594,6 +1670,20 @@ describe('ApiSessionClient durable mutation outbox', () => {
           id: 'early-pending-hint', seq: 1, createdAt: 1,
           body: { t: 'pending-changed', sid: 's1', pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 },
         });
+        if (restricted) {
+          const { createSupervisionInput } = await import('@/backends/claude/supervision/supervisionInput');
+          const input = createSupervisionInput(client, controller.signal);
+          input.host('start');
+          expect(await input.next()).toMatchObject({ message: 'start', mode: 'host' });
+          const instruction = input.next();
+          await expect.poll(() => pendingClaims).toBe(1);
+          await expect(instruction).resolves.toMatchObject({
+            mode: 'instruction', message: 'prompt accepted before publisher readiness',
+            userMessageLocalIds: ['early-pending'], providerAcceptancePending: true, pendingProviderAction: 'send',
+          });
+          await input.close();
+          return;
+        }
         const batch = consumer.waitForNextInput({ abortSignal: controller.signal });
         const received: Array<Awaited<typeof batch>> = [];
         void batch.then((value) => { received.push(value); });

@@ -3,6 +3,8 @@ import { SESSION_RPC_METHODS, StructuredQuestionResponseV1Schema, SessionPermiss
 import { PUBLIC_RPC_HANDLER_ERROR_CODES, PublicRpcHandlerError, isPublicRpcHandlerError } from '@happier-dev/protocol/rpcErrors';
 
 import type { SessionPermissionRpcPayload } from './sessionPermissionRpc';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { SocketRpcSupervisionAuthorization } from '@happier-dev/protocol/socketRpc';
 
 type RpcHandlerManagerLike = {
   registerHandler: (method: string, handler: (payload: unknown) => unknown | Promise<unknown>) => void;
@@ -16,6 +18,7 @@ export type SessionPermissionRpcConsumer = {
   name: string;
   tryHandlePermissionRpc: (
     payload: SessionPermissionRpcPayload,
+    source?: SocketRpcSupervisionAuthorization,
   ) => SessionPermissionRpcConsumerOutcome | Promise<SessionPermissionRpcConsumerOutcome>;
 };
 
@@ -38,17 +41,22 @@ export class SessionPermissionRpcRouter {
   private readonly consumers = new Map<string, SessionPermissionRpcConsumer>();
 
   constructor(private readonly rpcHandlerManager: RpcHandlerManagerLike) {
-    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY, async (payload) => {
-      return this.dispatch(payload as SessionPermissionRpcPayload);
+    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY, async (payload: unknown, _local?: undefined, context?: RpcHandlerContext) => {
+      return this.dispatch(payload as SessionPermissionRpcPayload, context?.supervisionAuthorization);
     });
-    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1, async (payload) => {
+    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1, async (payload: unknown, _local?: undefined, context?: RpcHandlerContext) => {
       const parsed = SessionPermissionResponseToOccurrenceV1Schema.safeParse(payload);
       if (!parsed.success) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', requestId: '' } satisfies SessionPermissionRpcRouterResult;
       }
-      return this.dispatch(parsed.data);
+      return this.dispatch(parsed.data, context?.supervisionAuthorization);
     });
-    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, async (payload) => {
+    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_USER_ACTION_ANSWER_V1, async (payload: unknown, _local?: undefined, context?: RpcHandlerContext) => {
+      const parsed = SessionPermissionResponseToOccurrenceV1Schema.safeParse(payload);
+      if (!parsed.success) return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', requestId: '' } satisfies SessionPermissionRpcRouterResult;
+      return this.dispatch(parsed.data, context?.supervisionAuthorization);
+    });
+    this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, async (payload: unknown, _local?: undefined, context?: RpcHandlerContext) => {
       const parsed = StructuredQuestionResponseV1Schema.safeParse(payload);
       if (!parsed.success) {
         throw new PublicRpcHandlerError(PUBLIC_RPC_HANDLER_ERROR_CODES.STRUCTURED_QUESTION_INVALID);
@@ -58,7 +66,7 @@ export class SessionPermissionRpcRouter {
         occurrenceId: parsed.data.occurrenceId,
         approved: true,
         structuredAnswersV1: parsed.data.structuredAnswersV1,
-      });
+      }, context?.supervisionAuthorization);
       if (!result.ok) {
         // A live receiver can fail before or after sending: neither proves ownership was lost.
         throw new PublicRpcHandlerError(result.errorCode === 'permission_response_failed'
@@ -78,7 +86,7 @@ export class SessionPermissionRpcRouter {
     };
   }
 
-  private async dispatch(payload: SessionPermissionRpcPayload): Promise<SessionPermissionRpcRouterResult> {
+  private async dispatch(payload: SessionPermissionRpcPayload, source?: SocketRpcSupervisionAuthorization): Promise<SessionPermissionRpcRouterResult> {
     const requestId = typeof payload?.id === 'string' ? payload.id : '';
     if (!requestId) {
       return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', requestId };
@@ -87,7 +95,7 @@ export class SessionPermissionRpcRouter {
     let failedConsumer: string | null = null;
     for (const consumer of this.consumers.values()) {
       try {
-        const outcome = normalizeConsumerOutcome(await consumer.tryHandlePermissionRpc(payload));
+        const outcome = normalizeConsumerOutcome(await consumer.tryHandlePermissionRpc(payload, source));
         if (outcome === 'handled') return { ok: true };
         if (outcome === 'expired') {
           return { ok: false, errorCode: 'permission_request_expired', errorMessage: 'permission_request_expired', requestId };

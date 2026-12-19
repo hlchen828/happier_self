@@ -18,6 +18,7 @@ import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryp
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { configuration } from '@/configuration';
+import { decryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionById, fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
 
@@ -62,14 +63,25 @@ export async function publishManagedMachineKeys(params: DeliveryParams): Promise
       throw new Error('The relay did not confirm managed key delivery.');
     }
   };
-  const sealSession = (session: Readonly<{ id: string; dataEncryptionKey?: string | null }>) => {
+  const sealSession = (session: Readonly<{ id: string; metadata?: string | null; dataEncryptionKey?: string | null }>) => {
     const key = openSessionDataEncryptionKey({ credential: params.credentials, encryptedDataEncryptionKeyBase64: session.dataEncryptionKey });
     if (!key || key.length !== 32) throw new Error('A managed session has no readable resource-key envelope.');
-    return { sessionId: session.id, recipients: sealForRecipients(key, recipients) };
+    // The machine key is shared; the supervisor transcript (including model context) is not.
+    const metadata = session.metadata && decryptStoredSessionPayload({ mode: 'e2ee', value: session.metadata,
+      ctx: { encryptionVariant: 'dataKey', encryptionKey: key } });
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+      logger.warn('[MANAGED MACHINE] Skipping unreadable session metadata during key delivery');
+      return null;
+    }
+    const audience = 'supervisionSessionV1' in metadata && metadata.supervisionSessionV1 === true
+      ? recipients.filter(recipient => 'supervisionControllerAccountIdV1' in metadata && recipient.accountId === metadata.supervisionControllerAccountIdV1)
+      : recipients;
+    return audience.length ? { sessionId: session.id, recipients: sealForRecipients(key, audience) } : null;
   };
   if (params.sessionId) {
     const session = await fetchSessionById({ token: params.credentials.token, sessionId: params.sessionId, signal: params.signal });
-    if (session) await publish({ recipients: [], sessions: [sealSession(session)] });
+    const sealed = session && sealSession(session);
+    if (sealed) await publish({ recipients: [], sessions: [sealed] });
     return;
   }
   let cursor: string | undefined;
@@ -79,7 +91,7 @@ export async function publishManagedMachineKeys(params: DeliveryParams): Promise
     params.signal?.throwIfAborted();
     const page = await fetchSessionsPage({ token: params.credentials.token, cursor, signal: params.signal });
     await publish({ recipients: first ? sealForRecipients(params.machine.encryptionKey, recipients) : [],
-      sessions: page.sessions.map(sealSession) });
+      sessions: page.sessions.map(sealSession).filter(row => row !== null) });
     first = false;
     if (!page.hasNext) return;
     if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
@@ -95,6 +107,7 @@ export function startManagedMachineKeyDelivery(params: Readonly<{
   client: Pick<ApiMachineClient, 'onUpdate' | 'onConnectionStateChange'>;
   credentials: Credentials;
   machine: Machine;
+  onGrantChange?: () => void;
 }>): Readonly<{ close: () => Promise<void> }> {
   const abort = new AbortController();
   let fullPending = false;
@@ -125,6 +138,7 @@ export function startManagedMachineKeyDelivery(params: Readonly<{
   const offUpdate = params.client.onUpdate((update) => {
     const hint = ManagedAccessChangedUpdateBodySchema.safeParse(update.body);
     if (!hint.success || (hint.data.machineId && hint.data.machineId !== params.machine.id)) return false;
+    if (!hint.data.sessionId) params.onGrantChange?.();
     request(hint.data.sessionId);
     return true;
   });

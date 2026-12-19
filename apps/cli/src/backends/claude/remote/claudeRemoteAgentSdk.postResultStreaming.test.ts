@@ -10,6 +10,157 @@ import { makeMode } from './claudeRemoteAgentSdk.testkit';
 type CreateQuery = NonNullable<Parameters<typeof claudeRemoteAgentSdk>[0]['createQuery']>;
 
 describe('claudeRemoteAgentSdk post-result streaming', () => {
+    it('rejects a prompt revoked during SDK initialization before the stream receives it', async () => {
+        const failures: string[] = [];
+        let revoked = false;
+        let started = false;
+        const createQuery = (() => ({
+            async *[Symbol.asyncIterator]() { started = true; },
+            close() {},
+        })) as unknown as CreateQuery;
+        await claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async () => revoked ? null : { message: 'start', mode: makeMode(), userMessageLocalIds: ['supervision:first'] },
+            beforeProviderLaunch: () => { if (revoked) throw new Error('Grant revoked'); },
+            onWorkflowActivityObserverReady: () => { revoked = true; },
+            onPromptTransportFailure: failure => { failures.push(failure.kind); },
+            onReady() {}, onMessage() {}, onSessionFound() {}, createQuery,
+        });
+        expect(failures).toEqual(['rejected_before_effect']);
+        expect(started).toBe(false);
+    });
+
+    it('opens a turn for each submitted supervision prompt and keeps steering in the current turn', async () => {
+        const lifecycle = createSessionTurnLifecycle({ sessionId: 'supervised', enqueueSessionTurn: async () => {} });
+        const closed = createDeferred<void>();
+        const finished = createDeferred<void>();
+        const starts: string[] = [];
+        const queue = ['first', 'steer', 'next'];
+        let submitted = '';
+        const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+                for (const message of ['first', 'steer', 'next']) {
+                    const item = await input.next();
+                    if (item.done) throw new Error('Expected supervised input');
+                    expect(item.value.message.content).toEqual([{ type: 'text', text: message }]);
+                    expect(lifecycle.hasActiveTurn()).toBe(true);
+                    yield { ...item.value, isReplay: true, session_id: 'supervised' };
+                    if (message !== 'first') yield { type: 'result', subtype: 'success', session_id: 'supervised', queued_turn_count: 0 };
+                }
+                finished.resolve();
+                await closed.promise;
+            },
+            close() { closed.resolve(); },
+        })) as unknown as CreateQuery;
+        try {
+            await claudeRemoteAgentSdk({
+                sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+                canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+                nextMessage: async () => {
+                    const message = queue.shift();
+                    if (!message) { await finished.promise; return null; }
+                    return { message, mode: makeMode(), userMessageLocalIds: [`supervision:${message}`],
+                        ...(message === 'steer' ? { pendingProviderAction: 'steer' as const } : {}) };
+                },
+                beforeProviderLaunch: (_, prompt) => { submitted = prompt.message; },
+                onProviderPromptStarted: async () => {
+                    starts.push(submitted);
+                    await lifecycle.beginTurn({ provider: 'claude' });
+                },
+                onReady: async () => { await lifecycle.completeTurn({ provider: 'claude' }); },
+                onMessage() {}, onSessionFound() {}, createQuery,
+            });
+            expect(starts).toEqual(['first', 'next']);
+            expect(lifecycle.hasActiveTurn()).toBe(false);
+        } finally {
+            finished.resolve();
+            closed.resolve();
+            await lifecycle.endSession();
+        }
+    });
+
+    it.each(['human', 'supervision:first'])('keeps the active %s tool identity and settings when a supervised steer fails final admission', async (firstId) => {
+        const rejected = createDeferred<void>();
+        const checked = createDeferred<void>();
+        const closed = createDeferred<void>();
+        const identities: Array<string | null | undefined> = [];
+        const settings: string[] = [];
+        const queue = [firstId, 'supervision:steer'];
+        const createQuery = (({ prompt, options }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+                const first = await input.next();
+                if (first.done) throw new Error('Expected human input');
+                yield { ...first.value, isReplay: true, session_id: 'human' };
+                await rejected.promise;
+                // Call the hook installed on the external SDK query, as a tool from the active turn would.
+                const hooks = options?.hooks as { PreToolUse: Array<{ hooks: Array<(data: unknown, id: string) => Promise<unknown>> }> };
+                await hooks.PreToolUse[0]!.hooks[0]!({ tool_name: 'Read', tool_input: { file_path: '/tmp/file' } }, 'read');
+                checked.resolve();
+                await closed.promise;
+                expect((await input.next()).done).toBe(true);
+            },
+            async setModel(value: string) { settings.push(value); },
+            close() { closed.resolve(); },
+        })) as unknown as CreateQuery;
+        await claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async () => {
+                const localId = queue.shift();
+                if (!localId) { await checked.promise; return null; }
+                if (localId === firstId) return { message: 'start', userMessageLocalIds: [localId],
+                    mode: makeMode({ localId: localId === 'human' ? localId : null, model: 'sonnet' }) };
+                return { message: 'continue', mode: makeMode({ localId, model: 'opus' }),
+                    userMessageLocalIds: [localId], pendingProviderAction: 'steer' as const };
+            },
+            beforeProviderLaunch: (_, prompt) => { if (prompt.mode.localId === 'supervision:steer') throw new Error('Grant revoked'); },
+            beforeToolExecution: async (_, __, mode) => { identities.push(mode.localId); return null; },
+            onPromptTransportFailure: failure => { if (failure.kind === 'rejected_before_effect') rejected.resolve(); },
+            onReady() {}, onMessage() {}, onSessionFound() {}, createQuery,
+        });
+        expect({ identities, settings }).toEqual({ identities: [firstId], settings: [] });
+    });
+
+    it('rechecks authorization after an ordinary prompt has been deferred behind an active foreground turn', async () => {
+        const queued = createDeferred<void>();
+        const closed = createDeferred<void>();
+        const rejected: string[] = [];
+        let revoked = false;
+        let reads = 0;
+        const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+                const first = await input.next();
+                if (first.done) throw new Error('Expected initial prompt');
+                yield { ...first.value, isReplay: true, session_id: 'deferred' };
+                await queued.promise;
+                await new Promise<void>(resolve => setImmediate(resolve));
+                revoked = true;
+                yield { type: 'result', subtype: 'success', session_id: 'deferred', queued_turn_count: 0 };
+                await closed.promise;
+                expect((await input.next()).done).toBe(true);
+            },
+            close() { closed.resolve(); },
+        })) as unknown as CreateQuery;
+        await claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async () => {
+                if (++reads === 1) return { message: 'first', mode: makeMode(), userMessageLocalIds: ['human'] };
+                if (reads > 2) return null;
+                queued.resolve();
+                return { message: 'second', mode: makeMode(), userMessageLocalIds: ['supervision:queued'] };
+            },
+            beforeProviderLaunch: async () => { if (revoked) throw new Error('Grant revoked'); },
+            onPromptTransportFailure: failure => { if (failure.kind === 'rejected_before_effect') rejected.push(...failure.userMessageLocalIds); },
+            onReady() {}, onMessage() {}, onSessionFound() {}, createQuery,
+        });
+        expect(rejected).toEqual(['supervision:queued']);
+    });
+
     it.each(['/checkpoints', '/rewind'])('keeps the provider turn active while handling %s as an explicit action', async (command) => {
         const lifecycle = createSessionTurnLifecycle({ sessionId: 'active-local-command', enqueueSessionTurn: async () => {} });
         const commandHandled = createDeferred<void>();

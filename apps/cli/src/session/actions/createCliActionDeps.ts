@@ -325,6 +325,17 @@ function hasLiteralAgentStateCapability(
   );
 }
 
+function readPendingRequestOccurrenceId(params: Readonly<{
+  rawSession: Readonly<{ agentState?: unknown }>; mode: SessionStoredContentEncryptionMode; ctx: SessionEncryptionContext; requestId: string;
+}>): string | null {
+  const requests = readSessionAgentState(params)?.requests;
+  if (!requests || typeof requests !== 'object' || Array.isArray(requests)) return null;
+  const request = (requests as Record<string, unknown>)[params.requestId];
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return null;
+  const occurrence = (request as Record<string, unknown>).occurrenceId;
+  return typeof occurrence === 'string' && occurrence.length > 0 ? occurrence : null;
+}
+
 function resolveOnlyPendingRequestId(params: Readonly<{
   rawSession: Readonly<{ agentState?: unknown }>;
   mode: SessionStoredContentEncryptionMode;
@@ -598,6 +609,14 @@ export function createCliActionInventoryDeps(params: Readonly<{
 }
 
 export function createCliActionDeps(params: Readonly<{
+  /** Daemon-held restricted identity, never accepted from action arguments. */
+  supervisionToken?: string;
+  supervisionDecision?: Readonly<{
+    sessionId: string;
+    requestId?: string;
+    occurrenceId?: string;
+    isCurrent: () => boolean;
+  }>;
   token: string;
   credentials?: Credentials;
   sessionId: string;
@@ -754,6 +773,12 @@ export function createCliActionDeps(params: Readonly<{
       ? metadataValue.trim()
       : null;
   };
+
+  function reviewedOccurrence(sessionId: string, requestId: string, occurrenceId: string | null): boolean {
+    const reviewed = params.supervisionDecision;
+    return !!occurrenceId && reviewed?.sessionId === sessionId && reviewed.requestId === requestId
+      && reviewed.occurrenceId === occurrenceId && reviewed.isCurrent();
+  }
 
   const resolveTransportForSession = async (
     idOrPrefix: string,
@@ -1692,12 +1717,14 @@ export function createCliActionDeps(params: Readonly<{
 
       const res = await sendSessionMessage({
         credentials: params.credentials,
+        ...(params.supervisionToken ? { supervisionToken: params.supervisionToken, supervisionDecision: params.supervisionDecision } : {}),
         idOrPrefix: sessionId,
         message: String(message ?? ''),
-        ...(provenance ? { provenance } : {}),
+        ...(params.supervisionToken ? { provenance: { v: 1 as const, kind: 'happierSession' as const, sourceSessionId: params.sessionId, via: 'action' as const } }
+          : provenance ? { provenance } : {}),
         ...(kind ? { kind } : {}),
         ...(from !== undefined ? { from } : {}),
-        ...(localId ? { localId } : {}),
+        ...(!params.supervisionToken && localId ? { localId } : {}),
         requestedAction,
         wait: normalizedWait,
         timeoutMs: normalizedTimeoutSeconds * 1000,
@@ -2167,14 +2194,17 @@ export function createCliActionDeps(params: Readonly<{
       }
 
       const approved = decision === 'allow';
+      const occurrenceId = params.supervisionToken ? readPendingRequestOccurrenceId({ ...transport, requestId: reqId }) : null;
+      if (params.supervisionToken && !reviewedOccurrence(transport.sessionId, reqId, occurrenceId)) return permissionRequestNotFoundResult(transport.sessionId);
       try {
         return await callSessionRpc({
-          token: params.credentials.token,
+          token: params.supervisionToken ?? params.credentials.token,
+          ...(params.supervisionToken ? { supervisor: true } : {}),
           sessionId: transport.sessionId,
           ctx: transport.ctx,
           mode: transport.mode,
-          method: `${transport.sessionId}:permission`,
-          request: { id: reqId, approved },
+          method: `${transport.sessionId}:${params.supervisionToken ? SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1 : 'permission'}`,
+          request: { id: reqId, approved, ...(occurrenceId ? { occurrenceId } : {}) },
         });
       } catch (error) {
         return {
@@ -2241,6 +2271,10 @@ export function createCliActionDeps(params: Readonly<{
       }
 
       const approved = decision ? decision === 'approve' : true;
+      const occurrenceId = params.supervisionToken ? readPendingRequestOccurrenceId({ ...transport, requestId: reqId }) : null;
+      if (params.supervisionToken && (!reviewedOccurrence(transport.sessionId, reqId, occurrenceId) || updatedPermissions !== undefined)) {
+        return permissionRequestNotFoundResult(transport.sessionId);
+      }
       const agentState = readSessionAgentState({
         rawSession: transport.rawSession,
         mode: transport.mode,
@@ -2263,18 +2297,20 @@ export function createCliActionDeps(params: Readonly<{
       }
       try {
         return await callSessionRpc({
-          token: params.credentials.token,
+          token: params.supervisionToken ?? params.credentials.token,
+          ...(params.supervisionToken ? { supervisor: true } : {}),
           sessionId: transport.sessionId,
           ctx: transport.ctx,
           mode: transport.mode,
           method: `${transport.sessionId}:${answerPayload?.send.protocol === 'structured-question-v1'
             ? SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1
-            : SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY}`,
+            : params.supervisionToken ? SESSION_RPC_METHODS.SESSION_USER_ACTION_ANSWER_V1 : SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY}`,
           request: answerPayload?.send.protocol === 'structured-question-v1'
-            ? { id: reqId, structuredAnswersV1: answerPayload.send.structuredAnswersV1 }
+            ? { id: reqId, structuredAnswersV1: answerPayload.send.structuredAnswersV1, ...(occurrenceId ? { occurrenceId } : {}) }
             : {
                 id: reqId,
                 approved,
+                ...(occurrenceId ? { occurrenceId } : {}),
                 ...(answerPayload?.send.protocol === 'legacy-permission' ? { answers: answerPayload.send.answers } : {}),
                 ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
                 ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),

@@ -117,7 +117,37 @@ describe('RpcHandlerManager original memory authorization lifecycle', () => {
   });
 });
 
+describe('RpcHandlerManager supervision isolation', () => {
+  it('refuses supervisor-origin calls without a target execution authority, including ordinary RPC methods', async () => {
+    const rpc = new RpcHandlerManager({ scopePrefix: 'target', encryptionKey: null, encryptionVariant: 'plain', logger: () => {} });
+    rpc.registerHandler('permission', () => ({ ok: true }));
+    // The relay is the external boundary: this context is outside encrypted tool arguments.
+    const request = { method: 'target:permission', params: { id: 'request', approved: true },
+      supervisionAuthorization: { v: 1, kind: 'supervisor', accountId: 'account', sessionId: 'supervisor', runtimeId: 'runtime' } } as const;
+    expect(await rpc.handleRequest(request)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+  });
+
+  it('does not accept a model-supplied origin inside ordinary RPC params', async () => {
+    const rpc = new RpcHandlerManager({ scopePrefix: 'target', encryptionKey: null, encryptionVariant: 'plain', logger: () => {} });
+    rpc.registerHandler('permission', () => ({ ok: true }));
+    expect(await rpc.handleRequest({ method: 'target:permission', params: {
+      supervisionAuthorization: { kind: 'human' }, id: 'request', approved: true,
+    } })).toEqual({ ok: true });
+  });
+});
+
 describe('RpcHandlerManager registration receipts', () => {
+  it('advertises browser identity support and refuses a local bypass', async () => {
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionKey: null, encryptionVariant: 'plain', logger: () => {} });
+    rpc.registerHandler('daemon.browser.v1', () => ({ ok: true }));
+    const boundary = createSocketEventBoundary();
+    rpc.onSocketConnect(boundary.socket);
+    expect(boundary.socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, {
+      method: 'machine-1:daemon.browser.v1', browserAuthorizationVersion: 1,
+    });
+    expect(await rpc.invokeLocal('daemon.browser.v1', {})).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+  });
+
   it('declares memory authorization support on initial registration and reconnect without changing core registrations', () => {
     const rpc = new RpcHandlerManager({
       scopePrefix: 'machine-1', encryptionKey: null, encryptionVariant: 'plain', logger: () => {},

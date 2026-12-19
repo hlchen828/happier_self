@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger'
 import { readSessionTranscriptStorage } from '@/agent/runtime/readSessionTranscriptStorage';
 import { buildSessionEventContent } from './sessionEventContent';
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import axios from 'axios';
 import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, MessageAckResponseSchema, MessageContent, Metadata, ServerToClientEvents, Session, SessionMessageContent, SessionMessageContentSchema, Update, UserMessage, UserMessageSchema, Usage } from '../types'
@@ -19,6 +19,7 @@ import {
 } from '@happier-dev/protocol';
 import { inferAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
+import { projectPath } from '@/projectPath';
 import type { RawJSONLines } from '@/backends/claude/types';
 import { persistClaudeToolResultMedia } from '@/backends/claude/attachments/persistClaudeToolResultMedia';
 import { compactClaudeToolResultMetadata } from '@/backends/claude/utils/claudeToolResultMetadata';
@@ -63,6 +64,7 @@ import { createExecutionRunBackend } from '@/agent/executionRuns/runtime/createE
 import { CodexLikePermissionHandler } from '@/agent/permissions/CodexLikePermissionHandler';
 import type { PermissionRequestPushSender } from '@/agent/permissions/BasePermissionHandler';
 import { getOrCreateSessionPermissionRpcRouter, type SessionPermissionRpcRouter } from '@/agent/permissions/sessionPermissionRpcRouter';
+import { registerSessionSupervisionAuthority } from '@/session/supervision/sessionSupervisionAuthority';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { readCredentials, readAccountChangesCursor } from '@/persistence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -166,7 +168,7 @@ import {
     updateSessionMetadataWithAck,
     updateSessionMetadataWithAckResult,
 } from './stateUpdates';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, SUPERVISION_RUNTIME_VALIDATE_RPC_METHOD, type SocketRpcSupervisionAuthorization } from '@happier-dev/protocol/socketRpc';
 import {
     SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY,
     SessionUsageLimitRecoveryV1Schema,
@@ -879,6 +881,22 @@ export class ApiSessionClient extends EventEmitter {
         return () => { this.transcriptReplayReadyListeners.delete(listener); };
     }
 
+    // The socket can be online before the Relay has accepted this connection's publisher.
+    // Only the completed connection convergence below establishes both capabilities.
+    async waitForTranscriptPublisher(signal: AbortSignal): Promise<void> {
+        while (true) {
+            signal.throwIfAborted();
+            if (this.closed || this.runtimeTerminationStarted) throw new Error('Session closed');
+            const contract = this.sessionSyncPendingInputServerContract;
+            if (contract && contract.sessionConnectionEpoch === this.sessionConnectionEpoch
+                && contract.socket === this.socket && this.socket.connected) {
+                if (supportsRuntimeActivityV2(contract) && supportsPendingInputV1(contract)) return;
+                throw new Error('Session publisher readiness unavailable');
+            }
+            await once(this, 'session-sync-converged', { signal });
+        }
+    }
+
     private isSessionSocketOnlineForAckWrite(): boolean {
         return (this.socket as Socket<ServerToClientEvents, ClientToServerEvents> | undefined)?.connected === true
             || this.currentConnectionState.phase === 'online';
@@ -980,6 +998,7 @@ export class ApiSessionClient extends EventEmitter {
             session: Session,
             runtimeActivity?: SessionRuntimeActivityClientConfig,
             permissionNotifications?: SessionPermissionNotificationConfig,
+            supervisionRuntime?: true,
         ) {
 	        super()
 	        this.token = token;
@@ -989,6 +1008,7 @@ export class ApiSessionClient extends EventEmitter {
                 installationIdentityPath: configuration.installationIdentityFile,
             };
 	        this.metadata = normalizeSessionMetadataForRead(session.metadata);
+                if (this.metadata?.supervisionSessionV1 === true && supervisionRuntime !== true) throw new Error('Supervision session requires restricted runtime');
 	        this.metadataVersion = session.metadataVersion;
             this.sessionSocketMachineId = resolveSessionSocketMachineIdForBootstrap(session.metadata);
             this.agentState = session.agentState;
@@ -1051,6 +1071,13 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
         });
+        registerSessionSupervisionAuthority({ manager: this.rpcHandlerManager, sessionId: this.sessionId,
+            workingDirectory: typeof this.metadata?.path === 'string' ? this.metadata.path : null,
+            protectedRoots: [configuration.happyHomeDir, projectPath()],
+            readAgentState: () => this.getAgentStateSnapshot(),
+            validateOrigin: (source, signal) => this.validateSupervisionRuntime(source, signal),
+            publish: async state => { await this.updateAgentState(current => JSON.stringify(current?.supervision) === JSON.stringify(state)
+                ? current : { ...current, supervision: state }); } });
         this.executionRunPermissionHandler = new CodexLikePermissionHandler({
             session: this,
             logPrefix: '[ExecutionRun]',
@@ -1424,6 +1451,7 @@ export class ApiSessionClient extends EventEmitter {
                 if (!isResolvedContractCurrent() || signal.aborted) return false;
                 this.sessionSyncPendingInputServerContract = serverContract;
                 clearPendingInputReadiness();
+                this.emit('session-sync-converged');
                 return true;
             };
             const promise = converge().finally(() => {
@@ -3473,6 +3501,21 @@ export class ApiSessionClient extends EventEmitter {
             this.pendingMessages.push(userMessage);
         }
         return true;
+    }
+
+    private async validateSupervisionRuntime(source: SocketRpcSupervisionAuthorization, signal: AbortSignal): Promise<boolean> {
+        const socket = this.socket;
+        if (source.kind !== 'supervisor' || !socket?.connected || signal.aborted) return false;
+        let onAbort!: () => void;
+        const aborted = new Promise<null>(resolve => { onAbort = () => resolve(null); signal.addEventListener('abort', onAbort, { once: true }); });
+        try {
+            const result: unknown = await Promise.race([socket.emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method: SUPERVISION_RUNTIME_VALIDATE_RPC_METHOD,
+                params: { accountId: source.accountId, sessionId: source.sessionId, runtimeId: source.runtimeId },
+            }), aborted]);
+            return !signal.aborted && this.socket === socket && socket.connected && result !== null && typeof result === 'object'
+                && (result as { ok?: unknown }).ok === true && (result as { current?: unknown }).current === true;
+        } finally { signal.removeEventListener('abort', onAbort); }
     }
 
     onUserMessage(callback: (data: UserMessage, info?: SessionUserMessageDeliveryInfo) => unknown | Promise<unknown>) {

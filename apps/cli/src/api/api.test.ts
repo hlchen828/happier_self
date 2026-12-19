@@ -59,6 +59,7 @@ vi.mock('./encryption', () => ({
 vi.mock('@/configuration', () => ({
     configuration: {
         apiServerUrl: 'https://api.example.com',
+        publicReleaseRing: 'stable',
         sessionControlHttpTimeoutMs: 60_000,
     }
 }));

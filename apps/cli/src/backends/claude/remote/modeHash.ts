@@ -145,6 +145,7 @@ export function hashClaudeEnhancedModeForLaunch(mode: EnhancedMode): string {
         agentModeId: effectiveAgentModeId || null,
         replaySeedAllowed: mode.replaySeedAllowed !== false,
         claudeRemoteSettingSourcesOverride: settingSourcesOverride,
+        supervisionBuiltInMcpOnly: mode.supervisionBuiltInMcpOnly,
         claudeRemoteEnableFileCheckpointing: mode.claudeRemoteEnableFileCheckpointing,
         claudeCodeIncludeInNativeHistory: resolveClaudeCodeIncludeInNativeHistory(mode.claudeCodeIncludeInNativeHistory),
         claudeRemoteDisableTodos: mode.claudeRemoteDisableTodos,

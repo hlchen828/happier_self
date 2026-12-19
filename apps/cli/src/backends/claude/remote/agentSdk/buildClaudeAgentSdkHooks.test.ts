@@ -80,6 +80,22 @@ describe('buildClaudeAgentSdkHooks', () => {
     ]);
   });
 
+  it('runs the supervision execution guard for every tool before provider auto-allow, without rewriting the command', async () => {
+    const input = { command: 'sh -c "git push"' };
+    const guard = vi.fn(async (): Promise<PermissionResult | null> => ({ behavior: 'deny', message: 'human review required' }));
+    const { hooks } = buildClaudeAgentSdkHooks({ cwd: '/tmp/project', claudeConfigDir: null, getMode: makeMode,
+      onSessionFound: () => {}, onSessionHook: () => {}, canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+      beforeToolExecution: guard,
+    });
+    const registrations = hooks.PreToolUse as Array<{ matcher: string; hooks: Array<(input: unknown, id: string, options: { signal: AbortSignal }) => Promise<unknown>> }>;
+    const allTools = registrations.find(registration => registration.matcher === '*');
+    expect(allTools).toBeDefined();
+    const output = await allTools!.hooks[0]!({ tool_name: 'Bash', tool_input: input }, 'dangerous-tool', { signal: new AbortController().signal });
+    expect(guard).toHaveBeenCalledWith('Bash', input, expect.anything(), expect.objectContaining({ toolUseId: 'dangerous-tool' }));
+    expect(output).toMatchObject({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' } });
+    expect(output).not.toHaveProperty('hookSpecificOutput.updatedInput');
+  });
+
   it('preserves permission metadata and provider updates through PermissionRequest hooks', async () => {
     const updatedInput = { file_path: '/tmp/file.txt' };
     const updatedPermissions = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }];

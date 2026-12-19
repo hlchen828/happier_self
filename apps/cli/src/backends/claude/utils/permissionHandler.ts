@@ -55,6 +55,9 @@ import {
 import { buildAskUserQuestionAnswersForClaude } from './askUserQuestionAnswersForClaude';
 import { normalizeClaudeAskUserQuestionInputForPublication } from './normalizeClaudeAskUserQuestionInput';
 import { clearClaudePlanModeMetadataBestEffort } from './clearPlanModeMetadataBestEffort';
+import { getSessionSupervisionAuthority } from '@/session/supervision/sessionSupervisionAuthority';
+import type { SocketRpcSupervisionAuthorization } from '@happier-dev/protocol/socketRpc';
+import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permission/permissionModeFromMetadata';
 
 type PermissionResponse = PermissionRpcPayload;
 
@@ -66,6 +69,7 @@ function isInteractiveTool(toolName: string): boolean {
 }
 
 type PendingPermissionMetadata = {
+    readOnly?: boolean;
     toolName: string;
     input: unknown;
     sourceLocalId: string | null;
@@ -107,7 +111,7 @@ export class PermissionHandler {
         });
         this.session.getOrCreatePermissionRpcRouter().registerConsumer({
             name: 'claude-remote-permission-handler',
-            tryHandlePermissionRpc: (payload) => this.tryHandlePermissionRpc(payload),
+            tryHandlePermissionRpc: (payload, source) => this.tryHandlePermissionRpc(payload, source),
         });
         this.advertiseCapabilities();
         this.seedAllowlistFromAgentState();
@@ -148,6 +152,21 @@ export class PermissionHandler {
         })();
     }
 
+    markSupervisionExecutionGuardUnavailable = (): void => { getSessionSupervisionAuthority(this.session.client.rpcHandlerManager)?.markExecutionGuardUnavailable(); };
+
+    installSupervisionExecutionGuard = (): (() => void) | undefined =>
+        getSessionSupervisionAuthority(this.session.client.rpcHandlerManager)?.installExecutionGuard(this.session.path);
+
+    beforeToolExecution = async (toolName: string, input: unknown, mode: EnhancedMode,
+        options: { signal: AbortSignal; toolUseId?: string | null }): Promise<PermissionResult | null> => {
+        await getSessionSupervisionAuthority(this.session.client.rpcHandlerManager)?.revalidateGrant(options.signal);
+        return this.requiresHumanToolDecision(toolName, input, mode.localId) ? this.handleToolCall(toolName, input, mode, options) : null;
+    };
+
+    private requiresHumanToolDecision(toolName: string, input: unknown, localId?: string | null): boolean {
+        return getSessionSupervisionAuthority(this.session.client.rpcHandlerManager)?.requiresHumanToolDecision(toolName, input, localId) === true;
+    }
+
     private isToolExplicitlyAllowed(toolName: string, input: unknown): boolean {
         return isToolAllowedForSession(this.allowedToolIdentifiers, toolName, input);
     }
@@ -163,7 +182,7 @@ export class PermissionHandler {
                 continue;
             }
             if (context.status !== 'live') continue;
-            if (isInteractiveTool(pending.toolName)) continue;
+            if (isInteractiveTool(pending.toolName) || this.requiresHumanToolDecision(pending.toolName, pending.input, pending.sourceLocalId)) continue;
             if (this.isToolExplicitlyAllowed(pending.toolName, pending.input)) {
                 idsToApprove.push(id);
             }
@@ -298,7 +317,7 @@ export class PermissionHandler {
         this.applyPermissionResponse({ id: toolCallId, approved: true, structuredAnswersV1: opts?.answers });
     }
 
-    private async tryHandlePermissionRpc(message: PermissionResponse): Promise<boolean> {
+    private async tryHandlePermissionRpc(message: PermissionResponse, source?: SocketRpcSupervisionAuthorization): Promise<boolean> {
         const id = typeof message?.id === 'string' ? message.id : '';
         if (!id) {
             return false;
@@ -311,6 +330,9 @@ export class PermissionHandler {
             return false;
         }
 
+        if (source?.kind === 'supervisor' && getToolDescriptor(context.toolName).edit
+            && (this.pendingRequestMetadata.get(id)?.readOnly === true
+                || resolvePermissionIntentFromMetadataSnapshot({ metadata: this.session.client.getMetadataSnapshot() })?.intent === 'read-only')) return false;
         const isAskUserQuestion = isAskUserQuestionToolName(context.toolName);
         if (hasStructuredAnswers && (!this.pendingRequestMetadata.has(id) || !isAskUserQuestion)) return false;
 
@@ -327,11 +349,17 @@ export class PermissionHandler {
                 : undefined;
 
         const response = { ...message, ...(structuredAnswersV1 ? { structuredAnswersV1 } : {}) };
+        const completion = this.buildPermissionCompletion(response, context);
         const completed = await this.permissionCoordinator.completeRpcResponse({
             context,
             expectedOccurrenceId: message.occurrenceId,
-            completion: this.buildPermissionCompletion(response, context),
-            onAdmitted: () => this.recordPermissionResponse(response, context),
+            completion,
+            onAdmitted: () => {
+                if (source?.kind === 'supervisor' && completion.result.behavior === 'allow') {
+                    getSessionSupervisionAuthority(this.session.client.rpcHandlerManager)?.recordAcceptedApproval(completion.result, source);
+                }
+                this.recordPermissionResponse(response, context);
+            },
         });
         if (!completed) return false;
         return true;
@@ -533,7 +561,7 @@ export class PermissionHandler {
                 continue;
             }
             if (context.status !== 'live') continue;
-            if (isInteractiveTool(pending.toolName)) continue;
+            if (isInteractiveTool(pending.toolName) || this.requiresHumanToolDecision(pending.toolName, pending.input, pending.sourceLocalId)) continue;
             if (effectiveMode === 'bypassPermissions') {
                 idsToApprove.push(id);
                 continue;
@@ -632,6 +660,15 @@ export class PermissionHandler {
             return this.handlePermissionRequest(claimedToolUseId, toolName, rewrittenInput, options.signal, {
                 suggestions: options.suggestions,
                 sourceLocalId: mode?.localId ?? null,
+                readOnly: ['dontAsk', 'plan'].includes(resolveClaudeSdkPermissionModeFromEnhancedMode(mode)),
+            });
+        }
+
+        if (this.requiresHumanToolDecision(toolName, rewrittenInput, mode.localId)) {
+            if (!claimedToolUseId) return { behavior: 'deny', message: 'Human review requires an exact tool occurrence' };
+            return this.handlePermissionRequest(claimedToolUseId, toolName, rewrittenInput, options.signal, {
+                sourceLocalId: mode?.localId ?? null,
+                readOnly: ['dontAsk', 'plan'].includes(resolveClaudeSdkPermissionModeFromEnhancedMode(mode)),
             });
         }
 
@@ -692,6 +729,7 @@ export class PermissionHandler {
         return this.handlePermissionRequest(toolCallId, toolName, rewrittenInput, options.signal, {
             suggestions: options.suggestions,
             sourceLocalId: mode?.localId ?? null,
+            readOnly: ['dontAsk', 'plan'].includes(resolveClaudeSdkPermissionModeFromEnhancedMode(mode)),
         });
     }
 
@@ -755,7 +793,7 @@ export class PermissionHandler {
         toolName: string,
         input: unknown,
         signal: AbortSignal,
-        opts?: { suggestions?: unknown; sourceLocalId?: string | null }
+        opts?: { suggestions?: unknown; sourceLocalId?: string | null; readOnly?: boolean }
     ): Promise<PermissionResult> {
         const publicationInput = normalizeClaudeAskUserQuestionInputForPublication(toolName, input);
         if (signal.aborted) {
@@ -775,12 +813,16 @@ export class PermissionHandler {
         const hadContext = this.permissionCoordinator.getResponseContext(id) !== null;
         if (!this.pendingRequestMetadata.has(id)) {
             this.pendingRequestMetadata.set(id, {
+                readOnly: opts?.readOnly === true,
                 toolName,
                 input,
                 sourceLocalId: typeof opts?.sourceLocalId === 'string' ? opts.sourceLocalId : null,
             });
         }
 
+        if (opts?.readOnly && this.pendingRequestMetadata.has(id)) {
+            this.pendingRequestMetadata.set(id, { ...this.pendingRequestMetadata.get(id)!, readOnly: true });
+        }
         const promise = this.permissionCoordinator.requestDecision(
             {
                 requestId: id,
@@ -791,7 +833,13 @@ export class PermissionHandler {
                 permissionSuggestions: Array.isArray(opts?.suggestions) ? opts.suggestions : null,
             },
             { signal },
-        );
+        ).then(async result => {
+            const authority = getSessionSupervisionAuthority(this.session.client.rpcHandlerManager);
+            if (result.behavior === 'allow' && authority && !await authority.validateApproval(result, signal)) {
+                return { behavior: 'deny' as const, message: 'Supervision grant was revoked before tool execution' };
+            }
+            return result;
+        });
 
         const hasContext = this.permissionCoordinator.getResponseContext(id) !== null;
         if (!hasContext) {

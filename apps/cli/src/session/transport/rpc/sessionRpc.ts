@@ -1,4 +1,4 @@
-import { createSessionScopedSocket } from '@/api/session/sockets';
+import { createSessionScopedSocket, createUserScopedSocket } from '@/api/session/sockets';
 import { randomUUID } from 'node:crypto';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { encryptSessionPayload, decryptSessionPayload, type SessionEncryptionContext, type SessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -12,6 +12,7 @@ import { createRpcAcknowledgementError, markRpcRequestDisposition, readRpcReques
 
 export async function callSessionRpc(params: Readonly<{
   token: string;
+  supervisor?: true;
   sessionId: string;
   mode?: SessionStoredContentEncryptionMode;
   ctx: SessionEncryptionContext;
@@ -19,7 +20,8 @@ export async function callSessionRpc(params: Readonly<{
   request: unknown;
   timeoutMs?: number | null;
 }>): Promise<unknown> {
-  const socket = createSessionScopedSocket({ token: params.token, sessionId: params.sessionId });
+  const socket = params.supervisor ? createUserScopedSocket({ token: params.token })
+    : createSessionScopedSocket({ token: params.token, sessionId: params.sessionId });
   const timeoutMs = params.timeoutMs === null
     ? null
     : typeof params.timeoutMs === 'number' && params.timeoutMs > 0

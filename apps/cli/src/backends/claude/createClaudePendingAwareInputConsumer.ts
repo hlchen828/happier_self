@@ -1,3 +1,4 @@
+import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
 import type {
     PendingForegroundSteerability,
@@ -32,7 +33,17 @@ export function createClaudePendingAwareInputConsumer(
         refreshActiveTurnSteerability?: (() => Promise<PendingForegroundSteerability>) | undefined;
     }>,
 ): SessionProviderInputConsumer<EnhancedMode, string> {
-    const consumer = createSessionProviderInputConsumer<EnhancedMode, string>({
+    const consumer = createClaudeInputConsumer(session, opts);
+    session.registerProviderInputConsumer(consumer);
+    return consumer;
+}
+
+// Restricted sessions own their consumer directly rather than registering with the interactive launcher.
+export function createClaudeInputConsumer<Mode>(
+    session: Pick<Session, 'client' | 'accountSettings'> & { queue: MessageQueue2<Mode> },
+    opts?: Parameters<typeof createClaudePendingAwareInputConsumer>[1],
+): SessionProviderInputConsumer<Mode, string> {
+    return createSessionProviderInputConsumer<Mode, string>({
         messageQueue: session.queue,
         session: {
             materializeNextPendingMessageSafely: async (materializeOpts) => {
@@ -100,6 +111,4 @@ export function createClaudePendingAwareInputConsumer(
             : {}),
         ...(opts?.onMetadataUpdate ? { onMetadataUpdate: opts.onMetadataUpdate } : {}),
     });
-    session.registerProviderInputConsumer(consumer);
-    return consumer;
 }

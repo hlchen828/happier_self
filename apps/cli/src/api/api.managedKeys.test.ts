@@ -186,8 +186,7 @@ describe('Replay creation machine identity over real HTTP', () => {
   it('preserves plain-mode creation and exact fork lineage on an ordinary account', async () => {
     await withReplayHttpFixture({ managed: false, machineId: 'target-machine' }, async (fixture) => {
       expect(await fixture.replay('fork')).toMatchObject({ ok: true });
-      expect(fixture.posted[0]).toMatchObject({ encryptionMode: 'plain', dataEncryptionKey: null });
-      expect(fixture.posted[0]).not.toHaveProperty('machineId');
+      expect(fixture.posted[0]).toMatchObject({ encryptionMode: 'plain', dataEncryptionKey: null, machineId: 'target-machine' });
       expect(fixture.readMetadata([...fixture.rows.values()][0]!)).toMatchObject({
         machineId: 'target-machine', forkV1: { parentSessionId: 'sess_parent', parentCutoffSeqInclusive: 11, requestId: 'one-fork-attempt' },
       });
@@ -273,9 +272,12 @@ describe('managed machine key delivery', () => {
       let holdRecipientRequest = false;
       let recipientRequestHeld = false;
       let releaseRecipientRequest: (() => void) | undefined;
-      const sessionKeys = new Map(['s1', 's2', 's3'].map((id) => [id, tweetnacl.randomBytes(32)]));
+      const { encrypt } = await import('./encryption');
+      const sessionKeys = new Map(['s1', 's2', 's3', 'supervisor'].map((id) => [id, tweetnacl.randomBytes(32)]));
       const sessionRow = (id: string) => ({ id, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 0,
-        metadata: 'encrypted', metadataVersion: 1, agentState: null, agentStateVersion: 0,
+        metadata: encodeBase64(encrypt(sessionKeys.get(id)!, 'dataKey', id === 'supervisor'
+          ? { supervisionSessionV1: true, supervisionControllerAccountIdV1: 'admin' } : { machineId: 'm1' })),
+        metadataVersion: 1, agentState: null, agentStateVersion: 0,
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKeys.get(id)!,
           recipientPublicKey: identity.publicKey, randomBytes: tweetnacl.randomBytes })) });
       const app = fastify({ logger: false });
@@ -295,7 +297,7 @@ describe('managed machine key delivery', () => {
       app.get('/v2/sessions', async (request) => {
         const cursor = (request.query as Record<string, unknown>).cursor;
         return cursor === 'page-2'
-          ? { sessions: [sessionRow('s2')], nextCursor: null, hasNext: false }
+          ? { sessions: [sessionRow('s2'), sessionRow('supervisor')], nextCursor: null, hasNext: false }
           : { sessions: [sessionRow('s1')], nextCursor: 'page-2', hasNext: true };
       });
       app.get('/v2/sessions/s3', async () => ({ session: sessionRow('s3') }));
@@ -332,6 +334,8 @@ describe('managed machine key delivery', () => {
         };
         assertSessionEnvelope(publications[0], 's1');
         assertSessionEnvelope(publications[1], 's2');
+        const privateChat = MachineKeysPublishRequestSchema.parse(publications[1]).sessions.find(row => row.sessionId === 'supervisor');
+        expect(privateChat?.recipients.map(row => row.accountId)).toEqual(['admin']);
         expect(payload.recipients.map((row) => row.accountId)).toEqual(['admin', 'member']);
         const memberEnvelope = payload.recipients.find((row) => row.accountId === 'member')!.dataEncryptionKey;
         expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(memberEnvelope),
@@ -374,10 +378,15 @@ describe('managed machine key delivery', () => {
           assertSessionEnvelope(publications[0], 's1');
           assertSessionEnvelope(publications[1], 's2');
           publications.length = 0;
+          let accessInvalidated = false;
+          client.registerSupervisionStatus(() => ({ state: 'stopped', sessionId: null, runtimeId: null }), undefined,
+            () => { accessInvalidated = true; });
           holdRecipientRequest = true;
           relay.emit('update', { id: 'held-delivery', seq: 4, createdAt: 1,
             body: { t: 'managed-access-changed', machineId: 'm1' } });
           await vi.waitFor(() => expect(recipientRequestHeld).toBe(true));
+          // Access revalidation must not wait for key delivery: a revoked controller can have an in-flight model.
+          expect(accessInvalidated).toBe(true);
           // Closing the client must cancel a live HTTP read, not await an unavailable holder.
           await client.shutdown();
           expect(publications).toEqual([]);

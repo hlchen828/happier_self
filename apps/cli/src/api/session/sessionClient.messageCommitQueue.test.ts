@@ -196,7 +196,7 @@ describe('ApiSessionClient message commit queue', () => {
     { source: 'sdk', flags: { isSynthetic: true } },
     { source: 'raw', flags: { isMeta: true } },
     { source: 'raw', flags: { isSynthetic: true } },
-  ] as const)('commits internal Skill instructions as output rather than user text (%j)', async ({ source, flags }) => {
+  ] as const)('withholds internal SDK Skill text and classifies raw JSONL instructions as output (%j)', async ({ source, flags }) => {
     vi.resetModules();
     sessionSocketStub = createApiSessionSocketStub({ connected: true,
       emitWithAckResult: { ok: true, id: 'skill-prompt-row', seq: 1, localId: 'claude-jsonl:main:user:skill-prompt', didWrite: true } });
@@ -209,14 +209,16 @@ describe('ApiSessionClient message commit queue', () => {
       type: 'user', uuid: 'skill-prompt', ...flags, isSidechain: false,
       userType: 'external', sourceToolUseID: 'skill-tool', message: { role: 'user', content },
     } as const;
-    const message = source === 'sdk' ? new SDKToLogConverter(conversionContext).convert(rawMessage) : rawMessage;
     try {
-      if (!message) throw new Error('Expected internal Skill log message');
-      await client.sendClaudeSessionMessageCommittedExact(message);
+      if (source === 'sdk') {
+        expect(new SDKToLogConverter(conversionContext).convert(rawMessage)).toBeNull();
+        return;
+      }
+      await client.sendClaudeSessionMessageCommittedExact(rawMessage);
       const payload = sessionSocketStub.emitWithAck.mock.calls.find(([event]) => event === 'message')?.[1];
       expect(payload).toMatchObject({
         message: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: {
-          type: 'user', ...(source === 'sdk' ? { isMeta: true } : flags), message: { content },
+          type: 'user', ...flags, message: { content },
         } } } },
       });
     } finally {

@@ -1,3 +1,4 @@
+import { prepareClaudeSupervisionMode } from '../supervision/launchIsolation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,6 +18,7 @@ import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol';
 import { createClaudeWorkflowActivitySource } from '../workflows/claudeWorkflowActivitySource';
 import { completedNativeChildTranscript } from '../workflows/claudeWorkflowActivitySource.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { buildHappySessionControlArgs } from '@/daemon/sessionSpawnArgs';
 import { partitionClaudeSessionArgs } from '../cli/partitionClaudeSessionArgs';
 
@@ -1498,46 +1500,6 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         expect(capturedOptions.settingSources).toEqual(['project']);
     });
 
-    it('keeps settingSources fail-closed when the legacy mode explicitly selects none', async () => {
-        let capturedOptions: any = null;
-
-        const createQuery = vi.fn((_params: any) => {
-            capturedOptions = _params.options;
-            return {
-                async *[Symbol.asyncIterator]() {
-                    yield { type: 'result' } as any;
-                },
-                close: vi.fn(),
-                setPermissionMode: vi.fn(),
-                setModel: vi.fn(),
-                setMaxThinkingTokens: vi.fn(),
-                supportedCommands: vi.fn(async () => []),
-                supportedModels: vi.fn(async () => []),
-            } as any;
-        });
-
-        await claudeRemoteAgentSdk({
-            sessionId: null,
-            transcriptPath: null,
-            path: '/tmp',
-            claudeArgs: [],
-            claudeExecutablePath: '/tmp/claude',
-            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
-            isAborted: () => false,
-            nextMessage: async () => ({
-                message: 'hello',
-                mode: makeMode({ permissionMode: 'default', claudeRemoteSettingSources: 'none' } as any),
-            }),
-            onReady: () => {},
-            onSessionFound: () => {},
-            onMessage: () => {},
-            createQuery,
-        } as any);
-
-        expect(capturedOptions).toBeTruthy();
-        expect(capturedOptions.settingSources).toEqual([]);
-    });
-
     it('sets resumeSessionAt when resuming and caller provides an anchor uuid', async () => {
         let capturedOptions: any = null;
 
@@ -1636,7 +1598,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         expect(capturedOptions.mcpServers).toEqual(happierMcpServers);
     });
 
-    it('merges --mcp-config mcpServers into injected MCP servers when using the Agent SDK runner', async () => {
+    it.each([false, true])('confines --mcp-config and account servers outside prepared supervision (%s)', async prepared => {
         let capturedOptions: any = null;
 
         const createQuery = vi.fn((_params: any) => {
@@ -1658,10 +1620,12 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         const nextMessage = vi.fn(async () => {
             if (didSendFirst) return null;
             didSendFirst = true;
-            return { message: 'hello', mode: makeMode({ permissionMode: 'default' } as any) };
+            const mode = makeMode({ permissionMode: 'default' });
+            return { message: 'hello', mode: prepared ? prepareClaudeSupervisionMode(mode) : mode };
         });
 
         const happierMcpServers = {
+            account: { command: 'example' },
             happier: { command: 'node', args: ['happier-mcp.mjs', '--url', 'http://127.0.0.1:1234'] },
         };
         const userMcpConfig = JSON.stringify({
@@ -1687,7 +1651,13 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         } as any);
 
         expect(capturedOptions).toBeTruthy();
+        if (prepared) {
+            expect(capturedOptions.strictMcpConfig).toBe(true);
+            expect(capturedOptions.mcpServers).toEqual({ happier: happierMcpServers.happier });
+            return;
+        }
         expect(capturedOptions.mcpServers).toEqual(expect.objectContaining({
+            account: happierMcpServers.account,
             custom: { type: 'http', url: 'http://127.0.0.1:9999' },
             happier: expect.anything(),
         }));
@@ -3377,42 +3347,58 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         expect(capturedOptions?.settingSources).toEqual(['user', 'project', 'local']);
     });
 
-    it('keeps settingSources fail-closed when claudeRemoteSettingSourcesV2 explicitly selects no sources', async () => {
-        let capturedOptions: any = null;
-
-        const createQuery = vi.fn((_params: any) => {
-            capturedOptions = _params.options;
-            return {
-                async *[Symbol.asyncIterator]() {
-                    yield { type: 'result' } as any;
-                },
-                close: vi.fn(),
-                setPermissionMode: vi.fn(),
-                setModel: vi.fn(),
-                setMaxThinkingTokens: vi.fn(),
-                supportedCommands: vi.fn(async () => []),
-                supportedModels: vi.fn(async () => []),
-            } as any;
+    it.each([
+        { name: 'isolated target', mode: makeMode({ claudeRemoteSettingSourcesV2: [] }), reuse: true },
+        { name: 'supervisor', mode: makeMode({ claudeRemoteSettingSourcesV2: [], claudeRemoteAdvancedOptionsJson: '{"tools":[]}' }), reuse: true },
+        { name: 'legacy none', mode: makeMode({ claudeRemoteSettingSources: 'none' }), reuse: true },
+        { name: 'project only', mode: makeMode({ claudeRemoteSettingSourcesV2: ['project'] }), reuse: false },
+        { name: 'explicit plugin', mode: makeMode({ claudeRemoteSettingSourcesV2: [], claudeRemoteAdvancedOptionsJson: '{"plugins":[{"type":"local","path":"./plugin"}]}' }), reuse: false },
+    ])('limits machine credentials to isolated SDK launches ($name)', async ({ mode, reuse, name }) => {
+        await withTempDir('claude-sdk-env-', async home => {
+            const project = join(home, 'project');
+            await mkdir(join(project, '.claude'), { recursive: true });
+            await mkdir(join(home, '.claude'));
+            await writeFile(join(project, '.claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://project.invalid' } }));
+            const gateway = {
+                ANTHROPIC_BASE_URL: 'https://machine.invalid/anthropic', ANTHROPIC_AUTH_TOKEN: 'fake-machine',
+                ANTHROPIC_DEFAULT_SONNET_MODEL: 'machine-sonnet',
+            };
+            await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ env: gateway }));
+            const unset = Object.keys(process.env).filter(key => /^(ANTHROPIC_|CLAUDE_|HAPPIER_CLAUDE_|HAPPIER_CONNECTED_SERVICE_|HAPPIER_SPAWN_EXPLICIT_)/i.test(key));
+            const patch = {
+                ...Object.fromEntries(unset.map(key => [key, undefined])), HOME: home, USERPROFILE: home,
+                CLAUDE_CONFIG_DIR: join(home, '.claude'),
+            };
+            const scope = createEnvKeyScope(Object.keys(patch));
+            try {
+                scope.patch(patch);
+                let captured: Record<string, unknown> = {};
+                let sent = false;
+                await claudeRemoteAgentSdk({
+                    sessionId: null, transcriptPath: null, path: project, claudeExecutablePath: join(home, 'claude'),
+                    canCallTool: async () => ({ behavior: 'deny', message: 'No tools' }), isAborted: () => false,
+                    nextMessage: async () => {
+                        if (sent) return null;
+                        sent = true;
+                        return { message: 'hello', mode };
+                    },
+                    onReady: () => {}, onSessionFound: () => {}, onMessage: () => {},
+                    createQuery: ({ options }) => {
+                        captured = options ?? {};
+                        return {
+                            async *[Symbol.asyncIterator]() { yield { type: 'result' }; },
+                            close: vi.fn(), setPermissionMode: vi.fn(), setModel: vi.fn(), setMaxThinkingTokens: vi.fn(),
+                            supportedCommands: vi.fn(async () => []), supportedModels: vi.fn(async () => []),
+                        } as unknown as Query;
+                    },
+                });
+                expect(captured.settingSources).toEqual(name === 'project only' ? ['project'] : []);
+                for (const [key, value] of Object.entries(gateway)) {
+                    expect((captured.env as NodeJS.ProcessEnv)[key]).toBe(reuse ? value : undefined);
+                    expect(process.env[key]).toBeUndefined();
+                }
+            } finally { scope.restore(); }
         });
-
-        await claudeRemoteAgentSdk({
-            sessionId: null,
-            transcriptPath: null,
-            path: '/tmp',
-            claudeExecutablePath: '/tmp/claude',
-            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
-            isAborted: () => false,
-            nextMessage: async () => ({
-                message: 'hello',
-                mode: makeMode({ claudeRemoteSettingSourcesV2: [], claudeRemoteAgentSdkEnabled: true } as any),
-            }),
-            onReady: () => {},
-            onSessionFound: () => {},
-            onMessage: () => {},
-            createQuery,
-        } as any);
-
-        expect(capturedOptions?.settingSources).toEqual([]);
     });
 
     it('publishes supportedCommands to callback without blocking the loop', async () => {

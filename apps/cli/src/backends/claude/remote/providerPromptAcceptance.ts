@@ -3,6 +3,13 @@ import { hasClaudeQueuedUserTurns, readClaudeResultUserMessageUuids } from './re
 import { randomUUID } from 'node:crypto';
 import { readPendingLocalId } from '@happier-dev/protocol';
 import type { PendingProviderAction } from '@/agent/runtime/modeMessageQueue';
+import { isSupervisionPromptId } from '@/session/supervision/supervisionPrompt';
+
+export function supervisedPromptIds(prompt: Pick<ClaudeRemoteProviderAcceptedPrompt, 'mode' | 'userMessageLocalIds'>): string[] {
+    const ids = (prompt.userMessageLocalIds ?? []).filter(isSupervisionPromptId);
+    if (prompt.mode.localId && isSupervisionPromptId(prompt.mode.localId)) ids.push(prompt.mode.localId);
+    return ids;
+}
 
 export type ClaudeRemoteProviderPromptAcceptance = Readonly<{
     maxUserMessageSeq: number | null;

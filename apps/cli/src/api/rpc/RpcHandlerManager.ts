@@ -20,7 +20,13 @@ import {
     SocketRpcCancellationPayloadSchema,
     SocketRpcRequestIdSchema,
     SocketRpcMemoryRootSchema,
+    SocketRpcBrowserAuthorizationSchema,
     SocketRpcMemoryRootAuthorizationSchema,
+    SocketRpcSupervisionAuthorizationSchema,
+    SESSION_SUPERVISION_RPC_METHODS,
+    DAEMON_SUPERVISION_STATUS_RPC_METHOD,
+    DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD,
+    type SocketRpcSupervisionAuthorization,
     SOCKET_RPC_DEFAULT_RESPONSE_MAX_BYTES,
     SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1,
     type SocketRpcTransportAcknowledgementV1,
@@ -28,6 +34,7 @@ import {
 import {
     RPC_ERROR_CODES,
     RPC_ERROR_MESSAGES,
+    RPC_METHODS,
     SESSION_RPC_METHODS,
     isDelegatedSessionApprovalRpcMethod,
     resolveSocketRpcMemoryMethod,
@@ -76,6 +83,7 @@ export class RpcHandlerManager {
     private activeTransportRequestControllers = new Set<AbortController>();
     private activeTransportRequestControllersByRequestId = new Map<string, AbortController>();
     private idleResolvers = new Set<() => void>();
+    private supervisionAuthority: ((method: string, params: unknown, source: SocketRpcSupervisionAuthorization) => void | (() => void) | Promise<void | (() => void)>) | null = null;
     private nextHandlerExecutionId = 1;
     private activeHandlerExecutions = new Map<number, Readonly<{
         method: string;
@@ -97,11 +105,20 @@ export class RpcHandlerManager {
         this.nowMs = config.nowMs ?? (() => performance.now());
     }
 
-    private buildRegistrationPayload(method: string): Readonly<{ method: string; memoryAuthorizationVersion?: 1 }> {
+    private buildRegistrationPayload(method: string): Readonly<{ method: string; memoryAuthorizationVersion?: 1; browserAuthorizationVersion?: 1; supervisionAuthorizationVersion?: 1 }> {
         return {
             method,
+            ...(this.readUnprefixedMethod(method) === RPC_METHODS.DAEMON_BROWSER ? { browserAuthorizationVersion: 1 as const } : {}),
             ...(resolveSocketRpcMemoryMethod(method) ? { memoryAuthorizationVersion: 1 as const } : {}),
+            ...(this.supervisionAuthority || this.readUnprefixedMethod(method) === DAEMON_SUPERVISION_STATUS_RPC_METHOD
+                || this.readUnprefixedMethod(method) === DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD ? { supervisionAuthorizationVersion: 1 as const } : {}),
         };
+    }
+
+    /** One target-domain authority; transport must never infer grants from tool arguments. */
+    setSupervisionAuthority(authority: NonNullable<RpcHandlerManager['supervisionAuthority']>): void {
+        if (this.supervisionAuthority && this.supervisionAuthority !== authority) throw new Error('Supervision authority already installed');
+        this.supervisionAuthority = authority;
     }
 
     private encodeResponse(response: unknown): unknown {
@@ -164,6 +181,7 @@ export class RpcHandlerManager {
             this.activeTransportRequestControllersByRequestId.set(requestId, controller);
         }
         let handlerExecutionId: number | null = null;
+        let finishSupervisionOperation: (() => void) | undefined;
         try {
             const handler = this.handlers.get(request.method);
 
@@ -191,11 +209,29 @@ export class RpcHandlerManager {
               return this.encodeTransportResponse(request, errorResponse);
             }
 
+            const source = request.supervisionAuthorization === undefined
+                ? null : SocketRpcSupervisionAuthorizationSchema.safeParse(request.supervisionAuthorization);
+            const supervisionControl = Object.values(SESSION_SUPERVISION_RPC_METHODS).some(method => this.readUnprefixedMethod(request.method) === method);
+            if ((source && !source.success) || (supervisionControl && (!source?.success || source.data.kind !== 'account'))
+                || (source?.success && source.data.kind === 'supervisor' && !this.supervisionAuthority)) {
+                return this.encodeTransportResponse(request, { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            }
+            if (source?.success && source.data.kind === 'supervisor') {
+                const completion = await this.supervisionAuthority!(this.readUnprefixedMethod(request.method), decryptedParams, source.data);
+                if (typeof completion === 'function') finishSupervisionOperation = completion;
+            }
+
+            const browser = this.readUnprefixedMethod(request.method) === RPC_METHODS.DAEMON_BROWSER
+                ? SocketRpcBrowserAuthorizationSchema.safeParse(request.browserAuthorization) : null;
+            if (browser && (!browser.success || browser.data.machineId !== this.scopePrefix || !requestId)) {
+                return this.encodeTransportResponse(request, { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            }
             const authorizationResult: RpcAuthorizationResult = this.authorizeRequest
               ? await this.authorizeRequest({
                 method: request.method,
                 params: decryptedParams,
                 authorization: request.authorization,
+                ...(browser?.success ? { browserAuthorization: browser.data } : {}),
                 ...(request.memoryAuthorization ? { memoryAuthorization: request.memoryAuthorization } : {}),
                 transportResponseEnvelopeVersion: request.transportResponseEnvelopeVersion,
               })
@@ -257,6 +293,8 @@ export class RpcHandlerManager {
                 signal: controller.signal,
                 ...(requestId ? { transportRequestId: requestId } : {}),
                 ...(authorizeMemory ? { authorizeMemory } : {}),
+                ...(browser?.success ? { browserAuthorization: browser.data } : {}),
+                ...(source?.success ? { supervisionAuthorization: source.data } : {}),
             }));
             this.logger('[RPC] Handler returned', { method: request.method, hasResult: result !== undefined });
 
@@ -288,6 +326,7 @@ export class RpcHandlerManager {
                 };
             return this.encodeTransportResponse(request, errorResponse);
         } finally {
+            finishSupervisionOperation?.();
             if (handlerExecutionId !== null) {
                 this.activeHandlerExecutions.delete(handlerExecutionId);
             }
@@ -317,7 +356,8 @@ export class RpcHandlerManager {
         // A local process/session identity cannot attest a human's memory consent
         // or current machine grant. Only relay-admitted transport requests may
         // enter these handlers; legacy local fallbacks must fail closed.
-        if (resolveSocketRpcMemoryMethod(method)) {
+        if (method === DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD || method === DAEMON_SUPERVISION_STATUS_RPC_METHOD
+            || method === RPC_METHODS.DAEMON_BROWSER || resolveSocketRpcMemoryMethod(method) || Object.values(SESSION_SUPERVISION_RPC_METHODS).some(control => control === method)) {
             return { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
         }
         const prefixedMethod = this.getPrefixedMethod(method);

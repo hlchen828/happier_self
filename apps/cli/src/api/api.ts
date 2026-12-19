@@ -785,10 +785,11 @@ export class ApiClient {
   sessionSyncClient(
     session: Session,
     runtimeActivity?: import('./session/sessionClient').SessionRuntimeActivityClientConfig,
+    supervisionRuntime?: true,
   ): ApiSessionClient {
     return new ApiSessionClient(this.credential.token, session, runtimeActivity, {
       permissionRequestPushSender: this.pushClient,
-    });
+    }, supervisionRuntime);
   }
 
   machineSyncClient(

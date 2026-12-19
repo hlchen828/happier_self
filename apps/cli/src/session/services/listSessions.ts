@@ -4,7 +4,7 @@ import type { Credentials } from '@/persistence';
 import { summarizeSessionRow, type SessionSummary } from '@/cli/output/session/sessionSummary';
 import { buildCliSessionRowModel, type CliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionsPage, type RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import { getSessionTranscript } from './getSessionTranscript';
 import type { SemanticTranscriptItem } from './transcript/semanticTranscriptItem';
 
@@ -76,16 +76,35 @@ export async function listSessions(params: Readonly<{
   resumableOnly: boolean;
   includeRows?: boolean;
   includeLastMessagePreview?: boolean;
+  allPages?: boolean;
+  /** Index callers can consume state already in the page without exposing it in CLI output. */
+  onSessionRow?: (row: RawSessionListRow, summary: SessionSummary) => void;
+  signal?: AbortSignal;
   limit?: number;
   cursor?: string;
 }>): Promise<ListSessionsResult> {
-  const page = await fetchSessionsPage({
+  let page = await fetchSessionsPage({
     token: params.credentials.token,
     ...(params.cursor ? { cursor: params.cursor } : {}),
     ...(params.limit ? { limit: params.limit } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
     activeOnly: params.activeOnly,
     archivedOnly: params.archivedOnly,
   });
+  if (params.allPages) {
+    const sessions = [...page.sessions];
+    const cursors = new Set<string>();
+    while (page.hasNext) {
+      params.signal?.throwIfAborted();
+      if (!page.nextCursor || cursors.has(page.nextCursor)) throw new Error('Session listing pagination did not advance');
+      cursors.add(page.nextCursor);
+      page = await fetchSessionsPage({ token: params.credentials.token, cursor: page.nextCursor,
+        archivedOnly: params.archivedOnly, activeOnly: params.activeOnly,
+        ...(params.limit ? { limit: params.limit } : {}), ...(params.signal ? { signal: params.signal } : {}) });
+      sessions.push(...page.sessions);
+    }
+    page = { sessions, hasNext: false, nextCursor: null };
+  }
 
   const accountSettingsContext = await bootstrapAccountSettingsContext({
     credentials: params.credentials,
@@ -120,7 +139,7 @@ export async function listSessions(params: Readonly<{
           return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
         })
     : rowModels;
-  const resultLimit = normalizeResultLimit(params.limit);
+  const resultLimit = params.allPages ? null : normalizeResultLimit(params.limit);
   const limitedRows = resultLimit === null ? filteredRows : filteredRows.slice(0, resultLimit);
 
   const rawRowById = new Map(page.sessions.map((row) => [row.id, row] as const));
@@ -128,6 +147,7 @@ export async function listSessions(params: Readonly<{
       const rawRow = rawRowById.get(row.id);
       if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
       const session = summarizeSessionRow({ credentials: params.credentials, row: rawRow });
+      params.onSessionRow?.(rawRow, session);
       return {
         ...session,
         agentId: row.agentId,

@@ -29,6 +29,7 @@ import { resolveClaudeRemoteSessionStartPlan } from '@/backends/claude/remote/se
 import { resolveClaudeConfigDirOverride } from '@/backends/claude/utils/resolveClaudeConfigDirOverride';
 import { resolveClaudeSessionEnvOverlay } from '@/backends/claude/spawn/resolveClaudeSessionEnvOverlay';
 import { buildClaudeSubprocessEnv } from '@/backends/claude/spawn/buildClaudeSubprocessEnv';
+import { resolveIsolatedClaudeEnv } from '@/backends/claude/spawn/resolveIsolatedClaudeEnv';
 import { logClaudeRuntimeAuthEnvDiagnostic } from '@/backends/claude/spawn/logClaudeRuntimeAuthEnvDiagnostic';
 import { isCompactHookLocalCommandStdout } from '@/backends/claude/utils/isCompactHookLocalCommandStdout';
 import { normalizeClaudeToolUseNamesInSdkMessage } from '@/backends/claude/utils/normalizeClaudeToolUseNames';
@@ -108,6 +109,7 @@ import type { StreamedTranscriptFlushSummary, StreamedTranscriptWriter } from '@
 import type { SessionWorkStateV1 } from '@/session/workState/sessionWorkStateMetadata';
 import {
     createClaudeRemotePromptSettlementTracker,
+    supervisedPromptIds,
     type ClaudeRemoteProviderAcceptedPrompt,
     type ClaudeRemoteProviderPromptAcceptedHandler,
     type ClaudeRemoteProviderPromptTransportFailureHandler,
@@ -119,6 +121,7 @@ import {
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import type { ClaudeEffectiveModelObservation } from '../sessionModels/effectiveModelUpdate';
 import { isLivePrimaryClaudeProviderHook, isLivePrimaryClaudeProviderMessage, isSidechainSessionHook } from '../utils/sessionHookAttribution';
+import { isClaudeSupervisionLaunchIsolated } from '../supervision/launchIsolation';
 
 type AgentSdkQueryFactory = (params: {
     prompt: string | AsyncIterable<SDKUserMessage>;
@@ -153,6 +156,10 @@ export async function claudeRemoteAgentSdk(opts: {
      */
     happierMcpServers?: Record<string, unknown>;
     signal?: AbortSignal;
+    runtimeEnvOverlay?: Readonly<Record<string, string>>;
+    beforeToolExecution?: Parameters<typeof buildClaudeAgentSdkHooks>[0]['beforeToolExecution'];
+    onSupervisionExecutionGuardReady?: () => (() => void) | undefined;
+    onSupervisionExecutionGuardUnavailable?: () => void;
     canCallTool: (
         toolName: string,
         input: unknown,
@@ -171,6 +178,7 @@ export async function claudeRemoteAgentSdk(opts: {
 
     // Dynamic parameters
     nextMessage: () => Promise<ClaudeRemoteProviderAcceptedPrompt<EnhancedMode> | null>;
+    beforeProviderLaunch?: (runner: 'agentSdk', prompt: ClaudeRemoteProviderAcceptedPrompt) => void | Promise<void>;
     onReady: () => void | Promise<void>;
     onSubagentFlush?: () => void | Promise<void>;
     isAborted: (toolCallId: string) => boolean;
@@ -356,6 +364,18 @@ export async function claudeRemoteAgentSdk(opts: {
     });
     promptSettlements.track(initial);
 
+    // The dispatch check precedes query startup and may precede an entire foreground
+    // turn. Never reuse that decision when the SDK is finally ready for the input.
+    const canSubmit = async (prompt: ClaudeRemoteProviderAcceptedPrompt): Promise<boolean> => {
+        try {
+            await opts.beforeProviderLaunch?.('agentSdk', prompt);
+            return true;
+        } catch {
+            promptSettlements.rejectBeforeEffect(prompt);
+            return false;
+        }
+    };
+
     try {
 
     const specialCommand = parseSpecialCommand(initial.message);
@@ -415,7 +435,10 @@ export async function claudeRemoteAgentSdk(opts: {
     if (!mergedMcp && argsContainMcpConfigFlag(opts.claudeArgs)) {
         throw new Error('Invalid --mcp-config: expected JSON object with a { "mcpServers": { ... } } field.');
     }
-    const effectiveMcpServers = mergedMcp ? mergedMcp.mergedMcpServers : opts.happierMcpServers;
+    // Strict MCP suppresses discovery, not explicit servers. Keep the original trusted bridge only.
+    const effectiveMcpServers = mode.supervisionBuiltInMcpOnly
+        ? (opts.happierMcpServers?.happier ? { happier: opts.happierMcpServers.happier } : {})
+        : mergedMcp ? mergedMcp.mergedMcpServers : opts.happierMcpServers;
     const effectiveClaudeArgs = mergedMcp ? mergedMcp.filteredClaudeArgs : opts.claudeArgs;
 
     // Use args with any --mcp-config stripped for override parsing and start-plan resolution.
@@ -609,6 +632,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
     };
 
 	    const builtHooks = buildClaudeAgentSdkHooks({
+                beforeToolExecution: opts.beforeToolExecution,
 	        cwd: opts.path,
 	        claudeConfigDir,
 	        getMode: () => mode,
@@ -634,6 +658,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             }),
     });
     const hooks = builtHooks.hooks as any;
+    let disposeSupervisionExecutionGuard: (() => void) | undefined;
 
     let syntheticUuidCounter = 0;
     const createSyntheticUuid = () => `happier_synth_${process.pid}_${++syntheticUuidCounter}`;
@@ -720,9 +745,17 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             ultracode: mode.ultracode,
             supportedLevels: effortSupportedLevels,
         });
-        const claudeSubprocessEnv = withCurrentHappierSessionId({
-            ...buildClaudeSubprocessEnv({ envOverlay: sessionEnvOverlay }),
-        }, opts.happySessionId ?? '');
+        const envOverlay = { ...sessionEnvOverlay, ...opts.runtimeEnvOverlay };
+        const strictMcpConfig = mode.claudeRemoteStrictMcpServerConfig === true || argOverrides.strictMcpConfig;
+        const isolated = isClaudeSupervisionLaunchIsolated(settingSources, advancedOptions?.plugins);
+        const hasExternalMcp = Object.keys(effectiveMcpServers ?? {}).some(key => key !== 'happier');
+        const launchEnv = isolated && (!opts.onSupervisionExecutionGuardReady || !hasExternalMcp)
+            ? await resolveIsolatedClaudeEnv({
+                baseEnv: process.env, envOverlay, signal: abortSignal,
+                hasSubscriptionRefresh: Boolean(opts.claudeSubscriptionAccessTokenRefreshSelection),
+            })
+            : buildClaudeSubprocessEnv({ envOverlay });
+        const claudeSubprocessEnv = withCurrentHappierSessionId(launchEnv, opts.happySessionId ?? '');
         const extraArgs = (() => {
             const out: Record<string, string | null> = Object.create(null);
             out['replay-user-messages'] = null;
@@ -771,7 +804,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             fallbackModel: argOverrides.fallbackModel ?? mode.fallbackModel,
             maxTurns: argOverrides.maxTurns,
             systemPrompt: buildSystemPrompt(),
-            strictMcpConfig: mode.claudeRemoteStrictMcpServerConfig === true || argOverrides.strictMcpConfig,
+            strictMcpConfig,
             ...(opts.happierMcpServers ? { mcpServers: opts.happierMcpServers } : {}),
             env: claudeSubprocessEnv,
             executable: runtimeExecutable,
@@ -1063,17 +1096,29 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         });
         opts.onWorkflowActivityObserverReady?.();
         await opts.runtimeActivityAdapter?.activateObservation('claude-agent-sdk-provider-observer-installed');
+        if (opts.beforeProviderLaunch && !await canSubmit(initial)) {
+            messages.end();
+            return;
+        }
         opts.setUserMessageSender?.((message: SDKUserMessage) => messages.push(message));
-        messages.push({
-            type: 'user',
-            uuid: promptSettlements.submit(initial),
-            session_id: '',
-            parent_tool_use_id: null,
-            message: {
-                role: 'user',
-                content: [{ type: 'text', text: initial.message }],
-            },
-        });
+        const submitPrompt = (prompt: ClaudeRemoteProviderAcceptedPrompt, supervisedId: string | undefined): void | Promise<void> => {
+            if (supervisedId) mode = { ...mode, localId: supervisedId };
+            messages.push({
+                type: 'user',
+                uuid: promptSettlements.submit(prompt),
+                session_id: '',
+                parent_tool_use_id: null,
+                message: {
+                    role: 'user',
+                    content: [{ type: 'text', text: prompt.message }],
+                },
+            });
+            if (prompt.pendingProviderAction !== 'steer' && supervisedId) {
+                return opts.onProviderPromptStarted?.();
+            }
+        };
+        const initialTurnStart = submitPrompt(initial, supervisedPromptIds(initial)[0]);
+        if (initialTurnStart) await initialTurnStart;
 
         let foregroundTaskInterruptId: string | null = null;
         let detachedTaskInterruptId: string | null = null;
@@ -1613,15 +1658,18 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             return;
                         }
 
-                        mode = next.mode;
-                        lastTurnFlushSummary = null;
-
-                        try {
-                            await applyRuntimeSettingsUpdatesIfNeeded(resolveDesiredRuntimeSettingsSnapshot(mode));
-                        } catch (error) {
-                            reportRuntimeSettingsFailure(error, true);
-                            promptSettlements.rejectBeforeEffect(next);
-                            continue;
+                        // A supervisor can supply text, never a new model or permission mode.
+                        // Leave the foreground tool identity untouched until final admission.
+                        const supervisedId = supervisedPromptIds(next)[0];
+                        if (!supervisedId) {
+                            mode = next.mode;
+                            try {
+                                await applyRuntimeSettingsUpdatesIfNeeded(resolveDesiredRuntimeSettingsSnapshot(mode));
+                            } catch (error) {
+                                reportRuntimeSettingsFailure(error, true);
+                                promptSettlements.rejectBeforeEffect(next);
+                                continue;
+                            }
                         }
 
                         if (nextSpecial.type === 'compact') {
@@ -1652,21 +1700,13 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             }
                         }
 
-                        if (pendingProviderAction !== 'steer') {
-                            if (opts.onBeforeProviderPrompt) await opts.onBeforeProviderPrompt();
-                            resetForegroundTurn();
-                        }
+                        if (pendingProviderAction !== 'steer' && opts.onBeforeProviderPrompt) await opts.onBeforeProviderPrompt();
+                        if (opts.beforeProviderLaunch && !await canSubmit(next)) continue;
+                        lastTurnFlushSummary = null;
+                        if (pendingProviderAction !== 'steer') resetForegroundTurn();
                         foregroundTurnInterruptActive = true;
-                        messages.push({
-                            type: 'user',
-                            uuid: promptSettlements.submit(next),
-                            session_id: '',
-                            parent_tool_use_id: null,
-                            message: {
-                                role: 'user',
-                                content: [{ type: 'text', text: next.message }],
-                            },
-                        });
+                        const turnStart = submitPrompt(next, supervisedId);
+                        if (turnStart) await turnStart;
 
                         updateThinking(true);
                         opts.onInFlightSteerAvailabilityChange?.(true);
@@ -2243,6 +2283,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         }
                     }
 
+                    if (subtype === 'init' && opts.beforeToolExecution && !disposeSupervisionExecutionGuard) {
+                        if (isolated && strictMcpConfig && !hasExternalMcp) disposeSupervisionExecutionGuard = opts.onSupervisionExecutionGuardReady?.();
+                        else opts.onSupervisionExecutionGuardUnavailable?.();
+                    }
                     if (subtype === 'init' || subtype === 'compact_boundary') {
                         if (system.session_id) {
                             const transcriptPath = latestClaudeSessionId === system.session_id && latestTranscriptPath
@@ -2426,6 +2470,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         }
         throw e;
     } finally {
+        disposeSupervisionExecutionGuard?.();
         disposeProviderMessageObservation?.();
         await opts.setPermissionModeApplier?.(null);
         opts.onInFlightSteerAvailabilityChange?.(false);

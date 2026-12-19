@@ -25,7 +25,17 @@ import { backoff } from '@/utils/time';
 import { createConnectedServicesProjectionRetryScheduler } from './connectedServices/connectedServicesProjectionRetryScheduler';
 import { isConnectedServiceGenerationReconciliationNotAcknowledgeableError } from '@/daemon/connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations';
 import { RpcHandlerManager, type RpcHandlerRegistrationReadiness } from './rpc/RpcHandlerManager';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import {
+    SOCKET_RPC_EVENTS, DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD, DAEMON_SUPERVISION_STATUS_RPC_METHOD,
+    SUPERVISION_RUNTIME_BIND_RPC_METHOD, SUPERVISION_RUNTIME_RELEASE_RPC_METHOD, SUPERVISION_MANAGED_CHECK_RPC_METHOD,
+    SupervisionInspectRequestV1Schema, SupervisionCancelInspectRequestV1Schema,
+    type SupervisionInspectRequestV1, type SupervisionCancelInspectRequestV1,
+} from '@happier-dev/protocol/socketRpc';
+import { SupervisionSettingsV1Schema, type SupervisionSettingsV1, type SupervisionRuntimeStateV1 } from '@happier-dev/protocol';
+import { resolveRpcReplyJsonMaxBytes } from '@/api/rpc/rpcReplyJsonBudget';
+import type { RpcHandlerContext } from './rpc/types';
+import type { SessionBrowser } from '@/daemon/browser/sessionBrowser';
+import { SessionBrowserRequestSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     sealAccountScopedBlobCiphertext,
@@ -177,6 +187,7 @@ function isMachineReplacedSocketError(error: unknown, diagnostic: Record<string,
 }
 
 export class ApiMachineClient {
+    private onManagedGrantChange?: () => void;
     private readonly managedKeyDelivery: ReturnType<typeof startManagedMachineKeyDelivery> | null;
     private onContentKeyChanged: (() => void) | undefined;
     private readonly connectedServiceImportAccount: ApiMachineClientDeps['connectedServiceImportAccount'];
@@ -232,6 +243,7 @@ export class ApiMachineClient {
             return;
         }
         this.rpcHandlerManager.onSocketDisconnect();
+        this.browser?.onTransportDisconnect();
         this.stopKeepAlive();
         this.socket = null;
     }
@@ -345,7 +357,8 @@ export class ApiMachineClient {
         this.keptDueAtMs = deps?.initialKeptDueAtMs;
         this.connectedServiceImportAccount = deps?.connectedServiceImportAccount;
         this.managedKeyDelivery = machine.managed && deps?.connectedServiceImportAccount
-            ? startManagedMachineKeyDelivery({ client: this, machine, credentials: deps.connectedServiceImportAccount.credentials })
+            ? startManagedMachineKeyDelivery({ client: this, machine, credentials: deps.connectedServiceImportAccount.credentials,
+                onGrantChange: () => this.onManagedGrantChange?.() })
             : null;
         // Initialize RPC handler manager
         this.rpcHandlerManager = new RpcHandlerManager({
@@ -418,6 +431,140 @@ export class ApiMachineClient {
         });
     }
 
+    private supervisionSummary({ state, sessionId, runtimeId, decisionRevision }: SupervisionRuntimeStateV1): SupervisionRuntimeStateV1 {
+        return { state, sessionId, runtimeId, ...(decisionRevision ? { decisionRevision } : {}) };
+    }
+
+    registerSupervisionStatus(
+        readState: (source?: RpcHandlerContext['supervisionAuthorization']) => SupervisionRuntimeStateV1,
+        configure?: (settings: SupervisionSettingsV1, source: NonNullable<RpcHandlerContext['supervisionAuthorization']>) => Promise<void>,
+        onGrantChange?: () => void,
+        inspection?: (request: SupervisionInspectRequestV1 | SupervisionCancelInspectRequestV1, source?: RpcHandlerContext['supervisionAuthorization']) => void,
+    ): void {
+        this.onManagedGrantChange = onGrantChange;
+        if (configure && this.machine.managed && this.machine.encryptionVariant === 'dataKey') {
+            this.rpcHandlerManager.registerHandler(DAEMON_SUPERVISION_CONFIGURE_RPC_METHOD, async (raw: unknown, _legacy?: unknown, context?: RpcHandlerContext) => {
+                const source = context?.supervisionAuthorization;
+                const parsed = SupervisionSettingsV1Schema.safeParse(raw);
+                if (source?.kind !== 'account' || !source.machineGrant || context?.signal.aborted || !parsed.success
+                    || parsed.data.machineId !== this.machine.id) return { ok: false };
+                const audit = { machineId: this.machine.id, accountId: source.accountId,
+                    administrator: source.machineGrant.administrator, operation: parsed.data.enabled ? 'configure' : 'stop' };
+                try {
+                    await configure(parsed.data, source);
+                    logger.infoFile('[supervision] Managed control acknowledged', audit);
+                    return { ok: true };
+                } catch (error) {
+                    logger.warnFile('[supervision] Managed control rejected', audit);
+                    throw error;
+                }
+            });
+        }
+        this.rpcHandlerManager.registerHandler(DAEMON_SUPERVISION_STATUS_RPC_METHOD, (request: unknown, _legacy?: unknown, context?: RpcHandlerContext) => {
+            const { failureReason, inspectionRequestId, ...snapshot } = readState(context?.supervisionAuthorization);
+            const input = asRecord(request);
+            const source = context?.supervisionAuthorization;
+            const admitted = this.machine.managed
+                ? this.machine.encryptionVariant === 'dataKey' && source?.kind === 'account' && !!source.machineGrant
+                : this.machine.encryptionVariant !== 'plain' && !source;
+            const canInspect = context && !context.signal.aborted && admitted
+                && snapshot.state === 'running' && snapshot.sessionId && snapshot.runtimeId;
+            if (input && ('inspect' in input || 'cancelInspect' in input)) {
+                if (!canInspect || !inspection) {
+                    throw new Error('Supervision inspection unavailable');
+                }
+                const parsed = 'inspect' in input ? SupervisionInspectRequestV1Schema.safeParse(input)
+                    : SupervisionCancelInspectRequestV1Schema.safeParse(input);
+                if (!parsed.success) throw new Error('Invalid supervision inspection');
+                const key = 'inspect' in parsed.data ? parsed.data.inspect : parsed.data.cancelInspect;
+                if (snapshot.sessionId !== key.sessionId || snapshot.runtimeId !== key.runtimeId) throw new Error('Supervision runtime changed');
+                inspection(parsed.data, source);
+                return { accepted: true };
+            }
+            // Older readers strictly parse v1. Never put diagnostics into shared presence.
+            const failure = input?.includeFailureReason === true && failureReason && snapshot.state === 'failed' ? { failureReason } : {};
+            if (input?.details !== true || this.machine.encryptionVariant === 'plain') {
+                return { ...this.supervisionSummary(snapshot), ...failure };
+            }
+            const cursor = input.decisionCursor ?? 0;
+            const state = { ...snapshot, ...failure,
+                ...(cursor === 0 && input.includeInspection === true && canInspect && inspectionRequestId ? { inspectionRequestId } : {}),
+            };
+            const rows = state.decisions;
+            if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0
+                || (cursor > 0 && (!state.decisionRevision || input.decisionRevision !== state.decisionRevision
+                    || !rows || cursor >= rows.length))) throw new Error('Stale supervision history');
+            if (!rows?.length) return state;
+
+            // Reserve the cursor and envelope first. Count UTF-8 JSON and array separators, not characters.
+            const page = { ...(cursor ? this.supervisionSummary(state) : state), decisions: [] as typeof rows };
+            let remaining = resolveRpcReplyJsonMaxBytes(configuration.rpcResponseMaxBytes)
+                - Buffer.byteLength(JSON.stringify({ ...page, nextDecisionCursor: rows.length }));
+            for (let index = cursor; index < rows.length; index++) {
+                const row = rows[index]!;
+                remaining -= Buffer.byteLength(JSON.stringify(row)) + (index === cursor ? 0 : 1);
+                if (remaining < 0) {
+                    if (!page.decisions.length) throw new Error('Supervision decision exceeds RPC reply budget');
+                    return { ...page, nextDecisionCursor: index };
+                }
+                page.decisions.push(row);
+            }
+            return page;
+        });
+    }
+
+    get managedSupervisionHost(): boolean {
+        return this.machine.managed === true && this.machine.encryptionVariant === 'dataKey';
+    }
+
+    async checkManagedSupervision(controllerAccountId: string, grantCreatedAt: number, inspection?: Readonly<{
+        sessionId: string; runtimeId: string; targetSessionIds: string[];
+    }>): Promise<boolean> {
+        const socket = this.socket;
+        const connection = socket?.id;
+        if (!this.managedSupervisionHost || !socket?.connected || !connection) throw new Error('Managed supervision unavailable');
+        const result = asRecord(await socket.timeout(configuration.sessionControlHttpTimeoutMs).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+            method: SUPERVISION_MANAGED_CHECK_RPC_METHOD, params: { controllerAccountId, grantCreatedAt, ...(inspection ? { inspection } : {}) },
+        }));
+        if (this.socket !== socket || !socket.connected || socket.id !== connection || result?.ok !== true || typeof result.current !== 'boolean') {
+            throw new Error('Managed supervision not verified');
+        }
+        return result.current;
+    }
+
+    async bindSupervisionRuntime(sessionId: string, controllerAccountId?: string, grantCreatedAt?: number): Promise<Readonly<{ token: string; runtimeId: string }>> {
+        const socket = this.socket;
+        if (!socket?.connected) throw new Error('Supervision daemon transport unavailable');
+        const result: unknown = await socket.timeout(configuration.sessionControlHttpTimeoutMs).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+            method: SUPERVISION_RUNTIME_BIND_RPC_METHOD, params: { sessionId, ...(controllerAccountId ? { controllerAccountId, grantCreatedAt } : {}) },
+        });
+        const parsed = asRecord(result);
+        if (this.socket !== socket || !socket.connected || parsed?.ok !== true || typeof parsed.token !== 'string'
+            || typeof parsed.runtimeId !== 'string') throw new Error('Relay does not support restricted supervision');
+        return { token: parsed.token, runtimeId: parsed.runtimeId };
+    }
+
+    async releaseSupervisionRuntime(sessionId: string, runtimeId: string): Promise<void> {
+        const socket = this.socket;
+        if (!socket?.connected) return; // The old issuer socket is already gone, so its grants fail revalidation.
+        const result: unknown = await socket.timeout(configuration.sessionControlHttpTimeoutMs).emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+            method: SUPERVISION_RUNTIME_RELEASE_RPC_METHOD, params: { sessionId, runtimeId },
+        });
+        if (asRecord(result)?.ok !== true) throw new Error('Supervision identity release was not acknowledged');
+    }
+
+    async publishSupervisionState(state: SupervisionRuntimeStateV1): Promise<void> {
+        // All managed key recipients can read presence, but only the controller can open its session.
+        const summary = this.supervisionSummary(this.machine.managed ? { ...state, sessionId: null, runtimeId: null } : state);
+        await this.updateDaemonState(current => current && JSON.stringify(current.supervision) === JSON.stringify(summary)
+            ? current : { ...(current ?? { status: 'running' }), supervision: summary });
+    }
+
+    private browser: SessionBrowser | null = null;
+    async closeSessionBrowser(sessionId: string) {
+        await this.browser?.closeSession(sessionId);
+    }
+
     setRPCHandlers({
         spawnSession,
         spawnSessionForHandoff,
@@ -433,6 +580,27 @@ export class ApiMachineClient {
         machineTransferChannel,
         directPeerTransfer,
     }: MachineRpcHandlers, deps?: MachineRpcHandlerDeps) {
+        if (isSessionActive && this.machine.encryptionVariant !== 'plain') {
+            this.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_BROWSER, async (raw: unknown, _legacy?: unknown, context?: RpcHandlerContext) => {
+                const request = SessionBrowserRequestSchema.safeParse(raw);
+                const actor = context?.browserAuthorization;
+                if (!context?.transportRequestId || !request.success || !actor || actor.machineId !== this.machine.id
+                    || actor.sessionId !== request.data.sessionId) return { ok: false, error: 'forbidden' };
+                const { sessionId, command } = request.data;
+                if (command.action === 'open') {
+                    const { SessionBrowser } = await import('@/daemon/browser/sessionBrowser');
+                    if (!await isSessionActive(sessionId) || context.signal.aborted) return { ok: false, error: 'closed' };
+                    this.browser ??= new SessionBrowser();
+                }
+                const result = await this.browser?.execute(request.data, actor, context.signal) ?? { ok: false as const, error: 'closed' as const };
+                if (['open', 'close', 'takeover', 'handoff', 'shareView'].includes(command.action)) {
+                    logger.infoFile('[Browser] control', { accountId: actor.accountId, machineId: actor.machineId, sessionId,
+                        action: command.action, result: result.ok ? 'ok' : result.error });
+                }
+                return result;
+            });
+            this.rpcLifecycleRegistrations.push({ dispose: async () => { await this.browser?.dispose(); } });
+        }
         const machineRpcLifecycleRegistration = registerMachineRpcHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
             machineId: this.machine.id,

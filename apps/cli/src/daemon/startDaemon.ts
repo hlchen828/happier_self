@@ -268,6 +268,7 @@ import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from './spa
 import { createDaemonSpawnAttemptRegistry } from './spawn/daemonSpawnAttemptRegistry';
 import { normalizeSpawnSessionDirectory } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { startAutomationWorker, type AutomationWorkerHandle } from './automation/automationWorker';
+import { startSupervisionWorker } from './supervision/supervisionWorker';
 import { startMemoryWorker, type MemoryWorkerHandle } from './memory/memoryWorker';
 import { createDaemonConnectivityCoordinator } from './connection/createDaemonConnectivityCoordinator';
 import {
@@ -1560,6 +1561,9 @@ function mapExistingSessionAttachFailureToSpawnError(reason: import('./sessionEn
         errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_MISSING_ENCRYPTION_KEY,
         errorMessage: 'Failed to open session encryption key for resume.',
       };
+    case 'supervisionRuntimeRequired':
+      return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+        errorMessage: 'Supervision sessions can only run through the restricted daemon supervision runtime. Use Supervision settings.' };
     case 'clientE2eeRequired':
       return {
         type: 'error',
@@ -2050,6 +2054,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       });
       let apiMachineForSessions: ApiMachineClient | null = null;
       let automationWorker: AutomationWorkerHandle | null = null;
+      let supervisionWorker: Awaited<ReturnType<typeof startSupervisionWorker>> | null = null;
+      let supervisionWorkerStartup: Promise<void> | null = null;
       let memoryWorker: MemoryWorkerHandle | null = null;
       let apiMachine: ApiMachineClient | null = null;
       const providerAccountSettings = createProviderAccountSettingsController({
@@ -5801,6 +5807,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           if (trackedBeforeExit?.happySessionId) {
             const stillLive = getCurrentChildren().some((child) => child.happySessionId === trackedBeforeExit.happySessionId);
             if (!stillLive) {
+              await apiMachineForSessions?.closeSessionBrowser?.(trackedBeforeExit.happySessionId);
               // A connected-service forced restart respawns the session — treat the deferred switch as
               // applied-via-restart (settle, no misleading "Account switch cancelled"), not terminated.
               connectedServiceTurnDeferralQueue.cancelSession(
@@ -8591,6 +8598,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 }, keptDueAtMs);
             apiMachine = connectedApiMachine;
             apiMachineForSessions = connectedApiMachine;
+            if (connectedApiMachine) {
+              supervisionWorkerStartup = (async () => {
+                if (supervisionWorker) await supervisionWorker.stop();
+                const worker = await startSupervisionWorker({ credentials, api, machine: connectedApiMachine, machineId });
+                if (shutdownInitiated || apiMachine !== connectedApiMachine) await worker.stop();
+                else supervisionWorker = worker;
+              })().catch(error => logger.warn('[DAEMON RUN] Supervision startup unavailable', { error: error instanceof Error ? error.name : 'unknown' }));
+            }
             await reconcileSessionMachineAccessBindings();
 
             // Set RPC handlers
@@ -9252,6 +9267,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             },
           });
       }
+      await supervisionWorkerStartup;
+      if (supervisionWorker) await supervisionWorker.stop().catch(error => logger.warn('[DAEMON RUN] Supervision cleanup failed', { error: error instanceof Error ? error.name : 'unknown' }));
       if (automationWorker) {
         automationWorker.stop();
       }

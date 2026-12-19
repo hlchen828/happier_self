@@ -27,6 +27,10 @@ export function buildClaudeAgentSdkHooks(params: Readonly<{
     source?: string;
   }) => void;
   onSessionHook: (data: Record<string, unknown>) => void;
+  beforeToolExecution?: (
+    toolName: string, input: unknown, mode: EnhancedMode,
+    options: { signal: AbortSignal; toolUseId?: string | null },
+  ) => Promise<PermissionResult | null>;
   canCallTool: (
     toolName: string,
     input: unknown,
@@ -115,7 +119,22 @@ export function buildClaudeAgentSdkHooks(params: Readonly<{
       hooks: [buildPermissionHook('PermissionRequest')],
       timeout: permissionHookTimeoutSeconds,
     }],
-    PreToolUse: [{
+    PreToolUse: [
+      ...(params.beforeToolExecution ? [{
+        matcher: '*',
+        timeout: permissionHookTimeoutSeconds,
+        hooks: [async (input: unknown, toolUseId: string | undefined, options: { signal?: AbortSignal } | undefined) => {
+          const payload = readRecord(input);
+          const toolInput = payload.tool_input ?? payload.toolInput ?? {};
+          const decision = await params.beforeToolExecution!(readString(payload.tool_name) ?? 'unknown_tool', toolInput, params.getMode(), {
+            signal: options?.signal ?? new AbortController().signal,
+            toolUseId: readString(toolUseId) ?? readString(payload.tool_use_id),
+          });
+          return decision ? buildClaudePermissionHookResponse({ hookEventName: 'PreToolUse', toolInput, decision })
+            : { continue: true, suppressOutput: true };
+        }],
+      }] : []),
+      {
       matcher: 'AskUserQuestion',
       hooks: [buildPermissionHook('PreToolUse')],
       timeout: permissionHookTimeoutSeconds,

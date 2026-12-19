@@ -339,6 +339,12 @@ updated CLI daemon and uses the existing spawn RPC and session metadata format.
 
 ## Automated session targets and permissions (development)
 
+The custom supervision worker accepts one-shot inspection only for its current
+owner or managed controller runtime. It checks target identities against the account index and runs
+an isolated model turn with no tools. The model sees numbered status and summary
+entries. Results go to the same private decision journal as ordinary supervision.
+Inspection never enters the action bridge or grants access to target transcripts.
+
 Action machine discovery reads the authenticated account inventory on the selected
 relay, independently of the caller's local daemon profiles. Revoked and replaced
 rows are excluded; offline machines remain visible with `daemonRunning: false`.
@@ -1859,6 +1865,46 @@ graph TB
 ```
 
 The daemon is a long-lived process responsible for running sessions in the background and maintaining machine presence.
+
+### Account background supervision (custom development)
+
+`daemon/supervision/supervisionWorker.ts` owns one supervision runtime on the account's
+chosen machine and consumes the existing daemon connection and shutdown lifecycle.
+A managed daemon authenticates as the machine, not the human controller. It receives
+controller settings over encrypted machine RPC instead of reading the human's account
+settings with machine credentials. Its session index is limited to that machine's
+identity. The relay checks the controller's current grant independently of the model.
+On a managed host, the worker serializes the controller’s settings, ID and grant
+creation time into a protected atomic intent encrypted with the machine identity
+key, not the shared resource key. Its scope includes the relay, machine and identity.
+A daemon shutdown preserves intent. An explicit stop or confirmed revocation
+retires it. A reconnect or process restart must validate the exact grant with
+the relay before a fresh session starts. The normal bind checks again. Neither
+runtime tokens, pending inspections nor target grants are restored. Managed
+history is scoped by controller and grant generation; the private supervision
+session's immutable tag restricts session key delivery.
+Control audit entries identify the actor, machine and operation without rule text.
+The Claude catalog entry supplies the existing Agent SDK runtime, with built-in tools
+removed and only restricted Happier action/read/proposal tools exposed. The model does
+not receive the daemon's account credentials or arbitrary filesystem, shell or network
+control. This is separate from automation's scheduled claim semantics.
+
+`accountSessionIndex.ts` reads all ordinary and archived Relay listing pages, without a
+machine filter or transcript prefetch, then consumes account-scoped narrow progress
+pushes. Reconnects reconcile a complete snapshot; presence/read receipts and unchanged
+control observations do not schedule model work. Actual target requests and work-state
+are read on demand, and additional context is limited to the latest result/user-role
+message when needed. These texts are task data, never permission or user-approval proof.
+
+The `supervisionSettingsV1` account setting contains placement/backend/profile/model
+preferences and user-confirmed long-term rules, not grants. Temporary chat uses the
+supervision session's existing input, transcript and provider-acceptance owners. A
+proposed rule change remains a proposal until the user confirms it. Runtime status is
+published from the daemon's actual lifecycle; disabling preferences is not itself a
+stopped acknowledgement. Supervision sessions cannot resume through an unrestricted
+ordinary backend. Takeover is currently limited to the isolated Claude target path
+specified in [the protocol](protocol.md#background-supervision-custom-development).
+The real model/two-machine closure remains a separate, unperformed validation gate.
 
 ### Lifecycle
 

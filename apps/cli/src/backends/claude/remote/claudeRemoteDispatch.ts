@@ -8,6 +8,7 @@ import { isFeatureId } from '@happier-dev/protocol';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { normalizeClaudeRemoteMode } from './normalizeClaudeRemoteMode';
 import { resolveClaudeRemoteSessionStartPlan } from './sessionStartPlan';
+import { reportClaudeRemoteProviderPromptTransportFailure } from './providerPromptAcceptance';
 import type {
     ClaudeRemoteProviderAcceptedPrompt,
     ClaudeRemoteProviderPromptAcceptedHandler,
@@ -108,6 +109,7 @@ function readStringArray(value: unknown): string[] | undefined {
 
 export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage }>(
     opts: T & {
+        beforeProviderLaunch?: (runner: ClaudeRemoteRunnerKind | null, prompt: ClaudeRemoteProviderAcceptedPrompt) => void | Promise<void>;
         onResumeSessionAtRejected?: ResumeSessionAtRejectedHandler | null;
         onRunnerSelected?: ((runner: ClaudeRemoteRunnerKind | null) => void) | null;
         onPromptAcceptedByProvider?: ClaudeRemoteProviderPromptAcceptedHandler | null;
@@ -158,7 +160,17 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
         onPromptAcceptedByProvider,
         onPromptTransportFailure,
     };
-    const createNextMessage = (): NextMessage => {
+    const admit = async (runner: ClaudeRemoteRunnerKind | null, prompt: ClaudeRemoteProviderAcceptedPrompt) => {
+        try {
+            await baseOpts.beforeProviderLaunch?.(runner, prompt);
+            return true;
+        } catch (error) {
+            if (!originalOnPromptTransportFailure) throw error;
+            reportClaudeRemoteProviderPromptTransportFailure(onPromptTransportFailure, prompt, 'rejected_before_effect');
+            return false;
+        }
+    };
+    const createNextMessage = (runner: ClaudeRemoteRunnerKind | null): NextMessage => {
         let usedFirst = false;
         return async () => {
             if (!usedFirst) {
@@ -166,7 +178,11 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
                 return first;
             }
             consumedBeyondFirst = true;
-            return opts.nextMessage();
+            // A denial belongs to this Pending row, not to the background input pump.
+            for (;;) {
+                const prompt = await opts.nextMessage();
+                if (!prompt || await admit(runner, prompt)) return prompt;
+            }
         };
     };
 
@@ -187,6 +203,7 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
         if (decision.state !== 'enabled') {
             throw new Error('Claude unified terminal runtime is disabled by feature policy');
         }
+        if (!await admit(null, first)) return;
         baseOpts.onRunnerSelected?.(null);
         const unifiedStartPlan = resolveClaudeRemoteSessionStartPlan({
             sessionId: readOptionalString((baseOpts as Record<string, unknown>).sessionId),
@@ -212,7 +229,7 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
             ),
             startupLifecycleIntent,
             allowFirstInputBeforeSessionStart: true,
-            nextMessage: createNextMessage(),
+            nextMessage: createNextMessage(null),
         });
         return;
     }
@@ -226,6 +243,7 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
 
         while (true) {
             try {
+                if (!await admit('agentSdk', first)) return;
                 baseOpts.onRunnerSelected?.('agentSdk');
                 await repairClaudeTranscriptAfterInterrupt({
                     sessionId: (baseOpts as any).sessionId ?? null,
@@ -236,7 +254,7 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
                 await resolvedAgentSdk({
                     ...baseOpts,
                     resumeSessionAt: omitResumeSessionAt ? null : resumeSessionAt,
-                    nextMessage: createNextMessage(),
+                    nextMessage: createNextMessage('agentSdk'),
                 } as any);
                 return;
             } catch (error) {
@@ -264,9 +282,10 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
                     continue;
                 }
 
-                if (canFallback && (isClaudeAgentSdkAuthenticationError(error) || isClaudeAgentSdkEarlyExitError(error))) {
+                if (canFallback && !first.mode.supervisionBuiltInMcpOnly && (isClaudeAgentSdkAuthenticationError(error) || isClaudeAgentSdkEarlyExitError(error))) {
+                    if (!await admit('legacy', first)) return;
                     baseOpts.onRunnerSelected?.('legacy');
-                    await resolvedLegacy({ ...baseOpts, nextMessage: createNextMessage() } as any);
+                    await resolvedLegacy({ ...baseOpts, nextMessage: createNextMessage('legacy') } as any);
                     return;
                 }
                 throw error;
@@ -274,6 +293,7 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
         }
     }
 
+    if (!await admit('legacy', first)) return;
     baseOpts.onRunnerSelected?.('legacy');
-    await resolvedLegacy({ ...baseOpts, nextMessage: createNextMessage() } as any);
+    await resolvedLegacy({ ...baseOpts, nextMessage: createNextMessage('legacy') } as any);
 }

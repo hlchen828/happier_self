@@ -302,6 +302,9 @@ export async function fetchSessionsPage(params: Readonly<{
   if (isAuthenticationStatus(response.status)) {
     throwAuthenticationStatusError(response.status);
   }
+  if (params.archivedOnly && params.cursor && response.status === 400 && response.data?.error === 'Invalid cursor format') {
+    throw createHttpStatusError(400, 'Archived session cursor is no longer valid', 'archived_cursor_invalid');
+  }
   if (response.status !== 200) {
     throwUnexpectedHttpStatusError(response.status, `Unexpected status from ${path}: ${response.status}`);
   }

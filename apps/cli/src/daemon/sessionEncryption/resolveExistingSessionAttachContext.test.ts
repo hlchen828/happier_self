@@ -47,6 +47,13 @@ describe('resolveExistingSessionAttachContext', () => {
     expect(vi.mocked(fetchSessionByIdCompat)).not.toHaveBeenCalled();
   });
 
+  it('does not resume a supervision session through an unrestricted ordinary provider', async () => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({ id: 'supervisor', encryptionMode: 'plain',
+      metadata: JSON.stringify({ flavor: 'claude', supervisionSessionV1: true, claudeSessionId: 'native', path: '/tmp' }), dataEncryptionKey: null }));
+    await expect(resolveExistingSessionAttachContext({ token: 't', sessionId: 'supervisor', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, credentials: null }))
+      .resolves.toEqual({ ok: false, reason: 'supervisionRuntimeRequired' });
+  });
+
   it('returns a v2 plain attach payload and vendorResumeId for plaintext sessions', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(
       createSessionRecordFixture({

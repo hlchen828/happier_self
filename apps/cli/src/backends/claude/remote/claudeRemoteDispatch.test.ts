@@ -7,6 +7,40 @@ import { claudeRemoteDispatch } from './claudeRemoteDispatch';
 import { getProjectPath } from '../utils/path';
 
 describe('claudeRemoteDispatch', () => {
+    it('settles a denied first input without starting a provider or attempting a fallback', async () => {
+        const rejected: string[] = [];
+        const started: string[] = [];
+        await claudeRemoteDispatch({
+            nextMessage: async () => ({ message: 'expired', userMessageLocalIds: ['supervision:first'], mode: { permissionMode: 'default' as const } }),
+            beforeProviderLaunch: () => { throw new Error('Grant expired'); },
+            onRunnerSelected: runner => { started.push(String(runner)); },
+            onPromptTransportFailure: failure => { if (failure.kind === 'rejected_before_effect') rejected.push(...failure.userMessageLocalIds); },
+        });
+        expect(rejected).toEqual(['supervision:first']);
+        expect(started).toEqual([]);
+    });
+
+    it('checks a subsequent prompt before handing it to an already running SDK', async () => {
+        const queue = ['human', 'revoked', 'later'];
+        const delivered: string[] = [];
+        const rejected: string[] = [];
+        const dispatch = claudeRemoteDispatch({
+            nextMessage: async () => {
+                const message = queue.shift();
+                return message ? { message, userMessageLocalIds: [message], mode: { permissionMode: 'default' as const, claudeRemoteAgentSdkEnabled: true } } : null;
+            },
+            onPromptTransportFailure: failure => { if (failure.kind === 'rejected_before_effect') rejected.push(...failure.userMessageLocalIds); },
+            beforeProviderLaunch: (runner, prompt) => {
+                if (runner !== 'agentSdk' || prompt.message === 'revoked') throw new Error('Grant expired');
+            },
+        }, { claudeRemoteAgentSdk: async ({ nextMessage }) => {
+            for (let prompt = await nextMessage(); prompt; prompt = await nextMessage()) delivered.push(prompt.message);
+        } });
+        await dispatch;
+        expect(rejected).toEqual(['revoked']);
+        expect(delivered).toEqual(['human', 'later']);
+    });
+
     it('routes to unified terminal before Agent SDK and clears the prior SDK-stream owner', async () => {
         const mockLegacy = vi.fn(async () => {});
         const mockAgentSdk = vi.fn(async () => {});
@@ -444,6 +478,16 @@ describe('claudeRemoteDispatch', () => {
         expect(onRunnerSelected).toHaveBeenCalledWith('agentSdk');
         expect(mockAgentSdk).toHaveBeenCalledTimes(1);
         expect(mockLegacy).toHaveBeenCalledTimes(0);
+    });
+
+    it('never relaunches a prepared SDK target in the unguarded legacy runner', async () => {
+        const legacy = vi.fn(async () => {});
+        const mode = { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, supervisionBuiltInMcpOnly: true } as const;
+        await expect(claudeRemoteDispatch({ nextMessage: async () => ({ message: 'hello', mode }) }, {
+            claudeRemote: legacy,
+            claudeRemoteAgentSdk: async () => { throw new Error('Failed to authenticate. API Error: 401'); },
+        })).rejects.toThrow('Failed to authenticate');
+        expect(legacy).not.toHaveBeenCalled();
     });
 
     it('falls back to legacy runner when Agent SDK runner fails with an authentication error before consuming additional messages', async () => {

@@ -343,6 +343,88 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
+  it('reports rejected supervision input through the active unified terminal generation', async () => {
+    const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
+    const outcomes: unknown[] = [];
+    let generation = 0;
+    Object.assign(session.client, {
+      bindProviderInputOutcomeProducer: ({ mode }: { mode: string }) => {
+        const active = ++generation;
+        return (outcome: object) => { if (generation === active) outcomes.push({ mode, ...outcome }); };
+      },
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const closed = createDeferred<void>();
+    const delivered: string[] = [];
+    mockRunClaudeUnifiedTerminalSession.mockImplementationOnce(async ({ nextMessage }: {
+      nextMessage: () => Promise<{ message: string } | null>;
+    }) => {
+      for (let i = 0; i < 2; i++) {
+        const next = await nextMessage();
+        if (!next) return;
+        delivered.push(next.message);
+      }
+      await closed.promise;
+    });
+    const mode = { permissionMode: 'default', claudeUnifiedTerminalEnabled: true } as const;
+    for (const id of ['human', 'supervision:restored', 'later']) {
+      session.queue.push(id, mode, { userMessageLocalId: id, providerAcceptancePending: true });
+    }
+    const launcher = claudeRemoteLauncher(session);
+    const switchHandler = await switchHandlerReady;
+    try {
+      await vi.waitFor(() => expect(delivered).toEqual(['human', 'later']));
+      expect(outcomes).toMatchObject([{ mode: 'unifiedTerminal', kind: 'rejected_before_effect', localId: 'supervision:restored' }]);
+    } finally {
+      closed.resolve(undefined);
+      await Promise.all([Promise.resolve(switchHandler({ to: 'local' })), session.cleanup(), launcher]);
+    }
+  });
+
+  it('settles a restored supervision prompt before runner selection and accepts the next human prompt', async () => {
+    const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
+    const outcomes: unknown[] = [];
+    Object.assign(session.client, {
+      bindProviderInputOutcomeProducer: () => (outcome: unknown) => { outcomes.push(outcome); },
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const closed = createDeferred<void>();
+    const inputs: unknown[] = [];
+    type Options = Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0];
+    const createQuery: NonNullable<Options['createQuery']> = ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        if (typeof prompt === 'string') throw new Error('Expected streaming input');
+        const input = await prompt[Symbol.asyncIterator]().next();
+        if (input.done) throw new Error('Expected human input');
+        inputs.push(input.value.message.content);
+        yield { ...input.value, isReplay: true, session_id: 'restored' };
+        yield { type: 'result', subtype: 'success', session_id: 'restored', queued_turn_count: 0 };
+        await closed.promise;
+      },
+      close: () => closed.resolve(undefined),
+    } as unknown as Query);
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Options) => actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({
+      ...opts, claudeExecutablePath: '/tmp/claude', createQuery,
+    }));
+    const mode = { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false } as const;
+    session.queue.push('expired', mode, { userMessageLocalId: 'supervision:restored', providerAcceptancePending: true });
+    const launcher = claudeRemoteLauncher(session);
+    const switchHandler = await switchHandlerReady;
+    try {
+      await vi.waitFor(() => expect(outcomes).toMatchObject([{ kind: 'rejected_before_effect', localId: 'supervision:restored' }]));
+      expect(inputs).toEqual([]);
+      await vi.waitFor(() => expect(session.client.sessionTurnLifecycle?.hasActiveTurn()).toBe(false));
+      session.queue.push('human', mode, { userMessageLocalId: 'human', providerAcceptancePending: true });
+      await vi.waitFor(() => expect(outcomes[1]).toMatchObject({ kind: 'accepted', localId: 'human' }));
+      expect(inputs).toEqual([[{ type: 'text', text: 'human' }]]);
+    } finally {
+      closed.resolve(undefined);
+      await Promise.all([Promise.resolve(switchHandler({ to: 'local' })), session.cleanup(), launcher]);
+    }
+  });
+
   it('starts a fresh Claude session for the first remote message when the observed terminal id never materialized', async () => {
     const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
     Object.assign(session.client, {

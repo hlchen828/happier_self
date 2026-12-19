@@ -29,7 +29,7 @@ function pathApi(platform: NodeJS.Platform) {
   return platform === 'win32' ? win32 : posix;
 }
 
-function resolveRealPathForAuthorization(pathValue: string, platform: NodeJS.Platform): string {
+export function resolveFilesystemPathForAuthorization(pathValue: string, platform: NodeJS.Platform): string {
   const resolved = normalizeFilesystemPathForPolicy(pathValue, platform);
   if (platform !== process.platform) {
     return resolved;
@@ -55,7 +55,7 @@ function resolveRealPathForAuthorization(pathValue: string, platform: NodeJS.Pla
 }
 
 function resolveAllowedRootForAuthorization(pathValue: string, platform: NodeJS.Platform): string {
-  return resolveRealPathForAuthorization(pathValue, platform);
+  return resolveFilesystemPathForAuthorization(pathValue, platform);
 }
 
 async function resolveRealPathForAuthorizationAsync(pathValue: string, platform: NodeJS.Platform): Promise<string> {
@@ -91,7 +91,7 @@ export function isWithinResolvedRoot(targetPath: string, rootPath: string, platf
 }
 
 function isWithinRoot(targetPath: string, rootPath: string, platform: NodeJS.Platform): boolean {
-  const target = filesystemPathComparisonKey(resolveRealPathForAuthorization(targetPath, platform), platform);
+  const target = filesystemPathComparisonKey(resolveFilesystemPathForAuthorization(targetPath, platform), platform);
   const root = filesystemPathComparisonKey(resolveAllowedRootForAuthorization(rootPath, platform), platform);
   return isWithinResolvedRoot(target, root, platform);
 }

@@ -3,7 +3,9 @@ import type {
     SocketRpcRequestPayload,
     SocketRpcTransportAcknowledgementV1,
     SocketRpcMemoryAuthorization,
+    SocketRpcBrowserAuthorization,
     SocketRpcMemoryRoot,
+    SocketRpcSupervisionAuthorization,
 } from '@happier-dev/protocol/socketRpc';
 
 /**
@@ -26,6 +28,8 @@ export type RpcHandler<TRequest = any, TResponse = any> = (
  */
 export type RpcHandlerContext = Readonly<{
     signal: AbortSignal;
+    supervisionAuthorization?: SocketRpcSupervisionAuthorization;
+    browserAuthorization?: SocketRpcBrowserAuthorization;
     /** Validated relay-minted transport correlation for this target request. */
     transportRequestId?: string;
     /** Revalidates this original active transport occurrence; absence never authorizes memory. */
@@ -88,6 +92,7 @@ export interface RpcHandlerConfig {
         params: unknown;
         authorization?: SocketRpcAuthorizationContext;
         memoryAuthorization?: SocketRpcMemoryAuthorization;
+        browserAuthorization?: SocketRpcBrowserAuthorization;
         transportResponseEnvelopeVersion?: 1;
     }>) => RpcAuthorizationResult | Promise<RpcAuthorizationResult>;
     projectTransportAcknowledgement?: (request: Readonly<{

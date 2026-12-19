@@ -1,5 +1,6 @@
 import type { SessionEncryptionContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { randomUUID } from 'node:crypto';
+import { createSupervisionPromptId } from '@/session/supervision/supervisionPrompt';
 import { buildSessionEventContent } from '@/api/session/sessionEventContent';
 
 import {
@@ -403,6 +404,9 @@ async function waitForAssistantOutcomeAfterCurrentUserTurn(params: Readonly<{
 
 export async function sendSessionMessage(params: Readonly<{
   credentials: Credentials;
+  /** Host-held restricted credential; never supplied by action input. */
+  supervisionToken?: string;
+  supervisionDecision?: Readonly<{ sessionId: string; isCurrent: () => boolean }>;
   idOrPrefix: string;
   message: string;
   provenance?: SessionMessageProvenanceV1;
@@ -447,7 +451,20 @@ export async function sendSessionMessage(params: Readonly<{
   if (params.localId !== undefined && readPendingLocalId(params.localId) === null) {
     throw new Error('Pending localId must not be blank');
   }
-  const localId = readPendingLocalId(params.localId) ?? randomUUID();
+  const localId = params.supervisionToken ? createSupervisionPromptId() : readPendingLocalId(params.localId) ?? randomUUID();
+  if (params.supervisionToken) {
+    if (params.kind === 'notice' || params.wait || params.permissionModeOverride !== undefined || params.modelOverride !== undefined
+        || (params.requestedAction !== undefined && params.requestedAction.kind !== 'steer_if_active')
+        || sessionTarget.rawSession.active !== true || params.supervisionDecision?.sessionId !== sessionId
+        || !params.supervisionDecision.isCurrent()) {
+      return { ok: false, code: 'unsupported', message: 'Supervision cannot change permissions, models, delivery policy or resume an inactive runtime' };
+    }
+    const result = await callSessionRpc({ token: params.supervisionToken, supervisor: true, sessionId, ctx: sessionTarget.ctx, mode: sessionTarget.mode,
+      method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND}`, request: { text: params.message, localId, meta: params.provenance
+        ? { [HAPPIER_SESSION_MESSAGE_PROVENANCE_META_KEY]: params.provenance } : {} }, timeoutMs: params.timeoutMs });
+    if (!result || typeof result !== 'object' || (result as { ok?: unknown }).ok !== true) return { ok: false, code: 'unsupported', message: 'Target refused supervision message' };
+    return { ok: true, sessionId, localId, waited: false };
+  }
   if (params.kind === 'notice') {
     const record = buildSessionEventContent({
       type: 'message',

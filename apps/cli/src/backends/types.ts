@@ -278,6 +278,8 @@ export type CliDetectSpec = Readonly<{
 }>;
 
 export type AgentCatalogEntry = Readonly<{
+  /** Present only when a backend can enforce a restricted supervisor tool surface at execution. */
+  createSupervisionRuntime?: import('@/daemon/supervision/supervisionTypes').SupervisionRuntimeFactory;
   id: CatalogAgentId;
   cliSubcommand: CatalogAgentId;
   /**

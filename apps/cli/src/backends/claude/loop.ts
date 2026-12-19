@@ -86,6 +86,7 @@ export interface EnhancedMode {
     claudeRemoteMaxThinkingTokens?: number | null;
     claudeRemoteDisableTodos?: boolean;
     claudeRemoteStrictMcpServerConfig?: boolean;
+    supervisionBuiltInMcpOnly?: true;
     claudeRemoteDebugEnabled?: boolean;
     claudeRemoteVerboseEnabled?: boolean;
     claudeRemoteDebugCategories?: ReadonlyArray<'api' | 'mcp' | 'hooks' | 'file' | '1p'>;

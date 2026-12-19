@@ -77,6 +77,7 @@ const claudeConnectedServiceCredentialLifecycleDescriptor: ConnectedServiceCrede
 };
 
 export const agent = {
+  createSupervisionRuntime: async (params) => (await import('./supervision/createClaudeSupervisionRuntime')).createClaudeSupervisionRuntime(params),
   id: AGENTS_CORE.claude.id,
   cliSubcommand: AGENTS_CORE.claude.cliSubcommand,
   getCliCommandHandler: async () => (await import('@/backends/claude/cli/command')).handleClaudeCliCommand,

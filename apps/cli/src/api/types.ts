@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { UsageSchema } from '@/api/usage'
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload as ProtocolSocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc'
-import { CliUpdateFactsSchema, SentFromSchema } from '@happier-dev/protocol'
+import { CliUpdateFactsSchema, SentFromSchema, SupervisionRuntimeStateV1Schema } from '@happier-dev/protocol'
 import type { ExecutionRunPublicState } from '@happier-dev/protocol'
 import type {
   AcpConfigOptionOverridesV1,
@@ -363,6 +363,7 @@ export type MachineRegistrationIdentity = Readonly<
  * Daemon state - dynamic runtime information (frequently updated)
  */
 export const DaemonStateSchema = lazySchema(() => z.object({
+  supervision: SupervisionRuntimeStateV1Schema.optional().catch(undefined),
   status: z.union([
     z.enum(['running', 'shutting-down']),
     z.string() // Forward compatibility
@@ -531,6 +532,9 @@ export type SessionHandoffMetadataV1 = {
 };
 
 export type Metadata = {
+  /** This session must never resume through an unrestricted ordinary backend. */
+  supervisionSessionV1?: boolean;
+  supervisionControllerAccountIdV1?: string;
   path: string,
   host: string,
   version?: string,
@@ -836,6 +840,8 @@ export type Metadata = {
 export type InFlightSteerUnavailableReason = 'backend_unsupported' | 'unsafe_window' | 'turn_settling' | 'user_terminal_draft';
 
 export type AgentState = {
+  /** Target-owned acknowledgement and live processing projection; not account preferences. */
+  supervision?: import('@happier-dev/protocol/socketRpc').SessionSupervisionStateV1 | null;
   controlledByUser?: boolean | null | undefined
   localControl?: {
     attached?: boolean | null | undefined

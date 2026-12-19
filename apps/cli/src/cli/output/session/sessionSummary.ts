@@ -59,6 +59,7 @@ export function summarizeSessionRow(params: Readonly<{
     ...(machineId ? { machineId } : {}),
     ...(permissionMode ? { permissionMode } : {}),
     ...(isSystem ? { isSystem, systemPurpose: systemMetadata?.key ?? null } : {}),
+    ...(metadata?.supervisionSessionV1 === true ? { supervisionSessionV1: true } : {}),
     ...(readShare(params.row.share) !== undefined ? { share: readShare(params.row.share) } : {}),
     ...((params.row as any)?.encryptionMode ? { encryptionMode: (params.row as any).encryptionMode } : {}),
     encryption,
