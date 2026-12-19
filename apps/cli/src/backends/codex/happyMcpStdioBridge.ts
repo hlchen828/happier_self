@@ -14,6 +14,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { randomUUID } from 'node:crypto';
+import { browserBridgePath, browserClientHeader } from '@/mcp/server/sessionBrowserDefinition';
 import { registerHappierMcpBridgeTools } from './registerHappierMcpBridgeTools';
 import { registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
@@ -50,6 +52,8 @@ async function main() {
     process.exit(2);
   }
 
+  const browserAvailable = new URL(baseUrl).pathname.startsWith(browserBridgePath);
+  const browserClient = randomUUID();
   let httpClient: Client | null = null;
 
   async function ensureHttpClient(): Promise<Client> {
@@ -59,7 +63,9 @@ async function main() {
       { capabilities: {} }
     );
 
-    const transport = new StreamableHTTPClientTransport(new URL(baseUrl));
+    const transport = new StreamableHTTPClientTransport(new URL(baseUrl), browserAvailable
+      ? { requestInit: { headers: { [browserClientHeader]: browserClient } } }
+      : undefined);
     try {
       await withMcpTimeout(client.connect(transport), {
         timeoutMs: MCP_BRIDGE_STARTUP_TIMEOUT_MS,
@@ -80,6 +86,7 @@ async function main() {
   });
 
   registerHappierMcpBridgeTools(server as any, {
+    browserAvailable,
     callHttpTool: async (name, args, extra) => {
       const client = await ensureHttpClient();
       const requestExtra = extra && typeof extra === 'object'

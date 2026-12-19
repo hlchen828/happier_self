@@ -1,3 +1,4 @@
+import { browserToolDefinition, browserToolName } from '@/mcp/server/sessionBrowserDefinition';
 import { listBuiltInHappierTools } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 
 type ToolRegistrar = Readonly<{
@@ -7,6 +8,7 @@ type ToolRegistrar = Readonly<{
 export function registerHappierMcpBridgeTools(
   server: ToolRegistrar,
   deps: Readonly<{
+    browserAvailable?: boolean;
     callHttpTool: (name: string, args: unknown, extra?: unknown) => Promise<any>;
   }>,
 ): void {
@@ -23,6 +25,7 @@ export function registerHappierMcpBridgeTools(
     }
   };
 
+  if (deps.browserAvailable) server.registerTool(browserToolName, browserToolDefinition, forward(browserToolName));
   for (const tool of listBuiltInHappierTools({ surface: 'session_agent' })) {
     const meta = {
       description: tool.description,

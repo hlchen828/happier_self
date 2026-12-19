@@ -7,13 +7,14 @@ import {
   type SocketRpcAuthorizationContext,
 } from '@happier-dev/protocol';
 import { resolveSocketRpcMemoryMethod } from '@happier-dev/protocol/rpc';
-import { SocketRpcMemoryAuthorizationSchema, type SocketRpcMemoryAuthorization } from '@happier-dev/protocol/socketRpc';
+import { SocketRpcMemoryAuthorizationSchema, type SocketRpcMemoryAuthorization, type SocketRpcBrowserAuthorization } from '@happier-dev/protocol/socketRpc';
 
 type MachineRpcAuthorizationRequest = Readonly<{
   method: string;
   params: unknown;
   authorization?: SocketRpcAuthorizationContext;
   memoryAuthorization?: SocketRpcMemoryAuthorization;
+  browserAuthorization?: SocketRpcBrowserAuthorization;
   transportResponseEnvelopeVersion?: 1;
 }>;
 
@@ -47,6 +48,12 @@ export function authorizeMachineRpcRequest(
   const authorization = parseSocketRpcAuthorizationContext(request.authorization);
   const authorizedSessionId = authorization?.sessionId ?? null;
   const requestSessionId = readSessionIdFromParams(request.params);
+  if (sessionWriteMethod === RPC_METHODS.DAEMON_BROWSER) {
+    const browser = request.browserAuthorization;
+    if (!browser || browser.sessionId !== authorizedSessionId || request.method !== `${browser.machineId}:${sessionWriteMethod}`) {
+      return { ok: false, error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
+    }
+  }
   if (
     sessionWriteMethod === RPC_METHODS.STOP_SESSION
     && !request.authorization

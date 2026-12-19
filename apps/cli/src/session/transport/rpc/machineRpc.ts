@@ -8,7 +8,7 @@ import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol';
-import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, type SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import { randomUUID } from 'node:crypto';
 import {
   createSocketRpcDisconnectGuard,
@@ -21,6 +21,8 @@ import { createRpcAcknowledgementError, markRpcRequestDisposition, readRpcReques
  * is given. The caller owns retry policy; this boundary has no timeout redrive.
  */
 export async function callExactMachineRpc(params: Readonly<{
+  /** Revalidate live caller permissions after key resolution and socket connection. */
+  beforeIssue?: () => void;
   credentials: Credentials;
   machineId: string;
   method: string;
@@ -66,6 +68,9 @@ export async function callExactMachineRpc(params: Readonly<{
 
   try {
     const machineEncryption = await resolveMachineRpcEncryption({ credentials: params.credentials, machineId, timeoutMs: connectTimeoutMs });
+    if (params.method === RPC_METHODS.DAEMON_BROWSER && machineEncryption.encryptionVariant === 'plain') {
+      throw new MachineRpcEncryptionError('target_key_unavailable');
+    }
     const connectPromise = waitForSocketConnect(socket as unknown as import('socket.io-client').Socket, connectTimeoutMs);
     const connectedOrDisconnected = Promise.race([connectPromise, disconnectGuard.disconnected]);
     socket.connect();
@@ -87,6 +92,7 @@ export async function callExactMachineRpc(params: Readonly<{
         }, timeoutMs);
       }
       try {
+        params.beforeIssue?.();
         requestEmitted = true;
         socket.emit(
           SOCKET_RPC_EVENTS.CALL,

@@ -103,6 +103,12 @@ export class DeferredApiSessionClient {
   }
 
   sessionId: string;
+
+  // A fast-start PID identifies a process, not a session authorized for RPC.
+  getAttachedSessionId(): string | null {
+    return this.cancelled || this.runtimeTerminationStarted ? null : this.target?.sessionId ?? null;
+  }
+
   private readonly limits: DeferredSessionBufferLimits;
   readonly rpcHandlerManager: RpcHandlerManagerLike;
   readonly startupRpcHandlerManager: RpcHandlerManagerLike;

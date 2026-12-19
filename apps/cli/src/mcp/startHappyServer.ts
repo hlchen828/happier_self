@@ -1,3 +1,6 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import { browserBridgePath, browserClientHeader, browserToolDefinition, browserToolName } from './server/sessionBrowserDefinition';
+import { createBrowserAction } from './server/sessionBrowserTool';
 import { createServer, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AddressInfo } from "node:net";
@@ -25,6 +28,7 @@ export type HappyMcpExecutionRunService = Readonly<{
 
 export type HappyMcpSessionClient = {
     sessionId: string;
+    getAttachedSessionId?(): string | null;
     rpcHandlerManager: RpcHandlerManagerLike;
     sendClaudeSessionMessage(message: any, meta?: Record<string, unknown>): void;
     sendSessionEvent?: ApiSessionClient['sendSessionEvent'];
@@ -67,6 +71,15 @@ export async function startHappyServer(
         isActionEnabled,
         actionsSettings: actionSettingsProvider.getActionsSettings(),
     }).map((tool) => tool.name);
+    // A PID and port can both be reused. Unattached bridges need a fresh capability;
+    // only an already identified session can recover its path on the same port.
+    const sessionId = client.getAttachedSessionId ? client.getAttachedSessionId() : client.sessionId;
+    const capabilityScope = sessionId ?? `startup:${randomUUID()}`;
+    const browserCredentials = client.sessionId && client.getPermissionMode && client.getCurrentSessionLocation && opts?.credentials?.encryption
+        ? opts.credentials : null;
+    const browserAction = browserCredentials && createBrowserAction(client, browserCredentials);
+    let browserPath: string | null = null;
+    if (browserCredentials) toolNamesSnapshot.push(browserToolName);
     const keepAliveIntervalMs = configuration.mcpSseKeepAliveIntervalMs;
 
     //
@@ -74,6 +87,13 @@ export async function startHappyServer(
     //
 
     const server = createServer(async (req, res) => {
+        // On adoption, previously installed root bridges can keep using their original
+        // tools, but only the session-specific path may access the browser.
+        const legacyBridge = requestedPort > 0 && req.url === '/';
+        if (browserCredentials && (req.headers.origin !== undefined || (!legacyBridge && (!browserPath || req.url !== browserPath)))) {
+            res.writeHead(403).end();
+            return;
+        }
         // Claude Code keeps a long-lived standalone GET SSE stream open for MCP notifications.
         // Without periodic bytes on that stream, the client times out and reconnects every ~5 minutes.
         // Keepalives are only needed for the standalone GET stream (POST response streams are short-lived).
@@ -91,6 +111,11 @@ export async function startHappyServer(
             getAccountSettings: opts?.getAccountSettings ?? null,
         });
 
+        if (browserAction && browserPath === req.url && (sessionId === null || client.sessionId === sessionId)) {
+            // This header identifies an observation stream, never an authorization grant.
+            const caller = req.headers[browserClientHeader];
+            mcp.registerTool(browserToolName, browserToolDefinition, args => browserAction(args, typeof caller === 'string' ? caller : ''));
+        }
         const transport = new StreamableHTTPServerTransport({
             // NOTE: Returning session id here will result in claude
             // sdk spawn to fail with `Invalid Request: Server already initialized`
@@ -145,7 +170,13 @@ export async function startHappyServer(
         server.listen(requestedPort, "127.0.0.1", () => {
             server.off('error', reject);
             const addr = server.address() as AddressInfo;
-            resolve(new URL(`http://127.0.0.1:${addr.port}`));
+            // Preserve the capability on same-session port recovery without storing a new secret.
+            if (browserCredentials) {
+                const capability = createHmac('sha256', browserCredentials.token)
+                    .update(`happier:session-browser:v1:${addr.port}:${capabilityScope}`).digest('base64url');
+                browserPath = `${browserBridgePath}${capability}`;
+            }
+            resolve(new URL(`http://127.0.0.1:${addr.port}${browserPath ?? '/'}`));
         });
     });
 

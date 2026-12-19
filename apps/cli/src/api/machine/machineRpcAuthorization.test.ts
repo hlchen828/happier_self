@@ -38,6 +38,19 @@ describe('authorizeMachineRpcRequest', () => {
     })).toMatchObject({ ok: false });
   });
 
+  it('rejects unbound browser input and mismatches between the encrypted and admitted session', () => {
+    const method = 'machine-1:daemon.browser.v1';
+    const request = { method, params: { sessionId: 'one' } };
+    expect(authorizeMachineRpcRequest(request).ok).toBe(false);
+    const admitted = { ...request, authorization: { kind: 'session.write' as const, sessionId: 'one' } };
+    const browserAuthorization = { v: 1 as const, role: 'member' as const, accountId: 'member', grantIds: ['grant'], machineId: 'machine-1', sessionId: 'one' };
+    expect(authorizeMachineRpcRequest(admitted).ok).toBe(false);
+    expect(authorizeMachineRpcRequest({ ...admitted, browserAuthorization, params: { sessionId: 'two' } }).ok).toBe(false);
+    expect(authorizeMachineRpcRequest({ ...admitted, browserAuthorization: { ...browserAuthorization, sessionId: 'two' } }).ok).toBe(false);
+    expect(authorizeMachineRpcRequest({ ...admitted, browserAuthorization: { ...browserAuthorization, machineId: 'other' } }).ok).toBe(false);
+    expect(authorizeMachineRpcRequest({ ...admitted, browserAuthorization }).ok).toBe(true);
+  });
+
   it('allows machine RPC methods that do not require session-write authorization', () => {
     expect(authorizeMachineRpcRequest({
       method: 'machine-1:daemon.sessionRunner.status.get',

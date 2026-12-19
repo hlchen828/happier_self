@@ -100,6 +100,59 @@ describe('callMachineRpc', () => {
     expect(axiosGet.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines'))).toHaveLength(0);
   });
 
+  it('binds browser RPC to the live runner and rechecks permission before sending and releasing an image', async () => {
+    const { createBrowserAction } = await import('@/mcp/server/sessionBrowserTool');
+    const secret = getRandomBytes(32);
+    const credentials = { token: 'test', encryption: { type: 'legacy' as const, secret } };
+    let allowed = true;
+    const client = {
+      sessionId: 'session',
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'session', encryptionKey: secret, encryptionVariant: 'legacy' }),
+      sendClaudeSessionMessage: () => {}, updateMetadata: () => {},
+      getPermissionMode: () => allowed ? 'yolo' as const : 'read-only' as const,
+      getCurrentSessionLocation: () => ({ machineId: 'host' }),
+    };
+    const command = { action: 'snapshot' };
+    const browser = createBrowserAction(client, credentials);
+    const call = () => browser({ command });
+    const sent: unknown[] = [];
+    let revokeOnReply = false;
+    socket.emit.mockImplementation((_event, payload, callback) => {
+      sent.push({ method: payload.method, authorization: payload.authorization,
+        body: decrypt(secret, 'legacy', decodeBase64(payload.params, 'base64')) });
+      if (revokeOnReply) allowed = false;
+      callback({ ok: true, result: encodeBase64(encrypt(secret, 'legacy', {
+        ok: true, revision: 'rev', control: 'agent', tabs: [], activeTab: 'tab', url: 'about:blank', jpeg: 'YWJj',
+      })) });
+    });
+    await expect(browser({ command, source: 'user' })).resolves.toMatchObject({ isError: true });
+    socket.connect.mockImplementationOnce(() => { allowed = false; triggerSocketEvent('connect'); });
+    await expect(call()).resolves.toMatchObject({ isError: true });
+    expect(sent).toHaveLength(0);
+    allowed = true;
+    await expect(call()).resolves.toMatchObject({ content: [{ type: 'text' }, { type: 'image', data: 'YWJj' }] });
+    expect(sent).toEqual([{ method: `host:${RPC_METHODS.DAEMON_BROWSER}`, authorization: { kind: 'session.write', sessionId: 'session' },
+      body: { sessionId: 'session', source: 'agent', command } }]);
+    const edit = { command: { action: 'text', text: 'once' }, revision: 'rev' };
+    socket.emit.mockImplementationOnce((_event, _payload, callback) => callback({ ok: true, result: 'lost' }));
+    await expect(browser(edit)).resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('unknown_outcome') }] });
+    const issued = socket.emit.mock.calls.length;
+    await expect(browser(edit)).resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('snapshot_required') }] });
+    expect(socket.emit.mock.calls).toHaveLength(issued);
+    revokeOnReply = true;
+    await expect(call()).resolves.toMatchObject({ isError: true, content: [{ type: 'text' }] });
+  });
+
+  it('never sends a browser command over a plaintext machine connection', async () => {
+    axiosGet.mockImplementation(async (url: unknown) => String(url).endsWith('/v1/account/encryption')
+      ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+      : { status: 200, data: { machine: { id: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } });
+    await expect(callMachineRpc({ credentials: { token: 'token', encryption: null }, machineId: 'plain',
+      method: RPC_METHODS.DAEMON_BROWSER, request: { sessionId: 'session' } }))
+      .rejects.toMatchObject({ rpcErrorCode: 'MACHINE_RPC_ENCRYPTION_ERROR' });
+    expect(socket.emit).not.toHaveBeenCalled();
+  });
+
   it('executes plain machine RPC through the real handler without encryption material', async () => {
     axiosGet.mockImplementation(async (url: unknown) => String(url).endsWith('/v1/account/encryption')
       ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }

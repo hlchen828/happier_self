@@ -93,6 +93,29 @@ describe('startHappyServer (MCP integration)', () => {
     reloadConfiguration();
   });
 
+  it('exposes only constrained browser actions to the session bridge and denies read-only agents', async () => {
+    const sessionId = 'sess_browser';
+    const secret = new Uint8Array(32);
+    const server = await startHappyServer({
+      sessionId,
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionKey: secret, encryptionVariant: 'legacy' }),
+      sendClaudeSessionMessage: () => {}, updateMetadata: () => {},
+      getPermissionMode: () => 'read-only', getCurrentSessionLocation: () => ({ machineId: 'machine' }),
+    }, { credentials: { token: 'test', encryption: { type: 'legacy', secret } } });
+    const client = new Client({ name: 'browser-test', version: '1.0.0' }, { capabilities: {} });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.url)));
+      expect((await client.listTools()).tools.map(tool => tool.name)).toContain('session_browser');
+      const call = (action: string) => client.callTool({ name: 'session_browser', arguments: { command: { action } } });
+      expect((await call('snapshot')).isError).toBe(true);
+      expect((await call('takeover')).isError).toBe(true);
+      const crossOrigin = await fetch(server.url, { method: 'POST', headers: { Origin: 'https://example.test' }, body: '{}' });
+      expect(crossOrigin.status).toBe(403);
+      const foreign = await fetch(new URL('/', server.url), { method: 'POST', body: '{}' });
+      expect(foreign.status).toBe(403);
+    } finally { await client.close(); server.stop(); }
+  });
+
   it('binds an explicitly requested port', async () => {
     const requestedPort = await reservePort();
     const rpcHandlerManager = new RpcHandlerManager({

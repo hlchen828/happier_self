@@ -10,6 +10,34 @@ describe('registerHappierMcpBridgeTools', () => {
     delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
   });
 
+  it('allows only page actions over the session browser bridge', async () => {
+    const { registerHappierMcpBridgeTools } = await import('./registerHappierMcpBridgeTools');
+    const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const server = new McpServer({ name: 'test', version: '1' });
+    const client = new Client({ name: 'test-client', version: '1' });
+    const [downstream, upstream] = InMemoryTransport.createLinkedPair();
+    const forwarded: unknown[] = [];
+    registerHappierMcpBridgeTools(server, {
+      browserAvailable: true,
+      callHttpTool: async (name, args) => {
+        forwarded.push({ name, args });
+        return { content: [{ type: 'text', text: 'ok' }] };
+      },
+    });
+    try {
+      await server.connect(upstream);
+      await client.connect(downstream);
+      const call = (args: Record<string, unknown>) => client.callTool({ name: 'session_browser', arguments: args });
+      const command = { action: 'snapshot' };
+      expect((await call({ command })).isError).not.toBe(true);
+      expect((await call({ command, source: 'user', machineId: 'another', method: 'other' })).isError).toBe(true);
+      expect((await call({ command: { action: 'takeover' } })).isError).toBe(true);
+      expect(forwarded).toEqual([{ name: 'session_browser', args: { command } }]);
+    } finally { await client.close(); await server.close(); }
+  });
+
   it('registers only the currently enabled Happier MCP tools and forwards calls', async () => {
     process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
       v: 1,
