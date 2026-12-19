@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Eyebrow } from '@/components/ui/text/Eyebrow';
@@ -28,6 +28,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontWeight: '600',
         color: theme.colors.text.secondary,
         flexShrink: 1,
+    },
+    caseSensitiveTitle: {
+        textTransform: 'none' as const,
     },
     headerRow: {
         minHeight: 28,
@@ -69,6 +72,9 @@ export const CollapsibleSectionHeader = React.memo(function CollapsibleSectionHe
     onPress: () => void;
     headerTestId: string;
     rightElement?: React.ReactNode;
+    style?: StyleProp<ViewStyle>;
+    /** Paths and machine names must not lose case-sensitive identity in archive headings. */
+    preserveTitleCase?: boolean;
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -79,7 +85,10 @@ export const CollapsibleSectionHeader = React.memo(function CollapsibleSectionHe
     const showChevron = !isWeb || props.collapsed || isHovered;
     return (
         <Pressable
-            style={isPrimaryHeader ? styles.headerSection : styles.groupHeaderSection}
+            style={[isPrimaryHeader ? styles.headerSection : styles.groupHeaderSection, props.style]}
+            accessibilityRole="button"
+            accessibilityLabel={props.title}
+            accessibilityState={{ expanded: !props.collapsed }}
             onPress={props.onPress}
             testID={props.headerTestId}
             onHoverIn={isWeb ? () => setIsHovered(true) : undefined}
@@ -87,7 +96,8 @@ export const CollapsibleSectionHeader = React.memo(function CollapsibleSectionHe
         >
             <View style={styles.headerRow}>
                 <View style={styles.headerLabelRow}>
-                    <Eyebrow style={isPrimaryHeader ? styles.headerText : styles.groupHeaderTitle}>{props.title}</Eyebrow>
+                    <Eyebrow style={[isPrimaryHeader ? styles.headerText : styles.groupHeaderTitle,
+                        props.preserveTitleCase ? styles.caseSensitiveTitle : undefined]}>{props.title}</Eyebrow>
                     <View
                         style={[
                             styles.headerChevron,

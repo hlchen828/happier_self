@@ -1,539 +1,309 @@
 import React from 'react';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
-import { createStorageStoreMock } from '@/dev/testkit/mocks/storage';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createServerFetchWithReachabilityProbe } from '@/dev/testkit/mocks/serverFetch';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
+import type { Session } from '@/sync/domains/state/storageTypes';
 
-const mockNavigateToSession = vi.fn();
-let capturedSectionListProps: any | null = null;
-const mockSessions = vi.hoisted(() => ({
-    all: [] as any[],
-    listViewDataByServerId: {} as Record<string, any[] | null>,
-    hideInactiveSessions: false,
-    pinnedSessionKeysV1: [] as string[],
-    activeServerId: 'server-1' as string | null,
-    organizationProjection: null as any,
-    organizationProjectionByServerId: {} as Record<string, any>,
+vi.mock('@/text', () => createTextModuleMock({
+    translate: (key, params) => key === 'status.lastSeen' ? `${key} ${params?.time}` : key,
 }));
-const modalMock = vi.hoisted(() => ({
-    alert: vi.fn(),
-}));
-const fetchArchivedSessionsSpy = vi.hoisted(() => vi.fn(async () => {}));
-const fetchMoreArchivedSessionsSpy = vi.hoisted(() => vi.fn(async () => {}));
-const fetchMoreSessionsSpy = vi.hoisted(() => vi.fn(async () => {}));
-
-vi.mock('@/text', () => createTextModuleMock({ translate: (key: string) => key }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock().module;
+});
 vi.mock('@react-navigation/native', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });
-vi.mock('@expo/vector-icons', () => ({
-    Ionicons: 'Ionicons',
-}));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
-        SectionList: ({ sections, renderItem, renderSectionHeader, keyExtractor, contentContainerStyle, ...rest }: any) => {
-            capturedSectionListProps = { sections, renderItem, renderSectionHeader, keyExtractor, contentContainerStyle, ...rest };
-            return React.createElement(
-                'SectionList',
-                { sections, contentContainerStyle, ...rest },
-                sections.flatMap((section: any) => {
-                    const sectionNodes = [];
-                    if (renderSectionHeader) {
-                        sectionNodes.push(
-                            React.createElement(
-                                React.Fragment,
-                                { key: `${section.key}:header` },
-                                renderSectionHeader({ section }),
-                            ),
-                        );
-                    }
-                    for (const [index, item] of section.data.entries()) {
-                        sectionNodes.push(
-                            React.createElement(
-                                React.Fragment,
-                                { key: keyExtractor?.(item, index) ?? `${section.key}:${index}` },
-                                renderItem({ item, index, section }),
-                            ),
-                        );
-                    }
-                    return sectionNodes;
-                }),
-            );
-        },
+        SectionList: ({ sections, renderItem, renderSectionHeader }: {
+            sections: Array<{ key: string; title: string; data: Session[] }>;
+            renderItem: (info: { item: Session; index: number; section: { key: string; title: string; data: Session[] } }) => React.ReactNode;
+            renderSectionHeader: (info: { section: { key: string; title: string; data: Session[] } }) => React.ReactNode;
+        }) => React.createElement('SectionList', null, sections.map((section) => React.createElement(React.Fragment,
+            { key: section.key }, renderSectionHeader({ section }), section.data.map((item, index) =>
+                React.createElement(React.Fragment, { key: `${item.serverId}:${item.id}` }, renderItem({ item, index, section })))))),
     });
 });
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
-}));
-vi.mock('@/components/ui/text/Text', () => ({
-    Text: (props: any) => React.createElement('Text', props, props.children),
-}));
-vi.mock('@/components/ui/avatar/Avatar', () => ({
-    Avatar: (props: any) => React.createElement('Avatar', props, null),
-}));
+vi.mock('@shopify/flash-list', async () => {
+    const { createCapturingFlashListMock } = await import('@/dev/testkit/mocks/flashList');
+    return createCapturingFlashListMock({ memoizeItems: true }).module;
+});
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({
-        spies: {
-            alert: modalMock.alert,
-        },
-    }).module;
-});
-vi.mock('@/hooks/session/useNavigateToSession', () => ({
-    useNavigateToSession: () => mockNavigateToSession,
-}));
-vi.mock('@/hooks/server/useEffectiveServerSelection', () => ({
-    useResolvedActiveServerSelection: () => ({
-        activeServerId: mockSessions.activeServerId,
-    }),
-}));
-vi.mock('@/sync/ops', () => ({
-    sessionUnarchiveWithServerScope: vi.fn(async () => ({ success: true, archivedAt: null })),
-}));
-vi.mock('@/sync/sync', () => ({
-    sync: {
-        fetchArchivedSessions: fetchArchivedSessionsSpy,
-        fetchMoreArchivedSessions: fetchMoreArchivedSessionsSpy,
-        fetchMoreSessions: fetchMoreSessionsSpy,
-    },
-}));
-vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-    const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleMock({
-        importOriginal,
-        overrides: {
-            storage: createStorageStoreMock({
-                settings: settingsDefaults,
-                sessions: {},
-                machines: {},
-            }),
-            useAllSessions: () => mockSessions.all,
-            useSessionListViewDataByServerId: () => mockSessions.listViewDataByServerId,
-            useSessionOrganizationProjection: (serverId: string | null | undefined) => {
-                const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
-                return mockSessions.organizationProjectionByServerId[normalizedServerId] ?? mockSessions.organizationProjection;
-            },
-            useSessionOrganizationPinnedSessionKeys: () => {
-                const projections = Object.keys(mockSessions.organizationProjectionByServerId).length > 0
-                    ? Object.entries(mockSessions.organizationProjectionByServerId)
-                    : mockSessions.activeServerId
-                        ? [[mockSessions.activeServerId, mockSessions.organizationProjection]]
-                        : [];
-                return projections.flatMap(([serverId, projection]) => (
-                    (projection as any)?.pinnedSessionIds ?? []
-                ).map((sessionId: string) => `${serverId}:${sessionId}`));
-            },
-            useSetting: (key: string) => {
-                if (key === 'hideInactiveSessions') return mockSessions.hideInactiveSessions;
-                if (key === 'pinnedSessionKeysV1') return mockSessions.pinnedSessionKeysV1;
-                return null;
-            },
-        },
-    });
+    return createModalModuleMock().module;
 });
 
+import { router } from 'expo-router';
 import { Modal } from '@/modal';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
-import { sessionUnarchiveWithServerScope } from '@/sync/ops';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { readSessionNavigationCursor, resetSessionNavigationCursorForTests } from '@/sync/domains/session/navigation/sessionNavigationCursorStore';
+import { sync } from '@/sync/sync';
+import { Encryption } from '@/sync/encryption/encryption';
+import * as runtimeFetch from '@/utils/system/runtimeFetch';
 
+let serverA: ReturnType<typeof upsertServerProfile>;
+let serverB: ReturnType<typeof upsertServerProfile>;
+function archived(id: string, machineId = 'machine-a', path = '/home/test/alpha', archivedAt = 100): Session {
+    return createSessionFixture({ id, serverId: serverA.id, archivedAt, updatedAt: 1000 - archivedAt, presence: 0,
+        metadata: { name: id, machineId, path, homeDir: '/home/test', host: 'same-host' } });
+}
+function putSessions(rows: Session[]) {
+    storage.setState({ sessions: Object.fromEntries(rows.map((row) => [row.id, row])) });
+}
+function button(root: ReactTestInstance, label: string) {
+    const found = root.findAll((node) => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function')[0];
+    if (!found) throw new Error(`Missing button ${label}`);
+    return found;
+}
+function list(root: ReactTestInstance) {
+    return root.findByType('FlashList');
+}
+function visibleIds() { return readSessionNavigationCursor()?.entries.map((entry) => entry.sessionKey) ?? []; }
+
+// Real store, grouping, navigation publisher and sync. Only native presentation, auth persistence and HTTP are boundaries.
 describe('Archived sessions route', () => {
     beforeEach(() => {
-        storage.getState().settings = settingsDefaults;
-        vi.mocked(Modal.confirm).mockClear();
-        mockNavigateToSession.mockReset();
-        capturedSectionListProps = null;
-        modalMock.alert.mockReset();
-        fetchArchivedSessionsSpy.mockReset();
-        fetchMoreArchivedSessionsSpy.mockReset();
-        fetchMoreSessionsSpy.mockReset();
-        (sessionUnarchiveWithServerScope as any).mockReset?.();
-        mockSessions.hideInactiveSessions = false;
-        mockSessions.pinnedSessionKeysV1 = [];
-        mockSessions.activeServerId = 'server-1';
-        mockSessions.organizationProjection = createOrganizationProjection();
-        mockSessions.organizationProjectionByServerId = {};
-        mockSessions.all = [];
-        mockSessions.listViewDataByServerId = {};
-    });
-
-    function createOrganizationProjection(overrides: Record<string, unknown> = {}) {
-        return {
-            schemaVersion: 1,
-            version: 1,
-            pinnedSessionIds: [],
-            pinsBySessionId: {},
-            foldersById: {},
-            folderAssignmentsBySessionId: {},
-            tagsById: {},
-            tagAssignmentsBySessionId: {},
-            attentionStandingsBySessionId: {},
-            orderEntriesByScopeKey: {},
-            labelsByLabelKey: {},
-            ...overrides,
-        };
-    }
-
-    it('shows inactive sessions before archived sessions only when hide inactive sessions is enabled', async () => {
-        mockSessions.hideInactiveSessions = true;
-        mockSessions.all = [
-            {
-                id: 'archived-1',
-                active: false,
-                archivedAt: 123,
-                updatedAt: 20,
-                metadata: { name: 'Archived Session', path: '/tmp/archived' },
-            },
-            {
-                id: 'inactive-1',
-                active: false,
-                archivedAt: null,
-                updatedAt: 10,
-                metadata: { name: 'Inactive Session', path: '/tmp/inactive' },
-                serverId: 'server-1',
-            },
-        ];
-
-        const Screen = (await import('@/app/(app)/session/archived')).default;
-        const screen = await renderScreen(<Screen />);
-        const content = screen.getTextContent();
-
-        expect(content).toContain('settingsFeatures.hiddenInactiveSessionsSectionTitle');
-        expect(content).toContain('sessionInfo.archivedSessions');
-        expect(content.indexOf('settingsFeatures.hiddenInactiveSessionsSectionTitle')).toBeLessThan(
-            content.indexOf('sessionInfo.archivedSessions'),
-        );
-        expect(content).not.toContain('settingsFeatures.hiddenInactiveSessionsSectionSubtitle');
-        expect(content).toContain('Inactive Session');
-    });
-
-    it('filters hidden inactive sessions using server-backed organization pins instead of legacy pinned settings', async () => {
-        mockSessions.hideInactiveSessions = true;
-        mockSessions.pinnedSessionKeysV1 = ['server-1:inactive-1'];
-        mockSessions.organizationProjection = createOrganizationProjection({
-            pinnedSessionIds: [],
+        vi.restoreAllMocks();
+        vi.mocked(router.push).mockClear();
+        vi.mocked(Modal.alert).mockReset();
+        resetSessionNavigationCursorForTests();
+        serverA = upsertServerProfile({ serverUrl: 'https://archive-tree-a.example', name: 'Archive A' });
+        serverB = upsertServerProfile({ serverUrl: 'https://archive-tree-b.example', name: 'Archive B' });
+        setActiveServerId(serverA.id);
+        storage.setState({ ...storage.getInitialState(), isDataReady: true, settings: settingsDefaults,
+            profile: { ...profileDefaults, id: 'me' } });
+        // Supply the authentication boundary without starting the whole app's background sync lifecycle.
+        Object.assign(sync, { credentials: { token: 'archive-test-token', secret: 'archive-test-secret' },
+            encryption: Encryption.createWithoutKeyMaterial(), archivedSessionListNextCursor: null,
+            archivedSessionListHasMore: true, fetchMoreArchivedSessionsInFlight: null });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: 'archive-test-token' });
+        const fetch = createServerFetchWithReachabilityProbe(async () => Response.json({ sessions: [], hasNext: false, nextCursor: null }));
+        vi.spyOn(runtimeFetch, 'runtimeFetch').mockImplementation(async (input, init) => {
+            const response = await fetch(input, init);
+            if (!(response instanceof Response)) throw new Error('Expected HTTP response');
+            return response;
         });
-        mockSessions.all = [
-            {
-                id: 'inactive-1',
-                active: false,
-                archivedAt: null,
-                updatedAt: 10,
-                metadata: { name: 'Legacy Pinned Inactive Session', path: '/tmp/inactive' },
-                serverId: 'server-1',
-            },
-        ];
+        storage.setState({ machineListByServerId: { [serverA.id]: [
+            createMachineFixture({ id: 'machine-a', metadata: { ...createMachineFixture().metadata!, displayName: 'Machine A', homeDir: '/home/test', host: 'same-host' } }),
+            createMachineFixture({ id: 'machine-b', metadata: { ...createMachineFixture().metadata!, displayName: 'Machine B', homeDir: '/home/test', host: 'same-host' } }),
+        ] } });
+    });
 
+    it('defaults to expanded machine → real checkout groups and publishes only visible session rows', async () => {
+        putSessions([archived('old', 'machine-a', '/home/test/alpha', 10), archived('new'),
+            archived('beta', 'machine-a', '/home/test/beta'), archived('other', 'machine-b')]);
         const Screen = (await import('@/app/(app)/session/archived')).default;
-        const legacyOnlyScreen = await renderScreen(<Screen />);
-        expect(legacyOnlyScreen.getTextContent()).toContain('Legacy Pinned Inactive Session');
+        const screen = await renderScreen(<Screen />);
+        expect(button(screen.root, 'Machine A').props.accessibilityState).toEqual({ expanded: true });
+        expect(button(screen.root, '~/alpha').props.accessibilityRole).toBe('button');
+        expect(visibleIds()).toEqual(['new', 'old', 'beta', 'other'].map((id) => `${serverA.id}:${id}`));
+        await pressTestInstanceAsync(button(screen.root, '~/beta'));
+        expect(screen.root.findAll((node) => node.props.testID === `archived-session:${serverA.id}:beta`)).toHaveLength(0);
+        expect(visibleIds()).toEqual(['new', 'old', 'other'].map((id) => `${serverA.id}:${id}`));
+        await pressTestInstanceAsync(button(screen.root, 'Machine A'));
+        expect(screen.root.findAll((node) => node.props.testID === `archived-session:${serverA.id}:new`)).toHaveLength(0);
+        await pressTestInstanceAsync(button(screen.root, 'Machine A'));
+        expect(button(screen.root, '~/beta').props.accessibilityState).toEqual({ expanded: false });
+        expect(visibleIds()).toEqual(['new', 'old', 'other'].map((id) => `${serverA.id}:${id}`));
+    });
 
-        mockSessions.pinnedSessionKeysV1 = [];
-        mockSessions.organizationProjection = createOrganizationProjection({
-            pinnedSessionIds: ['inactive-1'],
-            pinsBySessionId: {
-                'inactive-1': {
-                    sessionId: 'inactive-1',
-                    sortKey: null,
-                    pinnedAt: 1,
-                },
+    it('keeps directory folds across cache hydration and append, without merging identical IDs across servers', async () => {
+        const cached = archived('same');
+        const remote = { ...cached, serverId: serverB.id, metadata: { ...cached.metadata!, name: 'Remote same' } };
+        storage.setState({ sessionListViewDataByServerId: {
+            [serverA.id]: [{ type: 'session', serverId: serverA.id, session: buildSessionListRenderableFromSession(cached) }],
+            [serverB.id]: [{ type: 'session', serverId: serverB.id, session: buildSessionListRenderableFromSession(remote) }],
+        }, machineListByServerId: { ...storage.getState().machineListByServerId,
+            [serverB.id]: [createMachineFixture({ id: 'machine-a', metadata: { ...createMachineFixture().metadata!, displayName: 'Remote machine', homeDir: '/home/test' } })] } });
+        const Screen = (await import('@/app/(app)/session/archived')).default;
+        const screen = await renderScreen(<Screen />);
+        expect(screen.getTextContent()).toContain('Remote same');
+        expect(visibleIds()).toEqual([`${serverA.id}:same`, `${serverB.id}:same`]);
+        const directory = screen.root.findAll((node) => node.props.accessibilityLabel === '~/alpha' && typeof node.props.onPress === 'function')[0];
+        await pressTestInstanceAsync(directory);
+        await act(async () => putSessions([cached, archived('appended'), archived('other', 'machine-b')]));
+        expect(screen.getTextContent()).not.toContain('appended');
+        expect(screen.getTextContent()).toContain('Remote same');
+        expect(button(screen.root, 'Machine A').props.accessibilityState.expanded).toBe(true);
+        await pressTestInstanceAsync(button(screen.root, 'Remote same'));
+        expect(router.push).toHaveBeenCalledWith(`/session/same?serverId=${serverB.id}`);
+    });
+
+    it('groups inactive sessions by machine and checkout with independent folds and latest activity first', async () => {
+        storage.setState({ settings: { ...settingsDefaults, hideInactiveSessions: true,
+            pinnedSessionKeysV1: [`${serverA.id}:hidden`] }, sessionOrganizationPinsBySessionKey: {
+                [`${serverA.id}:pinned`]: { sessionId: 'pinned', sortKey: null, pinnedAt: 1 },
+                [`${serverB.id}:hidden`]: { sessionId: 'hidden', sortKey: null, pinnedAt: 1 },
+            } });
+        const baseline = Date.UTC(2026, 11, 17, 7, 12, 30);
+        const inactive = (id: string, activityOffset: number, machine = 'machine-a', path = '/home/test/alpha') =>
+            ({ ...archived(id, machine, path), archivedAt: null, active: false,
+                activeAt: baseline + activityOffset * 1000, updatedAt: baseline + (2000 - activityOffset) * 1000 });
+        putSessions([archived('archived'), inactive('pinned', 500), inactive('other', 400, 'machine-b'),
+            inactive('beta', 300, 'machine-a', '/home/test/beta'), inactive('older', 100), inactive('hidden', 200),
+            { ...inactive('active', 600), active: true }]);
+        const Screen = (await import('@/app/(app)/session/archived')).default;
+        const screen = await renderScreen(<Screen />);
+        const expectVisible = (...ids: string[]) => expect(visibleIds()).toEqual(ids.map(id => `${serverA.id}:${id}`));
+        expect(screen.getTextContent()).toContain('settingsFeatures.hiddenInactiveSessionsSectionTitle');
+        expectVisible('hidden', 'older', 'beta', 'other', 'archived');
+        for (const label of ['sessionInfo.unarchiveSession', 'sessionInfo.deleteSession']) {
+            expect(button(screen.root, 'hidden').findAll(node => node.props.accessibilityLabel === label)).toHaveLength(0);
+        }
+        await pressTestInstanceAsync(button(screen.root, '~/alpha'));
+        expectVisible('beta', 'other', 'archived');
+        await pressTestInstanceAsync(button(screen.root, 'Machine A'));
+        expectVisible('other', 'archived');
+        await pressTestInstanceAsync(button(screen.root, 'Machine A'));
+        expectVisible('beta', 'other', 'archived');
+        await pressTestInstanceAsync(button(screen.root, '~/alpha'));
+        expectVisible('hidden', 'older', 'beta', 'other', 'archived');
+        await pressTestInstanceAsync(button(screen.root, 'hidden'));
+        expect(router.push).toHaveBeenCalledWith(`/session/hidden?serverId=${serverA.id}`);
+    });
+
+    it('shows the last activity from summaries, keeps unknown times last, and preserves archive dates', async () => {
+        const activeAt = Date.UTC(2026, 11, 17, 8, 30, 15);
+        const archivedAt = activeAt + 600_000;
+        const stopped = { ...archived('stopped'), active: false, archivedAt: null, activeAt, updatedAt: activeAt + 30_000 };
+        storage.setState({
+            settings: { ...settingsDefaults, hideInactiveSessions: true },
+            sessionListViewDataByServerId: {
+                [serverA.id]: [{ type: 'session', session: buildSessionListRenderableFromSession(stopped) }],
             },
         });
-
-        const serverBackedScreen = await renderScreen(<Screen />);
-        expect(serverBackedScreen.getTextContent()).not.toContain('Legacy Pinned Inactive Session');
+        putSessions([{ ...stopped, id: 'unknown', activeAt: 0, updatedAt: archivedAt },
+            { ...stopped, id: 'archived', archivedAt }]);
+        const Screen = (await import('@/app/(app)/session/archived')).default;
+        const screen = await renderScreen(<Screen />);
+        const text = screen.getTextContent();
+        expect(text).toContain(`status.lastSeen ${new Date(activeAt).toLocaleString()}`);
+        expect(text).toContain('status.lastSeen status.unknown');
+        expect(text).toContain(new Date(archivedAt).toLocaleString());
+        expect(visibleIds()).toEqual(['stopped', 'unknown', 'archived'].map(id => `${serverA.id}:${id}`));
     });
 
-    it('filters hidden inactive sessions using the pinned state for the owning server scope', async () => {
-        mockSessions.hideInactiveSessions = true;
-        mockSessions.activeServerId = 'server-a';
-        mockSessions.organizationProjectionByServerId = {
-            'server-a': createOrganizationProjection({
-                pinnedSessionIds: [],
-            }),
-            'server-b': createOrganizationProjection({
-                pinnedSessionIds: ['inactive-b'],
-                pinsBySessionId: {
-                    'inactive-b': {
-                        sessionId: 'inactive-b',
-                        sortKey: null,
-                        pinnedAt: 1,
-                    },
-                },
-            }),
+    it('shows inactive summaries before opening a session and reconciles full records by server', async () => {
+        const stopped = { ...archived('stopped'), archivedAt: null, active: false };
+        const pinned = { ...stopped, id: 'pinned' };
+        const summary = (session: Session) => ({ type: 'session' as const, session: buildSessionListRenderableFromSession(session) });
+        storage.setState({
+            settings: { ...settingsDefaults, hideInactiveSessions: true },
+            sessionOrganizationPinsBySessionKey: {
+                [`${serverA.id}:pinned`]: { sessionId: 'pinned', sortKey: null, pinnedAt: 1 },
+            },
+            sessionListViewDataByServerId: {
+                [serverA.id]: [summary(stopped), summary(pinned), summary({ ...stopped, id: 'running', active: true })],
+                [serverB.id]: [summary({ ...stopped, serverId: serverB.id })],
+            },
+        });
+        const Screen = (await import('@/app/(app)/session/archived')).default;
+        const screen = await renderScreen(<Screen />);
+        const expectOnlyRemote = () => {
+            // The navigation cursor is intentionally absent with only one card.
+            const cards = screen.root.findAll(node => node.props.testID?.startsWith('archived-session:')
+                && typeof node.props.onPress === 'function');
+            expect(cards.map(card => card.props.testID)).toEqual([`archived-session:${serverB.id}:stopped`]);
         };
-        mockSessions.organizationProjection = mockSessions.organizationProjectionByServerId['server-a'];
-        mockSessions.all = [
-            {
-                id: 'inactive-b',
-                active: false,
-                archivedAt: null,
-                updatedAt: 20,
-                metadata: { name: 'Server B Pinned Inactive Session', path: '/tmp/server-b' },
-                serverId: 'server-b',
-            },
-            {
-                id: 'inactive-a',
-                active: false,
-                archivedAt: null,
-                updatedAt: 10,
-                metadata: { name: 'Server A Unpinned Inactive Session', path: '/tmp/server-a' },
-                serverId: 'server-a',
-            },
-        ];
+        expect(visibleIds().sort()).toEqual([`${serverA.id}:stopped`, `${serverB.id}:stopped`]);
+        await act(async () => putSessions([stopped]));
+        expect(visibleIds().sort()).toEqual([`${serverA.id}:stopped`, `${serverB.id}:stopped`]);
+        await act(async () => putSessions([{ ...stopped, active: true }]));
+        expectOnlyRemote();
+        await act(async () => putSessions([archived('stopped')]));
+        expect(visibleIds()).toEqual([`${serverB.id}:stopped`, `${serverA.id}:stopped`]);
+        await pressTestInstanceAsync(button(screen.root, 'Machine A'));
+        expectOnlyRemote();
+    });
 
+    it('normalizes checkout separators and uses retired replacements only within the same server', async () => {
+        storage.setState({ machineListByServerId: { [serverA.id]: [
+            createMachineFixture({ id: 'retired', revokedAt: 1, replacedByMachineId: 'replacement' }),
+            createMachineFixture({ id: 'replacement', metadata: { ...createMachineFixture().metadata!, displayName: 'Replacement', homeDir: 'C:\\Users\\test' } }),
+        ] } });
+        putSessions([archived('windows', 'retired', '~\\checkout\\'), archived('normalized', 'replacement', 'C:/Users/test/checkout')]);
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
-        const content = screen.getTextContent();
-
-        expect(content).not.toContain('Server B Pinned Inactive Session');
-        expect(content).toContain('Server A Unpinned Inactive Session');
+        expect(button(screen.root, 'Replacement')).toBeDefined();
+        expect(screen.root.findAll((node) => node.props.accessibilityLabel === '~/checkout' && typeof node.props.onPress === 'function')).toHaveLength(1);
     });
 
-    it('requests the archived session snapshot when the route opens', async () => {
-        const Screen = (await import('@/app/(app)/session/archived')).default;
-        await renderScreen(<Screen />);
-
-        expect(fetchArchivedSessionsSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('loads more archived and hidden inactive sessions when the list reaches the end', async () => {
-        mockSessions.hideInactiveSessions = true;
-        mockSessions.all = [
-            {
-                id: 'inactive-1',
-                active: false,
-                archivedAt: null,
-                updatedAt: 10,
-                metadata: { name: 'Inactive Session', path: '/tmp/inactive' },
-                serverId: 'server-1',
-            },
-            {
-                id: 'archived-1',
-                active: false,
-                archivedAt: 123,
-                updatedAt: 20,
-                metadata: { name: 'Archived Session', path: '/tmp/archived' },
-                serverId: 'server-archived',
-            },
-        ];
-
-        const Screen = (await import('@/app/(app)/session/archived')).default;
-        await renderScreen(<Screen />);
-
-        expect(typeof capturedSectionListProps?.onEndReached).toBe('function');
-        capturedSectionListProps?.onEndReached?.();
-
-        expect(fetchMoreSessionsSpy).toHaveBeenCalledTimes(1);
-        expect(fetchMoreArchivedSessionsSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('shows archived cache-only list rows before full hydration finishes', async () => {
-        mockSessions.listViewDataByServerId = {
-            'server-cache': [
-                {
-                    type: 'session',
-                    serverId: 'server-cache',
-                    session: {
-                        id: 'archived-cache-only',
-                        active: false,
-                        archivedAt: 123,
-                        updatedAt: 20,
-                        metadata: { name: 'Cached Archived Session', path: '/tmp/archived-cache' },
-                        accessLevel: 'admin',
-                    },
-                },
-            ],
-        };
-
+    it('shows unknown machine/path without inventing a host group or archive timestamp', async () => {
+        putSessions([createSessionFixture({ id: 'unknown', serverId: serverA.id, archivedAt: 100, metadata: null }),
+            archived('known')]);
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
-
-        expect(screen.getTextContent()).toContain('Cached Archived Session');
+        expect(button(screen.root, 'machine.unknownMachine')).toBeDefined();
+        expect(button(screen.root, 'machine.unknownPath')).toBeDefined();
     });
 
-    it('keeps archived sessions distinct when server scopes reuse a session id', async () => {
-        mockSessions.listViewDataByServerId = {
-            'server-a': [
-                {
-                    type: 'session',
-                    serverId: 'server-a',
-                    session: {
-                        id: 'shared-session',
-                        active: false,
-                        archivedAt: 123,
-                        updatedAt: 20,
-                        metadata: { name: 'Server A Archived Session', path: '/tmp/server-a' },
-                        accessLevel: 'admin',
-                    },
-                },
-            ],
-            'server-b': [
-                {
-                    type: 'session',
-                    serverId: 'server-b',
-                    session: {
-                        id: 'shared-session',
-                        active: false,
-                        archivedAt: 124,
-                        updatedAt: 30,
-                        metadata: { name: 'Server B Archived Session', path: '/tmp/server-b' },
-                        accessLevel: 'admin',
-                    },
-                },
-            ],
-        };
-
+    it('retains cached rows on an invalid cursor and offers a first-page retry, including an empty list', async () => {
+        putSessions([archived('cached'), archived('cached-two')]);
+        let reads = 0;
+        vi.mocked(runtimeFetch.runtimeFetch).mockImplementation(async () => {
+            reads += 1;
+            if (reads === 1) return Response.json({ sessions: [], hasNext: true, nextCursor: 'cursor_v1_missing' });
+            if (reads === 2) return Response.json({ error: 'Invalid cursor format' }, { status: 400 });
+            return Response.json({ sessions: [], hasNext: false, nextCursor: null });
+        });
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
-        const archivedSection = capturedSectionListProps?.sections.find((section: any) => section.key === 'archived');
-
-        expect(archivedSection?.data).toHaveLength(2);
-        expect(screen.getTextContent()).toContain('Server A Archived Session');
-        expect(screen.getTextContent()).toContain('Server B Archived Session');
-
-        const rowKeys = archivedSection.data.map((item: any, index: number) => capturedSectionListProps?.keyExtractor(item, index));
-        expect(new Set(rowKeys)).toEqual(new Set(['server-a:shared-session', 'server-b:shared-session']));
+        await act(async () => { await list(screen.root).props.onEndReached(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.retry'));
+        expect(screen.getTextContent()).toContain('cached');
+        await pressTestInstanceAsync(button(screen.root, 'common.retry'));
+        expect(String(vi.mocked(runtimeFetch.runtimeFetch).mock.calls.at(-1)?.[0])).not.toContain('cursor=');
+        expect(screen.getTextContent()).not.toContain('common.retry');
     });
 
-    it('does not show inactive sessions when hide inactive sessions is disabled', async () => {
-        mockSessions.hideInactiveSessions = false;
-        mockSessions.all = [
-            {
-                id: 'archived-1',
-                active: false,
-                archivedAt: 123,
-                updatedAt: 20,
-                metadata: { name: 'Archived Session', path: '/tmp/archived' },
-            },
-            {
-                id: 'inactive-1',
-                active: false,
-                archivedAt: null,
-                updatedAt: 10,
-                metadata: { name: 'Inactive Session', path: '/tmp/inactive' },
-                serverId: 'server-1',
-            },
-        ];
-
+    it('keeps group rows stable on machine heartbeats and detection updates, but refreshes changed labels', async () => {
+        putSessions([archived('one'), archived('two')]);
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
-        const content = screen.getTextContent();
-
-        expect(content).toContain('sessionInfo.archivedSessions');
-        expect(content).not.toContain('settingsFeatures.hiddenInactiveSessionsSectionTitle');
-        expect(content).not.toContain('Inactive Session');
+        const previousRows = list(screen.root).props.data;
+        const machines = storage.getState().machineListByServerId[serverA.id]!;
+        await act(async () => storage.setState({ machineListByServerId: { [serverA.id]: machines.map((machine) => ({
+            ...machine, activeAt: machine.activeAt + 100, metadataVersion: machine.metadataVersion + 1,
+            metadata: { ...machine.metadata!, happierCliVersion: 'new-detection' },
+        })) } }));
+        expect(list(screen.root).props.data).toBe(previousRows);
+        await act(async () => storage.setState({ machineListByServerId: { [serverA.id]: machines.map((machine) => ({
+            ...machine, metadata: { ...machine.metadata!, displayName: `${machine.id} renamed` },
+        })) } }));
+        expect(button(screen.root, 'machine-a renamed')).toBeDefined();
     });
 
-    it('stops wheel propagation on web so the archived sessions page can scroll inside the shell', async () => {
-        mockSessions.hideInactiveSessions = true;
-        mockSessions.all = [
-            {
-                id: 'inactive-1',
-                active: false,
-                archivedAt: null,
-                updatedAt: 10,
-                metadata: { name: 'Inactive Session', path: '/tmp/inactive' },
-                serverId: 'server-1',
-            },
-        ];
-
+    it('omits hidden inactive when disabled and exposes failed initial loading even without cached rows', async () => {
+        putSessions([{ ...archived('inactive'), archivedAt: null }]);
+        vi.mocked(runtimeFetch.runtimeFetch).mockResolvedValue(Response.json({ error: 'Unavailable' }, { status: 503 }));
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
+        await vi.waitFor(() => expect(button(screen.root, 'common.retry')).toBeDefined());
+        expect(screen.root.findAll((node) => node.props.testID === `archived-session:${serverA.id}:inactive`)).toHaveLength(0);
+        vi.mocked(runtimeFetch.runtimeFetch).mockResolvedValue(Response.json({ sessions: [], hasNext: false, nextCursor: null }));
+        await pressTestInstanceAsync(button(screen.root, 'common.retry'));
+        expect(screen.getTextContent()).not.toContain('common.retry');
+    });
 
-        expect(screen.root).toBeTruthy();
-        expect(typeof capturedSectionListProps?.onWheel).toBe('function');
-
+    it('stops wheel propagation through the virtualized list boundary', async () => {
+        putSessions([archived('one')]);
+        const Screen = (await import('@/app/(app)/session/archived')).default;
+        const screen = await renderScreen(<Screen />);
         const stopPropagation = vi.fn();
-        capturedSectionListProps?.onWheel?.({ stopPropagation });
+        list(screen.root).props.overrideProps.onWheel({ stopPropagation });
         expect(stopPropagation).toHaveBeenCalledTimes(1);
-    });
-
-    it('preserves the owning serverId when opening a hidden inactive session', async () => {
-        mockSessions.hideInactiveSessions = true;
-        mockSessions.all = [
-            {
-                id: 'inactive-1',
-                active: false,
-                archivedAt: null,
-                updatedAt: 10,
-                metadata: { name: 'Inactive Session', path: '/tmp/inactive' },
-                serverId: 'server-1',
-            },
-        ];
-
-        const Screen = (await import('@/app/(app)/session/archived')).default;
-        const screen = await renderScreen(<Screen />);
-        const pressable = screen.root.find((node: any) => typeof node.props?.onPress === 'function');
-
-        pressable.props.onPress();
-
-        expect(mockNavigateToSession).toHaveBeenCalledWith('inactive-1', { serverId: 'server-1' });
-    });
-
-    it('preserves the owning serverId when opening an archived session', async () => {
-        mockSessions.hideInactiveSessions = false;
-        mockSessions.all = [
-            {
-                id: 'archived-1',
-                active: false,
-                archivedAt: 123,
-                updatedAt: 20,
-                metadata: { name: 'Archived Session', path: '/tmp/archived' },
-                serverId: 'server-archived',
-            },
-        ];
-
-        const Screen = (await import('@/app/(app)/session/archived')).default;
-        const screen = await renderScreen(<Screen />);
-        const pressable = screen.root.find((node: any) => typeof node.props?.onPress === 'function');
-
-        pressable.props.onPress();
-
-        expect(mockNavigateToSession).toHaveBeenCalledWith('archived-1', { serverId: 'server-archived' });
-    });
-
-    it('uses the owning serverId when unarchiving an archived session', async () => {
-        mockSessions.hideInactiveSessions = false;
-        mockSessions.all = [
-            {
-                id: 'archived-1',
-                active: false,
-                archivedAt: 123,
-                updatedAt: 20,
-                metadata: { name: 'Archived Session', path: '/tmp/archived' },
-                serverId: 'server-archived',
-            },
-        ];
-
-        const Screen = (await import('@/app/(app)/session/archived')).default;
-        const screen = await renderScreen(<Screen />);
-        const unarchiveButton = screen.root.find((node: any) => node.props?.accessibilityLabel === 'sessionInfo.unarchiveSession');
-
-        await pressTestInstanceAsync(unarchiveButton, 'unarchive session');
-
-        expect(Modal.alert).not.toHaveBeenCalled();
-        expect(Modal.confirm).not.toHaveBeenCalled();
-
-        expect(sessionUnarchiveWithServerScope).toHaveBeenCalledWith('archived-1', { serverId: 'server-archived' });
-    });
-
-    it('does not unarchive when Ask first is configured and cancelled', async () => {
-        storage.getState().settings = { ...settingsDefaults, actionsSettingsV1: ActionsSettingsV1Schema.parse({
-            v: 1, actions: { 'session.unarchive': { approvalRequiredSurfaces: ['ui_button'] } },
-        }) };
-        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
-        mockSessions.all = [{ id: 'archived-1', active: false, archivedAt: 123,
-            updatedAt: 20, metadata: { name: 'Archived Session', path: '/tmp/archived' }, serverId: 'server-archived' }];
-        const Screen = (await import('@/app/(app)/session/archived')).default;
-        const screen = await renderScreen(<Screen />);
-        const button = screen.root.find((node) => node.props.accessibilityLabel === 'sessionInfo.unarchiveSession');
-        await pressTestInstanceAsync(button, 'unarchive session');
-        expect(Modal.confirm).toHaveBeenCalled();
-        expect(sessionUnarchiveWithServerScope).not.toHaveBeenCalled();
     });
 });

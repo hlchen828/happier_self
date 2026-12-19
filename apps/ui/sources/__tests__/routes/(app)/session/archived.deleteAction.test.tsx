@@ -6,7 +6,7 @@ import { createDeferred, pressTestInstanceAsync, renderScreen } from '@/dev/test
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createServerFetchWithReachabilityProbe, matchServerFetchUrl } from '@/dev/testkit/mocks/serverFetch';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 vi.mock('@/text', () => createTextModuleMock({ translate: (key: string) => key }));
@@ -16,24 +16,11 @@ vi.mock('@react-navigation/native', async () => {
 });
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    type Row = Session | (SessionListRenderableSession & { serverId?: string });
-    type Section = { key: string; title: string; data: Row[] };
-    return createReactNativeWebMock({
-        SectionList: ({ sections, renderItem, renderSectionHeader }: {
-            sections: Section[];
-            renderItem: (info: { item: Row; index: number; section: Section }) => React.ReactNode;
-            renderSectionHeader: (info: { section: Section }) => React.ReactNode;
-        }) => React.createElement('SectionList', null, sections.map((section) => (
-            React.createElement(React.Fragment, { key: section.key },
-                renderSectionHeader({ section }),
-                section.data.map((item, index) => React.createElement(
-                    React.Fragment,
-                    { key: `${item.serverId}:${item.id}` },
-                    renderItem({ item, index, section }),
-                )),
-            )
-        ))),
-    });
+    return createReactNativeWebMock();
+});
+vi.mock('@shopify/flash-list', async () => {
+    const { createCapturingFlashListMock } = await import('@/dev/testkit/mocks/flashList');
+    return createCapturingFlashListMock({ memoizeItems: true }).module;
 });
 vi.mock('react-native-safe-area-context', () => ({
     useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
@@ -52,6 +39,8 @@ import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/se
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import * as runtimeFetch from '@/utils/system/runtimeFetch';
+import { sync } from '@/sync/sync';
+import { Encryption } from '@/sync/encryption/encryption';
 
 let serverA: ReturnType<typeof upsertServerProfile>;
 let serverB: ReturnType<typeof upsertServerProfile>;
@@ -96,6 +85,7 @@ function actionButtons(root: ReactTestInstance, label: string): ReactTestInstanc
 describe('Archived sessions delete action', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+        Object.assign(sync, { credentials: undefined });
         modalAlert.mockReset();
         modalConfirm.mockReset();
         modalConfirm.mockResolvedValue(true);
@@ -223,6 +213,45 @@ describe('Archived sessions delete action', () => {
             );
         }
         expect(actionButtons(screen.root, 'sessionInfo.unarchiveSession').length).toBeGreaterThan(0);
+    });
+
+    it.each(['sessionInfo.unarchiveSession', 'sessionInfo.deleteSession'])('refreshes the first page and resets the cursor after %s succeeds', async (label) => {
+        const archived = archivedSession();
+        storage.setState({ sessions: { [archived.id]: archived } });
+        Object.assign(sync, { credentials: { token, secret: '{{SECRET_yenk45zi}}' }, encryption: Encryption.createWithoutKeyMaterial() });
+        let pages = 0;
+        vi.mocked(runtimeFetch.runtimeFetch).mockImplementation(httpWithReachabilityProbe(async (_input, init) => {
+            if (init?.method === 'DELETE') return Response.json({});
+            pages += 1;
+            return Response.json({ sessions: [], hasNext: pages === 1, nextCursor: pages === 1 ? 'cursor_v1_stale' : null });
+        }));
+        const Screen = (await import('@/app/(app)/session/archived')).default;
+        const screen = await renderScreen(<Screen />);
+        await vi.waitFor(() => expect(pages).toBe(1));
+        await pressTestInstanceAsync(actionButtons(screen.root, label)[0]);
+        await vi.waitFor(() => expect(pages).toBe(2));
+        expect(screen.getTextContent()).not.toContain('Owned Archived Session');
+        const reads = vi.mocked(runtimeFetch.runtimeFetch).mock.calls.filter(([, init]) => init?.method !== 'DELETE');
+        expect(String(reads[1]?.[0])).not.toContain('cursor=');
+        const before = reads.length;
+        await sync.fetchMoreArchivedSessions();
+        expect(vi.mocked(runtimeFetch.runtimeFetch).mock.calls.filter(([, init]) => init?.method !== 'DELETE')).toHaveLength(before);
+    });
+
+    it('keeps the archived row and sends nothing when Ask first unarchive is cancelled', async () => {
+        const archived = archivedSession();
+        storage.setState({ sessions: { [archived.id]: archived }, settings: { ...settingsDefaults,
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                actions: { 'session.unarchive': { approvalRequiredSurfaces: ['ui_button'] } } }),
+        } });
+        modalConfirm.mockResolvedValueOnce(false);
+        const Screen = (await import('@/app/(app)/session/archived')).default;
+        const screen = await renderScreen(<Screen />);
+        await pressTestInstanceAsync(actionButtons(screen.root, 'sessionInfo.unarchiveSession')[0]);
+        expect(modalConfirm).toHaveBeenCalled();
+        expect(apiSocket.request).not.toHaveBeenCalled();
+        expect(runtimeFetch.runtimeFetch).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain('Owned Archived Session');
     });
 
     it('unarchives through the real operation and removes the row from the archive screen', async () => {

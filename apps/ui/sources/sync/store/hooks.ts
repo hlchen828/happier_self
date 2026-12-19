@@ -92,7 +92,7 @@ import {
 } from '../domains/messages/transcriptOrdering';
 import { readStoredSessionMessagesReadProjectionFromStateLike } from '../domains/messages/readStoredSessionMessages';
 import { registerSessionTranscriptDerivedCacheClear } from '../runtime/sessionTranscriptDerivedCaches';
-import type { MachineDisplayRenderable } from '../domains/machines/machineDisplayRenderable';
+import { buildMachineDisplayMetadata, type MachineDisplayRenderable } from '../domains/machines/machineDisplayRenderable';
 import type { AgentEvent } from '../typesRaw';
 
 export type { MessageStoreRef } from './messageSelection';
@@ -1229,6 +1229,53 @@ export function useMachineDisplayById(): Record<string, MachineDisplayRenderable
 }
 
 const EMPTY_MACHINE_LIST_BY_SERVER_ID: Record<string, Machine[] | null> = {};
+
+// Archive/group labels need retired records, not the launch picker's filtered inventory.
+// Project only identity, replacement and display facts: heartbeats and CLI detection do not repaint groups.
+export function useMachineDisplayByServerId(): Readonly<Record<string, Readonly<Record<string, MachineDisplayRenderable>>>> {
+  const selector = React.useMemo(() => {
+    let previous: Record<string, Record<string, MachineDisplayRenderable>> = {};
+    let previousSource: StorageState['machineListByServerId'] | null = null;
+    return (state: StorageState) => {
+      if (state.machineListByServerId === previousSource) return previous;
+      const priorSource = previousSource;
+      previousSource = state.machineListByServerId;
+      const next: typeof previous = {};
+      for (const [serverId, machines] of Object.entries(state.machineListByServerId)) {
+        if (!Array.isArray(machines)) continue;
+        const prior = previous[serverId];
+        if (prior && priorSource?.[serverId] === machines) {
+          next[serverId] = prior;
+          continue;
+        }
+        const projected: Record<string, MachineDisplayRenderable> = {};
+        for (const machine of machines) {
+          const old = prior?.[machine.id];
+          const metadata = machine.metadata;
+          if (old && old.revokedAt === (machine.revokedAt ?? null)
+            && old.replacedByMachineId === (machine.replacedByMachineId ?? null)
+            && old.metadata?.displayName === (metadata?.displayName ?? null)
+            && old.metadata?.host === (metadata?.host ?? null)
+            && old.metadata?.homeDir === (metadata?.homeDir ?? null)) {
+            projected[machine.id] = old;
+          } else {
+            projected[machine.id] = { id: machine.id, revokedAt: machine.revokedAt ?? null,
+              replacedByMachineId: machine.replacedByMachineId ?? null,
+              updatedAt: 0, active: false, activeAt: 0, metadataVersion: 0,
+              metadata: buildMachineDisplayMetadata(metadata) ?? { displayName: null, host: null, homeDir: null } };
+          }
+        }
+        next[serverId] = prior && Object.keys(prior).length === Object.keys(projected).length
+          && Object.keys(projected).every((id) => projected[id] === prior[id]) ? prior : projected;
+      }
+      if (Object.keys(previous).length === Object.keys(next).length
+        && Object.keys(next).every((id) => next[id] === previous[id])) return previous;
+      previous = next;
+      return next;
+    };
+  }, []);
+  return getStorage()(selector);
+}
 
 export function useMachineListByServerId(): Record<string, Machine[] | null> {
   const machineListByServerIdRaw = getStorage()(useShallow((state) => state.machineListByServerId));

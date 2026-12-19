@@ -42,6 +42,7 @@ export type SessionListSelectionCheckboxProps = Readonly<{
     selected?: boolean;
     onPress?: (event?: GestureResponderEvent) => void;
     accessibilityLabel?: string;
+    emphasized?: boolean;
     style?: StyleProp<ViewStyle>;
 }>;
 
@@ -94,7 +95,7 @@ export function SessionListSelectionCheckbox(props: SessionListSelectionCheckbox
                     styles.box,
                     transitionStyle,
                     {
-                        borderColor: selected ? 'transparent' : theme.colors.border.default,
+                        borderColor: selected ? 'transparent' : props.emphasized ? theme.colors.text.secondary : theme.colors.border.default,
                         backgroundColor: theme.colors.background.canvas,
                         opacity: selected ? 1 : 0.86,
                     },

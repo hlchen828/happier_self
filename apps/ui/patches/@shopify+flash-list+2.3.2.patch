@@ -90,6 +90,17 @@ index 6799c8a..e505a79 100644
              applyOffsetCorrection();
          }
          if (horizontal &&
+@@ -241,7 +280,9 @@
+      */
+     const validateItemSize = useCallback((index, size) => {
+         var _a, _b, _c, _d;
+-        const layout = recyclerViewManager.getLayout(index);
++        // A recycled holder can report its size after the list has shrunk.
++        const layout = recyclerViewManager.tryGetLayout(index);
++        if (!layout) return;
+         const width = Math.max(Math.min(layout.width, (_a = layout.maxWidth) !== null && _a !== void 0 ? _a : Infinity), (_b = layout.minWidth) !== null && _b !== void 0 ? _b : 0);
+         const height = Math.max(Math.min(layout.height, (_c = layout.maxHeight) !== null && _c !== void 0 ? _c : Infinity), (_d = layout.minHeight) !== null && _d !== void 0 ? _d : 0);
+         if (areDimensionsNotEqual(width, size.width) ||
 diff --git a/node_modules/@shopify/flash-list/dist/recyclerview/RecyclerViewManager.js b/node_modules/@shopify/flash-list/dist/recyclerview/RecyclerViewManager.js
 index 1aa651d..f99c8e9 100644
 --- a/node_modules/@shopify/flash-list/dist/recyclerview/RecyclerViewManager.js
@@ -361,6 +372,17 @@ index 3c25e7e..ac460c8 100644
        applyOffsetCorrection();
      }
  
+@@ -374,7 +419,9 @@
+    */
+   const validateItemSize = useCallback(
+     (index: number, size: RVDimension) => {
+-      const layout = recyclerViewManager.getLayout(index);
++      // A recycled holder can report its size after the list has shrunk.
++      const layout = recyclerViewManager.tryGetLayout(index);
++      if (!layout) return;
+       const width = Math.max(
+         Math.min(layout.width, layout.maxWidth ?? Infinity),
+         layout.minWidth ?? 0
 diff --git a/node_modules/@shopify/flash-list/src/recyclerview/RecyclerViewManager.ts b/node_modules/@shopify/flash-list/src/recyclerview/RecyclerViewManager.ts
 index 41704d0..f34cab5 100644
 --- a/node_modules/@shopify/flash-list/src/recyclerview/RecyclerViewManager.ts
@@ -551,3 +573,55 @@ index 972c20f..d5510d7 100644
          newViewableIndices
        );
      });
+diff --git a/node_modules/@shopify/flash-list/src/recyclerview/ViewHolder.tsx b/node_modules/@shopify/flash-list/src/recyclerview/ViewHolder.tsx
+--- a/node_modules/@shopify/flash-list/src/recyclerview/ViewHolder.tsx
++++ b/node_modules/@shopify/flash-list/src/recyclerview/ViewHolder.tsx
+@@ -18,6 +18,7 @@
+ import { RVDimension, RVLayout } from "./layout-managers/LayoutManager";
+ import { CompatView } from "./components/CompatView";
+ import { getInvertedTransformStyle } from "./utils/getInvertedTransformStyle";
++import { measureItemLayout } from "./utils/measureLayout";
+
+ /**
+  * Props interface for the ViewHolder component
+@@ -87,6 +88,15 @@
+     };
+   }, [index, refHolder]);
+
++  useLayoutEffect(() => {
++    // HAPPIER PATCH(flash-list-recycled-binding-measure): a recycled holder may keep
++    // the same physical size while its new index still has the previous item's size.
++    // Resize-only onLayout cannot report that mismatch on web; validate the committed binding.
++    if (viewRef.current) {
++      onSizeChanged?.(index, measureItemLayout(viewRef.current, layout));
++    }
++  }, [index, item, onSizeChanged]);
++
+   const onLayout = useCallback(
+     (event: LayoutChangeEvent) => {
+       onSizeChanged?.(index, event.nativeEvent.layout);
+diff --git a/node_modules/@shopify/flash-list/dist/recyclerview/ViewHolder.js b/node_modules/@shopify/flash-list/dist/recyclerview/ViewHolder.js
+--- a/node_modules/@shopify/flash-list/dist/recyclerview/ViewHolder.js
++++ b/node_modules/@shopify/flash-list/dist/recyclerview/ViewHolder.js
+@@ -6,6 +6,7 @@
+ import React, { useCallback, useLayoutEffect, useMemo, useRef, } from "react";
+ import { CompatView } from "./components/CompatView";
+ import { getInvertedTransformStyle } from "./utils/getInvertedTransformStyle";
++import { measureItemLayout } from "./utils/measureLayout";
+ /**
+  * Internal ViewHolder component that handles the actual rendering of list items
+  * @template TItem - The type of item being rendered in the list
+@@ -22,6 +23,13 @@
+             }
+         };
+     }, [index, refHolder]);
++    useLayoutEffect(() => {
++        // HAPPIER PATCH(flash-list-recycled-binding-measure): validate the committed
++        // item/index binding even when the recycled DOM holder did not resize.
++        if (viewRef.current) {
++            onSizeChanged?.(index, measureItemLayout(viewRef.current, layout));
++        }
++    }, [index, item, onSizeChanged]);
+     const onLayout = useCallback((event) => {
+         onSizeChanged === null || onSizeChanged === void 0 ? void 0 : onSizeChanged(index, event.nativeEvent.layout);
+     }, [index, onSizeChanged]);

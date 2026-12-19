@@ -66,6 +66,20 @@ describe('flash-list commitLayout guard patch', () => {
     expect(patchContent).toContain('HAPPIER PATCH(flash-list-commit-layout-guard)');
     expect(patchContent).toContain('dist/recyclerview/RecyclerView.js');
     expect(patchContent).toContain('dist/recyclerview/ViewHolderCollection.js');
+    // The install artifact must preserve the live-tested recycled-row correction in both entries.
+    expect(patchContent).toContain('HAPPIER PATCH(flash-list-recycled-binding-measure)');
+    expect(patchContent).toContain('src/recyclerview/ViewHolder.tsx');
+    expect(readFileSync(join(flashListRoot, 'dist/recyclerview/ViewHolder.js'), 'utf8'))
+      .toContain('HAPPIER PATCH(flash-list-recycled-binding-measure)');
+  });
+
+  it('ships a bounds-safe item size callback for a holder removed before its layout event', () => {
+    const root = resolveFlashListRoot();
+    for (const path of ['dist/recyclerview/RecyclerView.js', 'src/recyclerview/RecyclerView.tsx']) {
+      const source = readFileSync(join(root, path), 'utf8');
+      const callback = source.slice(source.indexOf('const validateItemSize ='), source.indexOf('const width = Math.max', source.indexOf('const validateItemSize =')));
+      expect(callback).toMatch(/const layout = recyclerViewManager\.tryGetLayout\(index\);\s*if \(!layout\) return;/);
+    }
   });
 
   it('ships an installed RecyclerView with the guarded commitLayout path applied', () => {
