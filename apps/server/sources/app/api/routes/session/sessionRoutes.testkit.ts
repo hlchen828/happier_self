@@ -178,7 +178,8 @@ vi.mock("@/app/session/sessionWriteService", () => ({
     applySessionTurnMutationInTx,
 }));
 
-vi.mock("@/app/share/accessControl", () => ({
+vi.mock("@/app/share/accessControl", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/app/share/accessControl")>(),
     checkSessionAccess,
     requireAccessLevel,
 }));

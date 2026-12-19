@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { encodeV2SessionListCursorV2 } from "@happier-dev/protocol";
 
 import {
     createSessionRouteTestBuilder,
     resetSessionRouteMocks,
     sessionFindMany,
+    sessionFindFirst,
 } from "./sessionRoutes.testkit";
 
 describe("sessionRoutes v2 archived sessions listing", () => {
@@ -54,6 +56,7 @@ describe("sessionRoutes v2 archived sessions listing", () => {
                 where: expect.objectContaining({
                     archivedAt: { not: null },
                 }),
+                orderBy: [{ archivedAt: "desc" }, { id: "desc" }],
             }),
         );
 
@@ -69,4 +72,15 @@ describe("sessionRoutes v2 archived sessions listing", () => {
             hasNext: false,
         });
     });
+
+    it.each(["cursor_v1_anchor", encodeV2SessionListCursorV2({ sessionId: "anchor", meaningfulActivityAt: 1 })])(
+        "rejects an inaccessible or no-longer-archived anchor (%s)", async (cursor) => {
+            sessionFindFirst.mockResolvedValue(null);
+            const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/archived");
+            const { response, reply } = await route.invoke({ query: { cursor, limit: 1 } });
+            expect(response).toEqual({ error: "Invalid cursor format" });
+            expect(reply.code).toHaveBeenCalledWith(400);
+            expect(sessionFindMany).not.toHaveBeenCalled();
+        },
+    );
 });

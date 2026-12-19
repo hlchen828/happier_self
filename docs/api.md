@@ -59,6 +59,18 @@ This relay-readable boolean records permission to use memory search; queries, so
 - `GET /v1/sessions`
 - `GET /v2/sessions/active?limit=...`
 - `GET /v2/sessions?cursor=cursor_v1_<id>&limit=...&changedSince=...`
+- `GET /v2/sessions/archived?cursor=...&limit=...`
+  In development builds, this listing returns visible archived sessions ordered
+  by `archivedAt DESC, id DESC`. Limits use the existing 1–200 range (default 50)
+  and responses retain `{ sessions, nextCursor, hasNext }`. Continuation emits
+  the existing `cursor_v1_<sessionId>` format. Both V1 and V2 input cursors resolve
+  the session ID against a currently visible, still-archived row; its current
+  `archivedAt`, not the V2 activity timestamp, defines the boundary. Missing,
+  deleted, restored or inaccessible anchors return `400 Invalid cursor format`.
+  Restart from the first page after that error, or after restoring/deleting a row.
+  Refresh the first page before traversing pages obtained with the old activity
+  ordering. Concurrent re-archiving is not a snapshot-paging guarantee. Ordinary,
+  active, attention and initial-page session listing behavior is unchanged.
 - `POST /v1/sessions` (create or load by `tag`)
   In 0.2 development, a dated Direct Session link sets initial activity from
   the source update time, capped at the server’s current time. If no source

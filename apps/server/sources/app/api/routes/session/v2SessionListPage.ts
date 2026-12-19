@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import {
     decodeV2SessionListCursorV1,
     decodeV2SessionListCursorV2,
+    encodeV2SessionListCursorV1,
     encodeV2SessionListCursorV2,
     readConnectedServiceReaderSupport,
     type ConnectedServiceId,
@@ -189,7 +190,25 @@ async function findV2SessionListRowsWithSelect(params: Readonly<{
         });
     }
 
-    // Orderings other than the effective-activity one are already selective on their own
+    if (Array.isArray(orderBy) && orderBy.length === 2 && orderBy[0]?.archivedAt === "desc" && orderBy[1]?.id === "desc") {
+        // Like the activity pager, archive ordering must bind each visibility arm independently.
+        // The owned arm uses the existing account/archive index; shared arms bind session keys.
+        const arms = await params.visibilityArms();
+        const branchRows = await Promise.all(arms.map(async (arm) => await db.session.findMany({
+            where: mergeSessionWhereInputs(where ?? {}, { AND: [arm] }),
+            orderBy,
+            take,
+            select,
+        }) as V2SessionListRowCompat[]));
+        const rowsById = new Map(branchRows.flat().map((row) => [row.id, row]));
+        const merged = [...rowsById.values()].sort((a, b) => {
+            const archiveOrder = (b.archivedAt?.getTime() ?? 0) - (a.archivedAt?.getTime() ?? 0);
+            return archiveOrder || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+        });
+        return typeof take === "number" ? merged.slice(0, take) : merged;
+    }
+
+    // Orderings other than the activity/archive ones are already selective on their own
     // (`id IN (…)` for pinned rows, the active-session window for `lastActiveAt`), so the
     // disjunction costs nothing there and the single statement stays simpler.
     return await db.session.findMany({
@@ -206,6 +225,11 @@ async function findV2SessionListRowsWithSelect(params: Readonly<{
 export function mapV2SessionListRows(params: Readonly<{ rows: ReadonlyArray<V2SessionListRowCompat>; userId: string }>) {
     return params.rows.map((row) => mapV2SessionListRow({ row, userId: params.userId }));
 }
+
+export const V2_ARCHIVED_SESSION_LIST_ORDER_BY = [
+    { archivedAt: "desc" as const },
+    { id: "desc" as const },
+] satisfies Prisma.SessionOrderByWithRelationInput[];
 
 export const V2_SESSION_LIST_ORDER_BY = [
     { meaningfulActivityAt: "desc" as const },
@@ -312,6 +336,7 @@ export function compareV2ActiveSessionListRows(
 export function resolveV2SessionListPageBounds(params: Readonly<{
     rows: ReadonlyArray<V2SessionListRowCompat>;
     limit: number;
+    archived?: boolean;
 }>): Readonly<{
     resultRows: ReadonlyArray<V2SessionListRowCompat>;
     nextCursor: string | null;
@@ -328,7 +353,9 @@ export function resolveV2SessionListPageBounds(params: Readonly<{
     return {
         resultRows,
         nextCursor: hasNext && lastRow
-            ? encodeV2SessionListCursorV2({ sessionId: lastRow.id, meaningfulActivityAt })
+            ? params.archived
+                ? encodeV2SessionListCursorV1(lastRow.id)
+                : encodeV2SessionListCursorV2({ sessionId: lastRow.id, meaningfulActivityAt })
             : null,
         hasNext,
     };
@@ -339,6 +366,7 @@ export function createV2SessionListPage(params: Readonly<{
     userId: string;
     limit: number;
     supportedConnectedServiceIds?: readonly ConnectedServiceId[];
+    archived?: boolean;
 }>) {
     const { resultRows, nextCursor, hasNext } = resolveV2SessionListPageBounds(params);
 
@@ -387,6 +415,38 @@ export async function resolveV2SessionListCursorForVisibleRows(params: Readonly<
         sessionId: row.id,
         meaningfulActivityAt: getV2SessionListEffectiveActivityAt(row).getTime(),
     };
+}
+
+type V2ArchivedSessionListCursor = Readonly<{ sessionId: string; archivedAt: Date }>;
+
+/** Both historical formats identify a row; only its current visible archive timestamp is a boundary. */
+export async function resolveV2ArchivedSessionListCursor(params: Readonly<{
+    cursor: string;
+    userId: string;
+}>): Promise<V2ArchivedSessionListCursor | null> {
+    const sessionId = decodeV2SessionListCursorV1(params.cursor)
+        ?? decodeV2SessionListCursorV2(params.cursor)?.sessionId;
+    if (!sessionId) return null;
+    const row = await db.session.findFirst({
+        where: {
+            ...createV2SessionListVisibilityWhere({ userId: params.userId }),
+            id: sessionId,
+            archivedAt: { not: null },
+        },
+        select: { id: true, archivedAt: true },
+    });
+    return row?.archivedAt ? { sessionId: row.id, archivedAt: row.archivedAt } : null;
+}
+
+export function createV2ArchivedSessionListCursorWhere(
+    cursor: V2ArchivedSessionListCursor | undefined,
+): Prisma.SessionWhereInput {
+    return cursor ? {
+        AND: [{ OR: [
+            { archivedAt: { lt: cursor.archivedAt } },
+            { archivedAt: cursor.archivedAt, id: { lt: cursor.sessionId } },
+        ] }],
+    } : {};
 }
 
 export function createV2SessionListCursorWhere(

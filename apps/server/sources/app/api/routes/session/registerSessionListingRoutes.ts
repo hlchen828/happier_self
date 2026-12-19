@@ -24,6 +24,9 @@ import {
 import { mapPendingActivationAuthorization } from "@/app/session/pending/pendingActivationAuthorization";
 import {
     createV2ActiveSessionListRowsWhere,
+    createV2ArchivedSessionListCursorWhere,
+    resolveV2ArchivedSessionListCursor,
+    V2_ARCHIVED_SESSION_LIST_ORDER_BY,
     createV2SessionListCursorWhere,
     createV2SessionListPage,
     createV2SessionListVisibilityArmsReader,
@@ -402,12 +405,11 @@ export function registerSessionListingRoutes(app: Fastify) {
         const timing = createV2SessionListServerTiming(request);
         const { cursor, limit = 50 } = request.query || {};
 
-        let decodedCursor: { sessionId: string; meaningfulActivityAt: number } | undefined;
+        let decodedCursor: Awaited<ReturnType<typeof resolveV2ArchivedSessionListCursor>> | undefined;
         if (cursor) {
-            const decoded = await timing.measureAsync("cursor", async () => resolveV2SessionListCursorForVisibleRows({
+            const decoded = await timing.measureAsync("cursor", async () => resolveV2ArchivedSessionListCursor({
                 cursor,
                 userId,
-                cursorRowWhere: { archivedAt: { not: null } },
             }));
             if (!decoded) {
                 return reply.code(400).send({ error: 'Invalid cursor format' });
@@ -417,17 +419,17 @@ export function registerSessionListingRoutes(app: Fastify) {
 
         const where = {
             archivedAt: { not: null },
-            ...createV2SessionListCursorWhere(decodedCursor),
+            ...createV2ArchivedSessionListCursorWhere(decodedCursor ?? undefined),
         };
 
         const sessions = await timing.measureAsync("query", async () => findV2SessionListRows({
             userId,
             where,
-            orderBy: V2_SESSION_LIST_ORDER_BY,
+            orderBy: V2_ARCHIVED_SESSION_LIST_ORDER_BY,
             take: limit + 1,
         }));
 
-        const payload = timing.measure("page", () => createV2SessionListPage({ rows: sessions, userId, limit,
+        const payload = timing.measure("page", () => createV2SessionListPage({ rows: sessions, userId, limit, archived: true,
             supportedConnectedServiceIds: readConnectedServiceReaderSupport(request.query?.[CONNECTED_SERVICE_READER_SUPPORT_QUERY_KEY]) }));
         timing.apply(reply);
         return reply.send({ ...payload, sessions: projectSessionRowsForReader(payload.sessions,
