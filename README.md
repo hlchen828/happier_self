@@ -4,6 +4,188 @@
     <img src=".github/logotype-black.svg" alt="Happier" width="340" />
   </picture>
 
+  <h1>Happier · 增强定制版</h1>
+
+  <p>在一个工作台里跟进多台机器上的 AI 编程会话，查看监督建议，直接操作远程浏览器。</p>
+
+  <p>
+    <a href="https://github.com/hlchen828/happier_self/releases/tag/custom-client-v0.2.24-20261218.02"><strong>下载定制客户端</strong></a> ·
+    <a href="https://github.com/hlchen828/happier_self/tree/feat/stable-unified-memory-20261129">定制版源码</a> ·
+    <a href="https://github.com/hlchen828/happier_self/tree/main">主分支源码</a> ·
+    <a href="https://github.com/hlchen828/happier_self/compare/87aea336dab0ba98b187e32c59cc2fa15c2b677e..64051f6bdee9ba0c8712e07b5ed16b385315864c">查看代码差异</a>
+  </p>
+</div>
+
+本仓库基于 [Happier](https://github.com/happier-dev/happier) 0.2 系列独立维护。**两个分支都支持子账号、邀请注册和机器授权。** 如果你需要多会话工作台、AI 监督或远程浏览器，请选择 `feat/stable-unified-memory-20261129` 定制分支。直接克隆仓库默认得到 `main`。
+
+## ✨ 核心增强功能
+
+| 功能 | 你可以做什么 |
+| --- | --- |
+| 🖥️ 多会话工作台 | 并排查看任务进展，优先处理等待回复或审批的会话。每张卡片保留独立草稿。 |
+| 🤖 AI 自动监督 | 让监督 Agent 提供下一步建议，或在明确授权后按规则干预。 |
+| 🔍 主动巡检 | 一次检查多个会话，查看建议和理由。检查已停止的会话时无需启动它。 |
+| 🌐 远程浏览器 | 打开远程机器上的开发页面，让 AI 操作，也可以随时人工接管。 |
+| 🧠 分布式记忆 | 一次搜索多台已授权机器上的历史内容，按来源机器查看结果。 |
+| 🐾 Android 悬浮桌宠 | 使用其他应用时也能看到会话提醒，点击即可返回对应会话。 |
+| ⚙️ 自定义模型网关 | 从兼容网关读取模型目录，选择模型支持的 Thinking 推理等级。 |
+| 🗂️ 历史会话管理 | 按机器和工作目录查找非活跃或已归档的会话。 |
+
+## 📊 主分支与增强定制版对比
+
+下表比较本仓库的 [main · 87aea33](https://github.com/hlchen828/happier_self/tree/87aea336dab0ba98b187e32c59cc2fa15c2b677e) 和 [定制版 · 64051f6](https://github.com/hlchen828/happier_self/tree/64051f6bdee9ba0c8712e07b5ed16b385315864c)。上游官方项目的当前版本不在对比范围内。
+
+✅ 两版共有　🟢 定制版新增　🔵 定制版调整或增强　— 该分支未提供此项功能
+
+<details open>
+<summary><strong>1. 基础能力与账号管理</strong></summary>
+
+| 功能 | 主分支 | 增强定制版 |
+| --- | --- | --- |
+| Claude Code、Codex 等多种 Agent | ✅ 支持 | ✅ 支持 |
+| Web、桌面端和移动端协同 | ✅ 支持 | ✅ 支持 |
+| 自部署 Relay、端到端加密会话 | ✅ 支持 | ✅ 支持 |
+| 多机器管理、独立子账号 | ✅ 支持 | ✅ 支持 |
+| 邀请注册与预分配机器 | ✅ 支持 | ✅ 支持 |
+| 受托机器管理 | 分配机器、运行会话 | 🔵 按授权使用监督、巡检和浏览器 |
+| 会话停止、归档、删除 | 支持，权限取决于部署方式和会话身份 | 🔵 扩展会话管理员操作范围，执行时复核权限 |
+| CLI 版本识别 | 常规版本判断 | 🔵 识别定制版本的构建标识，减少误判 |
+| 产品更新 | 提供内置更新入口 | 🔵 由部署方统一升级，避免自动替换定制版 |
+
+</details>
+
+<details>
+<summary><strong>2. 多会话工作台</strong></summary>
+
+| 功能 | 主分支 | 增强定制版 |
+| --- | --- | --- |
+| 会话列表与独立聊天 | ✅ 支持 | ✅ 支持 |
+| 多会话卡片工作台 | — | 🟢 宽屏可选 1～3 列，手机和窄屏使用单列 |
+| 工作台默认排序 | — | 🟢 等待人工处理的会话优先，其余按实际进展排序 |
+| 快捷筛选 | 常规会话列表 | 🔵 在工作台按状态、机器或工作目录筛选 |
+| 卡片内交互 | — | 🟢 直接回复、审批，每张卡片独立保存草稿 |
+| 紧凑布局 | — | 🟢 双行卡片头部，输入框从 1 行自动扩展至 4 行 |
+| 同一文件写入冲突提醒 | — | 🟢 标记多张卡片上指向同一文件的待审批写入请求 |
+
+冲突提醒适用于同一台机器上路径明确的 Edit、Write 和 MultiEdit 请求。提醒不会锁定文件。
+
+</details>
+
+<details>
+<summary><strong>3. AI 自动监督与主动巡检</strong></summary>
+
+| 功能 | 主分支 | 增强定制版 |
+| --- | --- | --- |
+| 人工查看与审批 | ✅ 支持 | ✅ 支持 |
+| 独立监督 Agent | — | 🟢 可只观察并提供建议，也可按规则或在授权范围内执行干预 |
+| 一键巡检 | — | 🟢 按当前筛选范围检查，或手动选中多个会话 |
+| 历史会话只读巡检 | — | 🟢 无需启动已停止的目标会话 |
+| 受托机器巡检 | — | 🟢 运行监督 Agent 的账号可检查有权管理的会话 |
+| 建议与理由 | — | 🟢 在卡片中查看，采纳到草稿后可编辑再发送 |
+| 批量接管 | — | 🟢 分步完成准备和授权，可单独撤销 |
+| 监督经验与规则 | — | 🟢 管理干预规则和处理经验 |
+| 监督配置恢复 | — | 🟢 重启后恢复配置，并重新校验授权 |
+
+> 巡检会将所选会话的状态和可用标题或摘要发送给监督模型，可能产生费用。巡检和准备接管都不会授予控制权。自动干预需要处于隔离运行状态的兼容 Claude Agent SDK 会话及明确授权。
+
+</details>
+
+<details>
+<summary><strong>4. AI 远程浏览器</strong></summary>
+
+| 功能 | 主分支 | 增强定制版 |
+| --- | --- | --- |
+| 会话内嵌远程浏览器 | — | 🟢 在会话所在机器运行 Chromium，客户端实时查看和操作 |
+| AI 操作与人工接管 | — | 🟢 新建时默认允许兼容 Agent 操作，人工接管即撤销 AI 控制权 |
+| 鼠标、键盘与触屏 | — | 🟢 点击、拖动、滚动、中文输入、粘贴及移动端触控 |
+| 页面跳转与窗口 | — | 🟢 跟随链接、新标签页和弹出窗口，支持处理网页原生弹窗 |
+| 网站数据 | — | 🟢 新建浏览器默认隔离网站数据 |
+| 后台资源回收 | — | 🟢 后台空闲 5 分钟暂停画面采集，默认空闲 30 分钟关闭工作区 |
+
+例如，AI 在远程机器启动前端服务后，你可以在会话的浏览器面板打开 `http://localhost:3000`。这里的 `localhost` 指向运行浏览器的远程环境。
+
+> **打开敏感页面前请检查控制权限。** 拥有控制权的 Agent 可以查看和操作已登录的页面。需要自己操作时，请先接管浏览器。
+
+</details>
+
+<details>
+<summary><strong>5. 分布式记忆与模型管理</strong></summary>
+
+| 功能 | 主分支 | 增强定制版 |
+| --- | --- | --- |
+| 机器本地记忆索引 | ✅ 支持 | ✅ 支持 |
+| 历史记忆搜索 | 选择单台机器 | 🔵 在个人搜索页联合查询多台已授权机器 |
+| 结果与覆盖范围 | 单机结果和状态 | 🔵 按机器分组，标明离线、未启用或查询失败的机器 |
+| 原生会话文件来源 | — | 🟢 可配置来源目录和历史范围 |
+| 记忆授权与采集 | 机器级设置 | 🔵 增加账号授权，由管理员管理采集范围 |
+| Claude 兼容模型网关 | 支持兼容网关 | 🔵 改进模型目录识别和原生用户配置读取，优先使用显式认证配置 |
+| Thinking 推理等级 | 支持标准模型能力字段 | 🔵 额外识别网关声明的 `reasoning_levels` |
+
+每台机器独立保存索引。启用记忆搜索并完成授权后，个人搜索页汇总可访问机器的结果。离线机器的内容不会出现在本次搜索中。
+
+</details>
+
+<details>
+<summary><strong>6. 历史会话与移动端体验</strong></summary>
+
+| 功能 | 主分支 | 增强定制版 |
+| --- | --- | --- |
+| 非活跃会话 | 列表展示 | 🔵 按机器和工作目录分组，显示最后活跃时间，最近活跃的排在前面 |
+| 归档会话 | 按归档时间列出 | 🔵 按机器和工作目录分组，保留历史机器信息 |
+| 归档分页 | 基础分页 | 🔵 按归档时间和会话 ID 稳定分页 |
+| 桌面端桌宠 | ✅ 支持 | ✅ 支持 |
+| Android 系统悬浮桌宠 | — | 🟢 跨应用显示提醒，支持拖动和快捷打开会话 |
+| Claude 聊天记录 | 常规展示 | 🔵 过滤部分内部提示，保留用户消息与工具结果 |
+
+</details>
+
+## 🏗️ 系统架构
+
+```mermaid
+flowchart TB
+    subgraph Clients["客户端"]
+        Web["Web 浏览器"]
+        Mac["macOS 桌面端"]
+        Win["Windows 桌面端"]
+        Android["Android 移动端"]
+    end
+    Relay["自部署 Happier Relay<br/>账号与机器授权 · 会话路由<br/>权限校验"]
+    Web <--> Relay
+    Mac <--> Relay
+    Win <--> Relay
+    Android <--> Relay
+    Relay <--> Daemon["会话机器上的 CLI / Daemon"]
+    Daemon <--> Agents["Claude Code / Codex 等"]
+    Daemon <--> Supervisor["AI 监督 Agent"]
+    Daemon <--> Browser["远程 Chromium 浏览器"]
+    Daemon <--> Memory["本地记忆索引"]
+```
+
+客户端通过 Relay 连接已授权的机器。AI 会话、远程浏览器和记忆索引都在对应机器上运行或保存。每台机器可按需启用监督、浏览器和记忆搜索。
+
+## 📦 版本与下载
+
+| 组件 | 定制版本 | 获取方式 |
+| --- | --- | --- |
+| Android ARM64 | `0.2.24+custom.composer.20261218.02` | [下载 APK](https://github.com/hlchen828/happier_self/releases/download/custom-client-v0.2.24-20261218.02/Happier_0.2.24%2Bcustom.composer.20261218.02_arm64.apk) |
+| Windows x64 | `0.2.24+custom.composer.20261218.02` | [下载安装包](https://github.com/hlchen828/happier_self/releases/download/custom-client-v0.2.24-20261218.02/Happier_0.2.24%2Bcustom.composer.20261218.02_x64-setup.exe) |
+| macOS、WebUI | `0.2.24+custom.composer.20261218.01` | [从定制版源码构建](https://github.com/hlchen828/happier_self/tree/64051f6bdee9ba0c8712e07b5ed16b385315864c/apps/ui) |
+| CLI / Daemon | `0.2.23+custom.managed.20261217.02` | [从定制版源码构建](https://github.com/hlchen828/happier_self/tree/64051f6bdee9ba0c8712e07b5ed16b385315864c/apps/cli) |
+| Relay Server | `0.2.23+custom.managed.20261217.02` | [从定制版源码构建](https://github.com/hlchen828/happier_self/tree/64051f6bdee9ba0c8712e07b5ed16b385315864c/apps/server) |
+
+[全部发布版本](https://github.com/hlchen828/happier_self/releases) · [下载 SHA-256 校验文件](https://github.com/hlchen828/happier_self/releases/download/custom-client-v0.2.24-20261218.02/SHA256SUMS.txt)
+
+### 使用注意事项
+
+- 远程浏览器和受托监督需要配套的定制版 Relay 与 CLI，并启用对应服务端功能。仅安装客户端无法启用这些能力。
+- 使用远程浏览器时，请打开活跃的端到端加密会话，并确保会话所在机器有可用的 Chrome 或 Chromium。
+- Android 悬浮桌宠需要系统悬浮窗权限。APK 沿用定制版的 Android Debug 签名证书。Windows 安装包未使用 Authenticode 签名。
+- 升级定制版请使用上方的定制安装包或定制源码。下方保留的原项目说明和下载链接指向上游发行渠道。
+
+---
+
+<div align="center">
+
   ### The multi-device control room to orchestrate teams of 100+ coding agents
   **From your phone, desktop and browser.**
 
