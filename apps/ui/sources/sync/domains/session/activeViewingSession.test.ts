@@ -117,7 +117,7 @@ describe('activeViewingSession', () => {
         reloaded.markSessionHidden('session-1', 'server-actual');
     });
 
-    it('clears stale viewing state when the app route leaves session screens', async () => {
+    it.each(['/settings', '/session/workbench'])('clears stale viewing state when leaving a session for %s', async (pathname) => {
         const { clearActiveViewingSessionsForNonSessionRoute } = await import('./activeViewingSession');
 
         setActiveViewingSessionId('session-1', 101, 'server-actual');
@@ -127,7 +127,7 @@ describe('activeViewingSession', () => {
         expect(getActiveViewingSessionId()).toBe('session-1');
         expect(isSessionVisible('session-1', 'server-actual')).toBe(true);
 
-        expect(clearActiveViewingSessionsForNonSessionRoute('/settings')).toBe(true);
+        expect(clearActiveViewingSessionsForNonSessionRoute(pathname)).toBe(true);
         expect(getActiveViewingSessionId()).toBeNull();
         expect(isSessionVisible('session-1', 'server-actual')).toBe(false);
     });

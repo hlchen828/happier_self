@@ -1,4 +1,5 @@
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { readSessionRouteFromPathname } from '@/sync/domains/session/navigation/readSessionRouteFromPathname';
 
 export type SessionMobileSurface = 'chat' | 'browse' | 'git' | 'navigation' | 'tabs' | 'terminal';
 export type SessionLegacyRouteKind = 'index' | 'files' | 'git' | 'details' | 'terminal';
@@ -116,15 +117,9 @@ export function resolveSessionCockpitRouteFromPathname(
     terminalTabAvailable: boolean = true,
     explicitRootSurfaceHint?: string | null,
 ): Readonly<{ sessionId: string; surface: SessionMobileSurface }> | null {
-    const normalizedPathname = typeof pathname === 'string' ? pathname.trim() : '';
-    const pathWithoutQuery = normalizedPathname.split(/[?#]/, 1)[0]?.replace(/\/+$/, '') ?? '';
-    const match = /^\/session\/([^/]+)(?:\/([^/]+)(?:\/.*)?)?$/.exec(pathWithoutQuery);
-    if (!match) {
-        return null;
-    }
-
-    const [, encodedSessionId, routeSegment] = match;
-    const sessionId = decodeURIComponent(encodedSessionId);
+    const route = readSessionRouteFromPathname(pathname);
+    if (!route) return null;
+    const { sessionId, routeSegment } = route;
     let routeKind: SessionLegacyRouteKind = 'index';
     if (routeSegment === 'files' || routeSegment === 'git' || routeSegment === 'details' || routeSegment === 'terminal') {
         routeKind = routeSegment;

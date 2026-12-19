@@ -1,3 +1,4 @@
+import { readSessionIdFromPathname } from '@/components/sessions/shell/readSessionIdFromPathname';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { normalizeMobileWorkspaceExperience } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
 import { resolveSessionCockpitRouteFromPathname } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -10,26 +11,6 @@ function resolveMainAppTab(pathname: string): TabType | null {
     if (pathname === '/inbox' || pathname.startsWith('/inbox/')) return 'inbox';
     if (pathname === '/friends' || pathname.startsWith('/friends/')) return 'friends';
     return null;
-}
-
-function isSessionHistoryRoutePathname(pathname: string): boolean {
-    return pathname === '/session/recent'
-        || pathname === '/session/recent/'
-        || pathname === '/session/archived'
-        || pathname === '/session/archived/';
-}
-
-function resolvePersistedSessionSurface(
-    persistedBySessionId: Record<string, string> | null | undefined,
-    pathname: string,
-): string | null {
-    const match = /^\/session\/([^/]+?)(?:\/|$)/.exec(pathname);
-    if (!match) {
-        return null;
-    }
-    const sessionId = decodeURIComponent(match[1] ?? '');
-    const persistedSurface = sessionId ? persistedBySessionId?.[sessionId] : null;
-    return typeof persistedSurface === 'string' ? persistedSurface : null;
 }
 
 export function resolveMobileBottomChromeModel(input: Readonly<{
@@ -54,13 +35,12 @@ export function resolveMobileBottomChromeModel(input: Readonly<{
         return { kind: 'hidden' };
     }
 
-    if (isSessionHistoryRoutePathname(pathname)) {
-        return { kind: 'hidden' };
-    }
+    const sessionId = readSessionIdFromPathname(pathname);
+    if (!sessionId) return { kind: 'hidden' };
 
     const sessionRoute = resolveSessionCockpitRouteFromPathname(
         pathname,
-        resolvePersistedSessionSurface(input.sessionLastMobileSurfaceBySessionId, pathname),
+        input.sessionLastMobileSurfaceBySessionId?.[sessionId],
         input.sessionTerminalTabAvailable,
         input.explicitMobileSurfaceHint,
     );

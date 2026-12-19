@@ -8,6 +8,7 @@
  */
 
 import { normalizeSessionListKeyParts } from './listing/sessionListKeyNormalization';
+import { readSessionRouteFromPathname } from './navigation/readSessionRouteFromPathname';
 import {
     areServerProfileIdentifiersEquivalent,
     resolveServerProfileScopeIdForIdentifier,
@@ -264,14 +265,8 @@ export const clearActiveViewingSessionsForServerScopeReset = (): void => {
     clearActiveViewingSessions({ notifyMountedSurfaces: true });
 };
 
-function isSessionRoutePathname(pathname: string | null | undefined): boolean {
-    if (typeof pathname !== 'string') return true;
-    const route = pathname.trim().split('?')[0]?.replace(/\/+$/, '') ?? '';
-    return /^\/session\/[^/]+(?:\/.*)?$/.test(route);
-}
-
 export const clearActiveViewingSessionsForNonSessionRoute = (pathname: string | null | undefined): boolean => {
-    if (isSessionRoutePathname(pathname)) return false;
+    if (typeof pathname !== 'string' || readSessionRouteFromPathname(pathname)) return false;
     const hadViewingState = activeViewingSessionState.activeViewingSessionEntries.length > 0
         || visibleSessionRefCounts.size > 0
         || visibleSessionScopedRefCounts.size > 0

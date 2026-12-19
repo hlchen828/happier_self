@@ -1,5 +1,6 @@
 import { writeStoredSessionPaneUrlState } from './sessionPaneStoredState';
 import { resolveSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { readSessionIdFromPathname } from '@/components/sessions/shell/readSessionIdFromPathname';
 
 const SESSION_PANE_HISTORY_STATE_KEY = 'happierSessionPane';
 let pendingHistoryStateWriteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -54,19 +55,8 @@ function readCurrentUrl(): URL | null {
 }
 
 function readSessionScopeKeyFromCurrentLocation(): string | null {
-    const url = readCurrentUrl();
-    const pathname = url?.pathname ?? '';
-    const match = pathname.match(/^\/session\/([^/?#]+)/);
-    const sessionId = match?.[1];
-    if (!sessionId) {
-        return null;
-    }
-
-    try {
-        return resolveSessionPaneScopeId(decodeURIComponent(sessionId));
-    } catch {
-        return resolveSessionPaneScopeId(sessionId);
-    }
+    const sessionId = readSessionIdFromPathname(readCurrentUrl()?.pathname);
+    return sessionId ? resolveSessionPaneScopeId(sessionId) : null;
 }
 
 function currentLocationHasExplicitPaneParams(): boolean {

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, Pressable, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import { usePathname } from 'expo-router';
+import { readSessionIdFromPathname } from '@/components/sessions/shell/readSessionIdFromPathname';
 
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 
@@ -49,13 +50,6 @@ type VoiceSurfaceProps = Readonly<{ variant: VoiceSurfaceVariant; sessionId?: st
 
 const EMPTY_EVENTS: ReadonlyArray<VoiceActivityEvent> = [];
 const EMPTY_EVENT_GROUPS: VoiceActivityState['eventsBySessionId'] = {};
-
-function resolveSessionIdFromPathname(pathname: string | null | undefined): string | null {
-  const normalized = String(pathname ?? '').trim();
-  const match = normalized.match(/^\/session\/([^/?#]+)/);
-  const sessionId = typeof match?.[1] === 'string' ? decodeURIComponent(match[1]).trim() : '';
-  return sessionId.length > 0 ? sessionId : null;
-}
 
 export function VoiceSurface(props: VoiceSurfaceProps) {
   const readingAloud = useIsReadAloudActive();
@@ -117,7 +111,7 @@ function VoiceSurfaceContent(props: VoiceSurfaceProps & Readonly<{
   const primaryActionSessionKey = typeof primaryActionSessionId === 'string' ? primaryActionSessionId.trim() : '';
   const primaryActionSessionMetadata = useSessionMetadata(primaryActionSessionKey);
   const voiceScope = useVoiceTargetStore((s) => s.scope);
-  const routeSessionId = props.variant === 'sidebar' ? resolveSessionIdFromPathname(pathname) : null;
+  const routeSessionId = props.variant === 'sidebar' ? readSessionIdFromPathname(pathname) : null;
   const startSessionId =
     props.variant === 'session'
       ? (typeof props.sessionId === 'string' ? props.sessionId : null)

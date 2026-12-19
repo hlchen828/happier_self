@@ -912,6 +912,14 @@ describe('MobileBottomChromeHost', () => {
         expect(cockpitBar.props.sessionId).toBe('session-1');
         expect(cockpitBar.props.activeSurface).toBe('browse');
         expect(cockpitBar.props.openDetailsTabCount).toBe(2);
+
+        // A retained session can still be registered when the workbench regains focus.
+        await act(async () => {
+            pathState.pathname = '/session/workbench';
+            notifyPathListeners();
+        });
+        await act(async () => { animatedTimingState.timings.at(-1)?.finish(); });
+        expect(screen.tree.findAllByType('SessionCockpitTabBar' as never)).toHaveLength(0);
     });
 
     it('shows session cockpit chrome when cockpit mode is enabled while already viewing a session', async () => {

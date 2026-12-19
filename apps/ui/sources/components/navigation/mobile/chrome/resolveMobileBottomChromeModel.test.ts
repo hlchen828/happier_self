@@ -62,6 +62,9 @@ describe('resolveMobileBottomChromeModel', () => {
         expect(resolveMobileBottomChromeModel(createChromeInput({
             pathname: '/session/archived',
         }))).toEqual({ kind: 'hidden' });
+        expect(resolveMobileBottomChromeModel(createChromeInput({
+            pathname: '/session/workbench',
+        }))).toEqual({ kind: 'hidden' });
     });
 
     it('uses persisted cockpit state for the session root route', () => {

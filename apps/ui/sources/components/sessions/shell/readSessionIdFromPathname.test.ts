@@ -10,5 +10,9 @@ describe('readSessionIdFromPathname', () => {
 
     it('returns null when the pathname does not target a session', () => {
         expect(readSessionIdFromPathname('/settings/session')).toBeNull();
+        expect(readSessionIdFromPathname('/session/workbench/?serverId=a')).toBeNull();
+        expect(readSessionIdFromPathname('/session/archived')).toBeNull();
+        expect(readSessionIdFromPathname('/session/recent#top')).toBeNull();
+        expect(readSessionIdFromPathname('/session/workbench-1/browser')).toBe('workbench-1');
     });
 });

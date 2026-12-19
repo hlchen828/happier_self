@@ -18,7 +18,7 @@ export type SessionPaneUrlDetailsTarget =
     | Readonly<{ kind: 'terminal' }>;
 
 export type SessionPaneUrlState = Readonly<{
-    rightTabId?: 'git' | 'files' | 'terminal';
+    rightTabId?: 'git' | 'files' | 'terminal' | 'browser';
     bottomTabId?: 'terminal';
     details?: SessionPaneUrlDetailsTarget;
 }>;
@@ -41,7 +41,7 @@ function readSingleStringParam(params: Readonly<Record<string, unknown>>, key: s
 
 export function parseSessionPaneUrlState(params: Readonly<Record<string, unknown>>): SessionPaneUrlState | null {
     const rightRaw = readSingleStringParam(params, 'right')?.trim() ?? '';
-    const rightTabId = rightRaw === 'git' || rightRaw === 'files' || rightRaw === 'terminal' ? rightRaw : null;
+    const rightTabId = rightRaw === 'git' || rightRaw === 'files' || rightRaw === 'terminal' || rightRaw === 'browser' ? rightRaw : null;
     const bottomRaw = readSingleStringParam(params, 'bottom')?.trim() ?? '';
     const bottomTabId = bottomRaw === 'terminal' ? bottomRaw : null;
 
@@ -146,7 +146,7 @@ export function buildActiveDetailsRouteParams(
 export function deriveSessionPaneUrlStateFromScopeState(scopeState: PaneScopeStateLike | null): SessionPaneUrlState | null {
     if (!scopeState) return null;
     const rightTabId =
-        scopeState.right.isOpen && (scopeState.right.activeTabId === 'git' || scopeState.right.activeTabId === 'files' || scopeState.right.activeTabId === 'terminal')
+        scopeState.right.isOpen && (scopeState.right.activeTabId === 'git' || scopeState.right.activeTabId === 'files' || scopeState.right.activeTabId === 'terminal' || scopeState.right.activeTabId === 'browser')
             ? scopeState.right.activeTabId
             : null;
     const bottomTabId =

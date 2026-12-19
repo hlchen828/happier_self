@@ -33,6 +33,7 @@ import {
     resolveSessionRoutePathForSurface,
     type SessionMobileSurface,
 } from '@/components/workspaceCockpit/session/sessionCockpitState';
+import { readSessionIdFromPathname } from '@/components/sessions/shell/readSessionIdFromPathname';
 import { useSessionTerminalAvailability } from '@/components/sessions/terminal/useSessionTerminalAvailability';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { resolveSlideTransitionSpring } from '@/components/ui/motion/slideTransitionTokens';
@@ -176,7 +177,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     const reduceMotion = useReducedMotionPreference();
     const { setActiveTab } = useTabState();
     const mobileWorkspaceExperience = useSetting('mobileWorkspaceExperienceV1');
-    const cockpitRegistration = useSessionCockpitChromeRegistration();
+    const registration = useSessionCockpitChromeRegistration();
     const dismissingSessionId = useSessionCockpitDismissingSessionId();
     const activeTab = auth.isAuthenticated === true && typeof pathname === 'string'
         ? resolveMobileBottomChromeActiveTab(pathname)
@@ -191,10 +192,8 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     if (activeTab) {
         lastMainTabRef.current = activeTab;
     }
-    const sessionRouteMatch = React.useMemo(() => {
-        const match = /^\/session\/([^/?#]+?)(?:\/|$)/.exec(typeof pathname === 'string' ? pathname : '');
-        return match?.[1] ? decodeURIComponent(match[1]) : null;
-    }, [pathname]);
+    const sessionRouteMatch = React.useMemo(() => readSessionIdFromPathname(pathname), [pathname]);
+    const cockpitRegistration = registration?.sessionId === sessionRouteMatch ? registration : null;
     const persistedMobileSurface = useSessionLastMobileSurface(sessionRouteMatch);
     const persistSessionLastMobileSurface = usePersistSessionLastMobileSurface();
     const serverId = normalizeRouteParam(params.serverId);

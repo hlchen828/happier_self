@@ -78,6 +78,12 @@ describe('sessionCockpitState', () => {
         });
     });
 
+    it('ignores static session pages even with persisted or explicit surface hints', () => {
+        expect(resolveSessionCockpitRouteFromPathname('/session/workbench/?serverId=a', 'git', true, 'chat')).toBeNull();
+        expect(resolveSessionCockpitRouteFromPathname('/session/recent')).toBeNull();
+        expect(resolveSessionCockpitRouteFromPathname('/session/archived')).toBeNull();
+    });
+
     it('keeps cockpit routing active for nested legacy surface paths', () => {
         expect(resolveSessionCockpitRouteFromPathname('/session/session-1/files/browse')).toEqual({
             sessionId: 'session-1',

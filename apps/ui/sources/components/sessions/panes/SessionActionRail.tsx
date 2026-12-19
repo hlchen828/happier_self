@@ -9,6 +9,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { useSessionTerminalAction } from '@/components/sessions/terminal/useSessionTerminalAction';
 import { t } from '@/text';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 
 import { SESSION_DETAILS_SCM_REVIEW_TAB_KEY } from './details/sessionDetailsTabBuilders';
 import { getSessionRightPanelTabs } from './sessionRightPanelTabs';
@@ -52,7 +53,8 @@ export const SessionActionRail = React.memo((props: Readonly<{
     const terminal = useSessionTerminalAction(props);
     const runningAgentCount = useSessionRunningAgentCount(props.sessionId);
     const gitBadge = useSessionGitActionRailBadge(props.sessionId);
-    const tabs = getSessionRightPanelTabs(false, runningAgentCount);
+    const browserAvailable = useFeatureEnabled('sessions.browser');
+    const tabs = getSessionRightPanelTabs(false, runningAgentCount, browserAvailable);
     const reviewActive = Boolean(pane.scopeState?.details.isOpen && pane.scopeState.details.activeTabKey === SESSION_DETAILS_SCM_REVIEW_TAB_KEY);
 
     const renderAction = (action: Readonly<{

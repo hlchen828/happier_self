@@ -17,6 +17,7 @@ import { SessionTranscriptNavigationPane } from '@/components/sessions/panes/Ses
 import { useSessionFileDetailsOpener } from '@/components/sessions/panes/useSessionFileDetailsOpener';
 import { useSessionTerminalAvailability } from '@/components/sessions/terminal/useSessionTerminalAvailability';
 import { t } from '@/text';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { resolveOptionalSessionScreenTestId, useSessionScreenTestIdsEnabled } from '../shell/sessionScreenTestIds';
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveSessionHeaderActionTargetPx } from '@/components/sessions/actions/sessionHeaderIconMetrics';
@@ -24,6 +25,8 @@ import { resolveSessionHeaderActionTargetPx } from '@/components/sessions/action
 import { usePaneActionRail, usePaneActionRailRightPaneHiddenByDetails } from '@/components/appShell/panes/PaneActionRailContext';
 import { getSessionRightPanelTabs, type SessionRightTabId as RightTabId } from './sessionRightPanelTabs';
 import { useSessionRunningAgentCount } from './useSessionRunningAgentCount';
+
+const SessionBrowserPane = React.lazy(() => import('@/components/sessions/browser/SessionBrowserPane'));
 
 export type SessionRightPanelProps = Readonly<{
     sessionId: string;
@@ -84,11 +87,12 @@ export const SessionRightPanel = React.memo((props: SessionRightPanelProps) => {
     const terminalActive = props.presentation === 'screen'
         || (scopeState?.right.isOpen === true && !rightPaneHiddenByDetails);
     const hideHeader = externalRail && props.presentation !== 'screen';
+    const browserAvailable = useFeatureEnabled('sessions.browser');
     const terminalTabAvailable = terminalAvailability.sidebarTabAvailable;
     const closeButtonAtStart = props.presentation === 'screen' && Platform.OS !== 'web';
     const rawActiveTab = (scopeState?.right.activeTabId as RightTabId | null) ?? 'git';
     const activeTab: RightTabId =
-        rawActiveTab === 'terminal' && !terminalTabAvailable
+        (rawActiveTab === 'terminal' && !terminalTabAvailable) || (rawActiveTab === 'browser' && !browserAvailable)
             ? 'git'
             : rawActiveTab;
 
@@ -128,6 +132,7 @@ export const SessionRightPanel = React.memo((props: SessionRightPanelProps) => {
                 <View style={styles.segmentedContainer}>
                     <SessionRightPanelTabBar
                         sessionId={props.sessionId}
+                        browserAvailable={browserAvailable}
                         terminalAvailable={terminalTabAvailable}
                         activeTab={activeTab}
                         onSelectTab={setActiveTab}
@@ -181,6 +186,11 @@ export const SessionRightPanel = React.memo((props: SessionRightPanelProps) => {
                             <SessionRightPanelAgentsView sessionId={props.sessionId} scopeId={props.scopeId} />
                         </React.Suspense>
                     </RightTabSurface>
+                    {browserAvailable && activeTab === 'browser' && terminalActive && (
+                        <React.Suspense fallback={<PaneLoadingFallback color={theme.colors.text.secondary} />}>
+                            <SessionBrowserPane sessionId={props.sessionId} serverId={props.serverId} />
+                        </React.Suspense>
+                    )}
                     {terminalTabAvailable && (
                         <RightTabSurface
                             isActive={activeTab === 'terminal'}
@@ -199,6 +209,7 @@ export const SessionRightPanel = React.memo((props: SessionRightPanelProps) => {
 
 const SessionRightPanelTabBar = React.memo((props: Readonly<{
     sessionId: string;
+    browserAvailable: boolean;
     terminalAvailable: boolean;
     activeTab: RightTabId;
     onSelectTab: (tabId: RightTabId) => void;
@@ -207,11 +218,11 @@ const SessionRightPanelTabBar = React.memo((props: Readonly<{
     const { theme } = useUnistyles();
     const runningAgentCount = useSessionRunningAgentCount(props.sessionId);
     const tabs = React.useMemo((): ReadonlyArray<SegmentedTab<RightTabId>> => (
-        getSessionRightPanelTabs(props.terminalAvailable, runningAgentCount).map((tab) => ({
+        getSessionRightPanelTabs(props.terminalAvailable, runningAgentCount, props.browserAvailable).map((tab) => ({
             ...tab,
             icon: <Icon name={tab.icon} size={SEGMENTED_TAB_ICON_SIZE_PX} color={theme.colors.text.secondary} />,
         }))
-    ), [props.terminalAvailable, runningAgentCount, theme.colors.text.secondary]);
+    ), [props.browserAvailable, props.terminalAvailable, runningAgentCount, theme.colors.text.secondary]);
     return <SegmentedTabBar tabs={tabs} activeTabId={props.activeTab} onSelectTab={props.onSelectTab} testIDPrefix={props.testIDPrefix} />;
 });
 

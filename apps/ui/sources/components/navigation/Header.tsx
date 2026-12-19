@@ -119,9 +119,10 @@ interface ExtendedNavigationOptions extends Partial<NativeStackHeaderProps['opti
 }
 
 // Default back button component
-const DefaultBackButton: React.FC<{ tintColor: string; onPress: () => void }> = ({ tintColor, onPress }) => {
+export const HeaderBackButton: React.FC<{ tintColor: string; onPress: () => void; testID?: string }> = ({ tintColor, onPress, testID }) => {
     return (
         <Pressable
+            testID={testID}
             onPress={onPress}
             hitSlop={15}
             accessibilityRole="button"
@@ -180,7 +181,7 @@ const NavigationHeaderComponent: React.FC<NativeStackHeaderProps> = React.memo((
     } else if (back && options.headerBackVisible !== false) {
         // Show default back button if can go back and not explicitly hidden
         headerLeftContent = () => (
-            <DefaultBackButton
+            <HeaderBackButton
                 tintColor={headerTintColor}
                 onPress={() => navigation.goBack()}
             />

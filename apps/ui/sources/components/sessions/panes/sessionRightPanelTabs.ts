@@ -1,9 +1,9 @@
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
-export type SessionRightTabId = 'git' | 'files' | 'navigation' | 'agents' | 'terminal';
+export type SessionRightTabId = 'git' | 'files' | 'navigation' | 'agents' | 'terminal' | 'browser';
 
-export function getSessionRightPanelTabs(terminalAvailable: boolean, runningAgentCount = 0): ReadonlyArray<{
+export function getSessionRightPanelTabs(terminalAvailable: boolean, runningAgentCount = 0, browserAvailable = false): ReadonlyArray<{
     id: SessionRightTabId;
     label: string;
     icon: IconName;
@@ -23,6 +23,7 @@ export function getSessionRightPanelTabs(terminalAvailable: boolean, runningAgen
                 ? t('session.subagents.panel.tabWithRunningCount', { count: runningAgentCount })
                 : undefined,
         },
+        ...(browserAvailable ? [{ id: 'browser' as const, label: t('sessionBrowser.title'), icon: 'browsers' as const }] : []),
         ...(terminalAvailable ? [{ id: 'terminal' as const, label: t('settings.terminal'), icon: 'terminal' as const }] : []),
     ];
 }
