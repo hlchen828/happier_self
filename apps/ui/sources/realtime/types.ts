@@ -1,6 +1,7 @@
 export interface VoiceSessionConfig {
     sessionId: string;
     initialContext?: string;
+    supervisorRelay?: (parameters: unknown) => Promise<string>;
     token?: string;
     signedUrl?: string;
     textOnly?: boolean;

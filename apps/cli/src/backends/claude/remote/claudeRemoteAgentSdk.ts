@@ -1113,6 +1113,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                     content: [{ type: 'text', text: prompt.message }],
                 },
             });
+            prompt.onSubmitted?.();
             if (prompt.pendingProviderAction !== 'steer' && supervisedId) {
                 return opts.onProviderPromptStarted?.();
             }

@@ -20,6 +20,8 @@ export type ClaudeRemoteProviderPromptAcceptance = Readonly<{
 export type ClaudeRemoteProviderAcceptedPrompt<Mode = EnhancedMode> = Readonly<{
     message: string;
     mode: Mode;
+    /** Local SDK submission boundary. This does not acknowledge provider acceptance. */
+    onSubmitted?: () => void;
     maxUserMessageSeq?: number | null;
     userMessageLocalIds?: readonly string[] | null;
     providerAcceptancePending?: boolean;

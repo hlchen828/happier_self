@@ -163,6 +163,7 @@ export {
   mergeSessionWorkStateMetadataV1,
   mergeSessionWorkStateV1,
   readDisplayableSessionWorkStateV1,
+  summarizeProjectChecklist,
   resolveSessionWorkStatePrimaryItemId,
   type DaemonSessionGoalClearRequestV1,
   type DaemonSessionGoalGetRequestV1,

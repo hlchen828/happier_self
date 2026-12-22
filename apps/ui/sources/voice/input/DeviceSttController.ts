@@ -23,7 +23,7 @@ type DeviceSttHandle = {
 export type DeviceSttController = Readonly<{
   clearHandsFreeSession: (sessionId?: string) => void;
   isHandsFreeSession: (sessionId: string) => boolean;
-  start: (sessionId: string) => Promise<void>;
+  start: (sessionId: string, canStart?: () => boolean) => Promise<void>;
   stop: (sessionId: string) => Promise<string>;
   setHandsFreeSession: (sessionId: string | null) => void;
 }>;
@@ -57,8 +57,9 @@ export function createDeviceSttController(deps: {
     handsFreeSessionId = null;
   };
 
-  const start = async (sessionId: string) => {
+  const start = async (sessionId: string, canStart?: () => boolean) => {
     const microphonePermission = await requestMicrophonePermission();
+    if (canStart && !canStart()) return;
     if (!microphonePermission.granted) {
       showMicrophonePermissionDeniedAlert(microphonePermission.canAskAgain);
       return;
@@ -85,6 +86,7 @@ export function createDeviceSttController(deps: {
       }
     }
 
+    if (canStart && !canStart()) return;
     handle?.endpointDetector.cancel();
     cleanupListeners();
 

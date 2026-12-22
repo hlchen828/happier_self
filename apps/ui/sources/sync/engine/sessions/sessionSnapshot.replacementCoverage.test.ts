@@ -94,6 +94,42 @@ afterEach(() => {
 });
 
 describe('session-list snapshot replacement coverage', () => {
+    it('awaits the actual project metadata across pages even when ordinary background hydration is capped', async () => {
+        const applied = new Set<string>();
+        await fetchAndApplySessions({
+            credentials: { token: 't', secret: 's' } as AuthCredentials,
+            encryption: createEncryptionHarness(), sessionDataKeys: new Map(), sessionListMaxPages: Infinity,
+            hydrateProjectSessions: true, awaitSessionListHydration: true, sessionListBackgroundHydrationMaxRows: 0,
+            request: async path => {
+                const last = path.includes('second');
+                const row = buildPlainRow(last ? 'b' : 'a');
+                row.metadata = JSON.stringify({ path: '/repo', host: 'host', machineId: 'device', sessionWorkStateV1: { v: 1, items: [] } });
+                return jsonResponse({ sessions: [row], hasNext: !last, nextCursor: last ? null : 'second' });
+            },
+            applySessionListRenderables: () => {},
+            applySessions: rows => { for (const row of rows) if (row.metadata?.sessionWorkStateV1) applied.add(row.id); },
+            repairInvalidReadStateV1: async () => {}, log: { log: () => {} },
+        });
+        expect(applied).toEqual(new Set(['a', 'b']));
+    });
+
+    it('ends multi-page project reads when the account or visible surface changes', async () => {
+        let active = true;
+        const pages: string[] = [];
+        await fetchAndApplySessions({
+            credentials: { token: 't', secret: 's' } as AuthCredentials,
+            encryption: createEncryptionHarness(), sessionDataKeys: new Map(), sessionListMaxPages: Infinity,
+            shouldContinue: () => active,
+            request: async path => {
+                pages.push(path);
+                active = false;
+                return jsonResponse({ sessions: [buildPlainRow('a')], hasNext: pages.length === 1, nextCursor: 'second' });
+            },
+            applySessions: () => { throw new Error('late data'); }, repairInvalidReadStateV1: async () => {}, log: { log: () => {} },
+        });
+        expect(pages).toHaveLength(1);
+    });
+
     it('requires readable metadata for a targeted row without a separate hydration option', async () => {
         const encryption = createEncryptionHarness();
         encryption.getSessionEncryption = () => ({

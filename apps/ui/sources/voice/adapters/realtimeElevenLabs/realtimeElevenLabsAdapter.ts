@@ -36,7 +36,15 @@ export function createRealtimeElevenLabsVoiceAdapter(): VoiceAdapterController {
     };
   };
 
-  const start = async (opts: Readonly<{ sessionId: string; initialContext?: string }>) => {
+  const start: VoiceAdapterController['start'] = async (opts) => {
+    if (opts.supervisor) {
+      const { createSupervisorRelay } = await import('./supervisorRelay');
+      if (opts.supervisor.signal.aborted || !opts.supervisor.isCurrent()) return;
+      await startRealtimeSession(opts.sessionId,
+        'You are an intermediary, not the supervisor. Relay user requests with sendSessionMessage (sessionId: supervisor). Speak only the returned reply. Report relay failures explicitly.',
+        { supervisorRelay: createSupervisorRelay(opts.supervisor) });
+      return;
+    }
     const initialContext = opts.initialContext ?? voiceHooks.onVoiceStarted(opts.sessionId);
     await startRealtimeSession(opts.sessionId, initialContext);
   };

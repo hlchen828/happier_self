@@ -24,6 +24,7 @@ export {
   buildDeterministicSessionWorkStateItemId,
   buildVendorSessionWorkStateItemId,
 } from './sessionWorkStateItemIds.js';
+export { summarizeProjectChecklist } from './projectChecklist.js';
 export { boundSessionWorkStateItemsV1 } from './sessionWorkStateBounds.js';
 export {
   resolveSkillCatalogItemIdentityV1,

@@ -8,6 +8,9 @@ import type { SessionPendingRequest } from '@/sync/domains/session/pending/listP
 
 import { buildSessionWorkbenchViewData, selectWorkbenchRows, holdSessionWorkbenchOrderWhileFocused, type SessionWorkbenchRow } from './sessionWorkbenchViewData';
 
+import { buildWorkbenchProjects, projectChanges } from './workbenchProjects';
+import { applyLocalSettings, localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+
 function source(sessions: readonly Session[]): InboxSessionState {
     return {
         reviewSessions: [],
@@ -39,6 +42,69 @@ function attention(state: InboxSessionState, session: Session, requests: readonl
 function fixture(id: string, activity: number, serverId = 'relay-a') {
     return createSessionFixture({ id, serverId, active: true, meaningfulActivityAt: activity });
 }
+
+describe('workbench project review', () => {
+    const scope = { accountId: 'person', serverId: 'relay-a' };
+    function task(id: string, status = 'complete') {
+        const session = fixture(id, 20);
+        Object.assign(session.metadata!, { sessionWorkStateV1: { v: 1, backendId: 'agent', updatedAt: 20,
+            items: [{ id: '1', kind: 'task', origin: 'vendor', status, title: 'Deliver', updatedAt: 20 }] } });
+        return session;
+    }
+    function rows(...sessions: Session[]) {
+        return buildSessionWorkbenchViewData({ state: source(sessions), serverId: scope.serverId, includeHistory: true });
+    }
+    it('uses machine and directory, skips the supervisor and flags missing evidence', () => {
+        const b = task('b'); b.metadata!.machineId = 'other';
+        const c = fixture('unknown', 1); c.metadata!.path = '';
+        const supervisor = fixture('supervisor', 1);
+        Object.assign(supervisor.metadata!, { supervisionSessionV1: true });
+        const result = buildWorkbenchProjects(rows(task('a'), task('d', 'blocked'), b, fixture('old', 2), c,
+            supervisor, fixture('runtime', 1), fixture('other', 1, 'relay-b')), scope, 'runtime');
+        expect(result.ungrouped).toBe(1);
+        expect(result.projects).toHaveLength(2);
+        expect(result.projects[0]).toMatchObject({ count: 3, status: 'blocked', total: 2, done: 1, percent: null, unknownSessions: 1 });
+        expect(result.projects[1]).toMatchObject({ count: 1, percent: 100, status: 'review' });
+    });
+    it('accepts only the reviewed account, membership and work, independent of presence and reading', () => {
+        const a = task('a'); const b = task('b');
+        const project = buildWorkbenchProjects(rows(a, b), scope).projects[0];
+        const settings = applyLocalSettings(localSettingsDefaults, { projectReviews: { [project.key]: project.revision } });
+        const review = (items: SessionWorkbenchRow[], accountId = scope.accountId) => buildWorkbenchProjects(items,
+            { ...scope, accountId }, null, settings.projectReviews).projects[0].status;
+        a.activeAt += 12; a.lastViewedSessionSeq = 9;
+        expect(review(rows(b, a))).toBe('accepted');
+        expect(review(rows(a, b), 'other')).toBe('review');
+        expect(review(rows(a))).toBe('review');
+        expect(review(rows(a, task('b', 'active')))).not.toBe('accepted');
+        expect(review(rows(a, b).map(row => ({ ...row, status: 'working' })))).toBe('working');
+        expect(review(rows(a, b).map(row => ({ ...row, status: 'failed' })))).toBe('failed');
+        b.seq++;
+        expect(review(rows(a, b))).toBe('review');
+        b.accessLevel = 'view';
+        expect(buildWorkbenchProjects(rows(a, b), scope).projects[0].canReview).toBe(false);
+    });
+    it('withholds review for unresolved membership, cancelled turns and pending requests', () => {
+        const ungrouped = fixture('cold', 0); ungrouped.metadata = null;
+        const a = task('a');
+        const incomplete = buildWorkbenchProjects(rows(a, ungrouped), scope).projects[0];
+        expect(incomplete.canReview).toBe(false);
+        expect(incomplete.percent).toBeNull();
+        a.latestTurnStatus = 'cancelled';
+        expect(buildWorkbenchProjects(rows(a), scope).projects[0].canReview).toBe(false);
+        a.latestTurnStatus = 'completed';
+        a.pendingPermissionRequestCount = 1;
+        expect(buildWorkbenchProjects(rows(a), scope).projects[0].canReview).toBe(false);
+    });
+    it('announces transitions only once and never reads a path or title', () => {
+        const list = (status: string) => buildWorkbenchProjects(rows(task('a', status)), scope).projects;
+        const prior = list('pending'); const blocked = list('blocked');
+        expect(projectChanges(null, blocked)).toEqual([]);
+        expect(projectChanges(prior, blocked)).toEqual(['blocked']);
+        expect(projectChanges(blocked, list('blocked'))).toEqual([]);
+        expect(projectChanges(blocked, list('complete'))).toEqual(['review']);
+    });
+});
 
 function publishProcessing(session: Session, ids: string[]) {
     session.agentState = { supervision: {

@@ -128,6 +128,7 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
         const queued = createDeferred<void>();
         const closed = createDeferred<void>();
         const rejected: string[] = [];
+        const submitted: string[] = [];
         let revoked = false;
         let reads = 0;
         const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
@@ -149,16 +150,17 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
             sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
             canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
             nextMessage: async () => {
-                if (++reads === 1) return { message: 'first', mode: makeMode(), userMessageLocalIds: ['human'] };
+                if (++reads === 1) return { message: 'first', mode: makeMode(), userMessageLocalIds: ['human'], onSubmitted: () => submitted.push('first') };
                 if (reads > 2) return null;
                 queued.resolve();
-                return { message: 'second', mode: makeMode(), userMessageLocalIds: ['supervision:queued'] };
+                return { message: 'second', mode: makeMode(), userMessageLocalIds: ['supervision:queued'], onSubmitted: () => submitted.push('second') };
             },
             beforeProviderLaunch: async () => { if (revoked) throw new Error('Grant revoked'); },
             onPromptTransportFailure: failure => { if (failure.kind === 'rejected_before_effect') rejected.push(...failure.userMessageLocalIds); },
             onReady() {}, onMessage() {}, onSessionFound() {}, createQuery,
         });
         expect(rejected).toEqual(['supervision:queued']);
+        expect(submitted).toEqual(['first']);
     });
 
     it.each(['/checkpoints', '/rewind'])('keeps the provider turn active while handling %s as an explicit action', async (command) => {

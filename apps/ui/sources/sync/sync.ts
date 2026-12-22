@@ -886,6 +886,7 @@ function readOptionalSessionMetadataString(value: unknown): string | null {
 }
 
 type FetchSessionsOptions = Readonly<{
+    projectOverview?: Readonly<{ active: () => boolean; coverage: (complete: boolean) => void }>;
     awaitSessionListHydration?: boolean;
     requiredHydrationSessionIds?: ReadonlyArray<string>;
     prioritizeSessionIds?: ReadonlyArray<string>;
@@ -4196,7 +4197,8 @@ class Sync {
     }
 
     private fetchSessionsOnce = async (options: FetchSessionsOptions | undefined, generation: number) => {
-        const shouldContinue = () => this.serverScopeGeneration === generation;
+        const overview = options?.projectOverview;
+        const shouldContinue = () => this.serverScopeGeneration === generation && (!overview || overview.active());
         const initialState = storage.getState();
         const activeServerSnapshot = getActiveServerSnapshot();
         const activeServerId = String(activeServerSnapshot.serverId ?? '').trim() || null;
@@ -4311,7 +4313,8 @@ class Sync {
             serverId: activeServerId,
             serverUrl: activeServerSnapshot.serverUrl,
             sessionListCursor: isAppend ? this.sessionListNextCursor : null,
-            sessionListMaxPages: 1,
+            sessionListMaxPages: overview ? Infinity : 1,
+            hydrateProjectSessions: !!overview,
             sessionListScope: options?.sessionListScope,
             requiredSessionIds: requiredHydrationSessionIds,
             includeActiveSessionRows,
@@ -4330,6 +4333,7 @@ class Sync {
                     storage.getState().mergeSessionListRenderables(sessions);
                     return;
                 }
+                overview?.coverage(applyOptions?.coversWholeList === true);
                 storage.getState().replaceSessionListRenderables(sessions, {
                     coversWholeList: applyOptions?.coversWholeList === true,
                 });
@@ -4484,6 +4488,18 @@ class Sync {
             for (const id of ids) pending.delete(id);
         }
     }
+
+    // Explicit, foreground demand for project membership and checklists. Reuse the snapshot's
+    // pagination, cancellation and whole-list proof, including partial coverage on older Relays.
+    public fetchProjectSessions = async (active: () => boolean): Promise<boolean> => {
+        const generation = this.serverScopeGeneration;
+        await this.fetchSessionsInFlight?.promise;
+        if (!active() || generation !== this.serverScopeGeneration) return false;
+        let complete = false;
+        await this.fetchSessions({ awaitSessionListHydration: true,
+            projectOverview: { active, coverage: value => { complete = value; } } });
+        return complete && active() && generation === this.serverScopeGeneration;
+    };
 
     public fetchMoreSessions = async (): Promise<void> => {
         if (!this.credentials || !this.sessionListHasMore || !this.sessionListNextCursor) return;

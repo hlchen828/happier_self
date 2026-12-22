@@ -1,12 +1,9 @@
-import { sync } from '@/sync/sync';
+import { isVoiceScopeCurrent, type SupervisorVoiceScope } from '@/voice/session/types';
 import { createTtsChunker, resolveStreamingTtsChunkChars } from '@/voice/output/TtsChunker';
 import { speakAssistantText } from '@/voice/output/speakAssistantText';
 import { createSpeechTextContext, type SpeechTextContext } from '@/voice/output/speechText';
 import { resolveVoiceNetworkTimeoutMs } from '@/voice/runtime/fetchWithTimeout';
-import {
-  captureSessionTurnBaseline,
-  waitForTurnFinalAssistantText,
-} from '@/voice/runtime/waitForNextAssistantTextMessage';
+import { submitVoiceSessionTurn } from '@/voice/runtime/submitVoiceSessionTurn';
 import { voiceActivityController } from '@/voice/activity/voiceActivityController';
 import {
   appendVoiceConversationAssistantText,
@@ -57,6 +54,7 @@ export async function sendVoiceTextTurn(params: {
   voiceAgentSessions: VoiceAgentSessionsLike;
   signal?: AbortSignal;
   pendingPort?: VoiceTextTurnPendingPort;
+  supervisor?: SupervisorVoiceScope;
   durableDispatch?: Readonly<{
     localId: string;
     handoffMode: 'interrupt_and_send';
@@ -66,7 +64,7 @@ export async function sendVoiceTextTurn(params: {
   return prepareVoiceTextTurn({ sessionId, playbackController, voiceAgentSessions })(input);
 }
 
-type VoiceTextTurnContext = Pick<Parameters<typeof sendVoiceTextTurn>[0], 'sessionId' | 'playbackController' | 'voiceAgentSessions'>;
+type VoiceTextTurnContext = Pick<Parameters<typeof sendVoiceTextTurn>[0], 'sessionId' | 'playbackController' | 'voiceAgentSessions' | 'supervisor'>;
 
 /** Capture output ownership before recognition or durable admission, then dispatch the accepted input. */
 export function prepareVoiceTextTurn(
@@ -85,7 +83,8 @@ async function dispatchVoiceTextTurn(
   const networkTimeoutMs = resolveVoiceNetworkTimeoutMs(config?.networkTimeoutMs, 15_000);
   const conversationMode =
     adapterId === 'local_conversation' ? ((config?.conversationMode ?? 'direct_session') as 'direct_session' | 'agent') : 'direct_session';
-  const sessionBinding =
+  if (!isVoiceScopeCurrent(params.supervisor) || (params.supervisor && conversationMode !== 'direct_session')) return;
+  const sessionBinding = params.supervisor ? null :
     resolveVoiceSessionBindingByControlSessionId({ controlSessionId: sessionId })
     ?? resolveVoiceSessionBindingByConversationSessionId({ conversationSessionId: sessionId })
     ?? null;
@@ -121,7 +120,7 @@ async function dispatchVoiceTextTurn(
     return;
   }
 
-  voiceActivityController.appendUserText(sessionId, adapterId, userText);
+  if (!params.supervisor) voiceActivityController.appendUserText(sessionId, adapterId, userText);
   const voiceAgentBackend = String(config?.agent?.backend ?? 'daemon').trim() || 'daemon';
   if (
     syntheticConversationSessionId
@@ -276,23 +275,20 @@ async function dispatchVoiceTextTurn(
     }
   }
 
-  const baseline = captureSessionTurnBaseline(sessionId);
-  let submittedUserLocalId: string | undefined;
-
+  let readReply;
   patchLocalVoiceState({ status: 'sending' });
   try {
-    const submission = await sync.submitMessage(sessionId, userText, undefined, undefined, {
-      callerSurface: 'voice_turn',
-      forceImmediate: true,
-    });
-    submittedUserLocalId = submission?.localId;
-    voiceActivityController.appendActionExecuted(sessionId, adapterId, 'unknown', `Sent to session: ${userText.slice(0, 200)}`);
+    readReply = await submitVoiceSessionTurn(params);
+    if (!readReply) return;
+    if (!params.supervisor) voiceActivityController.appendActionExecuted(sessionId, adapterId, 'unknown', `Sent to session: ${userText.slice(0, 200)}`);
   } catch (error) {
-    voiceActivityController.appendError(sessionId, adapterId, 'send_failed', error instanceof Error ? error.message : 'send_failed');
+    if (!isVoiceScopeCurrent(params.supervisor) || params.signal?.aborted) return;
+    if (!params.supervisor) voiceActivityController.appendError(sessionId, adapterId, 'send_failed', error instanceof Error ? error.message : 'send_failed');
     patchLocalVoiceState({ status: 'idle', sessionId, ...resolveLocalVoiceError(error, 'send_failed') });
     throw error;
   }
 
+  if (!isVoiceScopeCurrent(params.supervisor) || params.signal?.aborted) return;
   const autoSpeak = config?.tts?.autoSpeakReplies !== false;
   if (!autoSpeak) {
     patchLocalVoiceState({ status: 'idle', sessionId, error: null });
@@ -301,8 +297,8 @@ async function dispatchVoiceTextTurn(
 
   // Speak the final reply of the turn admitting this message; the wait is bounded by the session's
   // turn lifecycle and by the voice turn's abort signal (cancel / hang-up), not by a fixed timeout.
-  const assistantText = await waitForTurnFinalAssistantText({ sessionId, baseline, signal: params.signal, submittedUserLocalId });
-  if (params.signal?.aborted) return;
+  const assistantText = await readReply();
+  if (!isVoiceScopeCurrent(params.supervisor) || params.signal?.aborted) return;
   if (!assistantText) {
     patchLocalVoiceState({ status: 'idle', sessionId, error: null });
     return;

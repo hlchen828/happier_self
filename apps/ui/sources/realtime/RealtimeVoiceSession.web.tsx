@@ -49,9 +49,9 @@ async function endSupersededConversation(conversation: ElevenLabsConversation): 
     }
 }
 
-function buildConversationOptions(startSequence: number): RealtimeConversationOptions {
+function buildConversationOptions(startSequence: number, supervisorRelay: VoiceSessionConfig['supervisorRelay']): RealtimeConversationOptions {
     return {
-        clientTools: realtimeClientTools,
+        clientTools: supervisorRelay ? { sendSessionMessage: supervisorRelay } : realtimeClientTools,
         onConnect: () => {
             if (!isCurrentStartSequence(startSequence)) return;
             debugLog('Realtime session connected');
@@ -72,6 +72,7 @@ function buildConversationOptions(startSequence: number): RealtimeConversationOp
         onMessage: (data: MessagePayload) => {
             if (!isCurrentStartSequence(startSequence)) return;
             debugLog('Realtime message received');
+            if (supervisorRelay) return;
             useVoiceQaStore.getState().appendRealtimeProviderPayload(data);
             const controlSessionId = getCurrentRealtimeControlSessionId();
             const binding = controlSessionId
@@ -137,9 +138,9 @@ class RealtimeVoiceSessionImpl implements VoiceSession {
             const elevenLabsLanguage = getElevenLabsCodeFromPreference(userLanguagePreference);
             const useSignedWebsocket = wantsTextOnly && typeof config.signedUrl === 'string' && config.signedUrl.trim().length > 0;
             const baseSessionConfig: RealtimeConversationOptions = {
-                ...buildConversationOptions(startSequence),
+                ...buildConversationOptions(startSequence, config.supervisorRelay),
                 dynamicVariables: {
-                    sessionId: config.sessionId,
+                    sessionId: config.supervisorRelay ? 'supervisor' : config.sessionId,
                     initialConversationContext: config.initialContext || '',
                 },
                 overrides: {

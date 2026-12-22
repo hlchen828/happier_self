@@ -15,12 +15,15 @@ test('every desktop channel signs bundled hsetup with the shared Bun JIT entitle
     const macOS = { ...baseConfig.bundle.macOS, ...override.bundle?.macOS };
     assert.ok(bundle.externalBin.includes('binaries/hsetup'), channel);
     assert.equal(typeof macOS.entitlements, 'string', channel);
-    assert.equal(
-      new URL(macOS.entitlements, tauriDir).href,
-      new URL('../release/bun-standalone.entitlements.plist', import.meta.url).href,
-      'desktop and standalone signing must consume one entitlement file',
-    );
     const desktop = readFileSync(new URL(macOS.entitlements, tauriDir), 'utf8');
+    // The desktop signs with the standalone JIT policy plus microphone access.
+    // Compare the effective permissions of every channel, including any extra keys.
+    const keys = plist => Array.from(plist.matchAll(/<key>([^<]+)<\/key>/gu), match => match[1]).sort();
+    assert.deepEqual(keys(desktop), [...keys(standalone), 'com.apple.security.device.audio-input'].sort(), channel);
+    assert.match(desktop, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\s*\/>/u, channel);
+    const info = readFileSync(new URL('Info.plist', tauriDir), 'utf8');
+    assert.match(info, /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/u, channel);
+    assert.match(info, /<key>NSSpeechRecognitionUsageDescription<\/key>\s*<string>[^<]+<\/string>/u, channel);
     assert.match(desktop, /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\s*\/>/u, channel);
     assert.doesNotMatch(desktop, /allow-unsigned-executable-memory|disable-library-validation/u, channel);
   }

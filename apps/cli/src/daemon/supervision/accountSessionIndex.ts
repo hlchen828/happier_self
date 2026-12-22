@@ -20,19 +20,49 @@ export function readSupervisionProgressSessionId(update: unknown): string | null
     if (body.t === 'pending-changed' || body.t === 'new-message' || body.t === 'message-updated' || body.t === 'delete-session' || body.t === 'session-share-revoked') return typeof body.sid === 'string' ? body.sid : typeof body.sessionId === 'string' ? body.sessionId : null;
     if (body.t !== 'update-session' && body.t !== 'session-changed') return null;
     if (body.t === 'session-changed') return typeof body.sessionId === 'string' ? body.sessionId : null;
-    const changed = ['metadata', 'agentState', 'pendingPermissionRequestCount', 'pendingUserActionRequestCount', 'latestReadyEventSeq', 'latestTurnStatus', 'lastRuntimeIssue', 'meaningfulActivityAt', 'archivedAt', 'cloudCopyLeftAt'];
+    const changed = ['metadata', 'agentState', 'thinking', 'runtimeActivityState', 'pendingCount', 'pendingBlockedCount', 'pendingPermissionRequestCount', 'pendingUserActionRequestCount', 'latestReadyEventSeq', 'latestTurnStatus', 'lastRuntimeIssue', 'meaningfulActivityAt', 'archivedAt', 'cloudCopyLeftAt'];
     return changed.some(key => Object.prototype.hasOwnProperty.call(body, key)) && typeof body.id === 'string' ? body.id : null;
 }
 
+export function isOwnedSupervisionCandidate(row: SessionSummary): boolean {
+    return row.share === null && row.archivedAt === null && !row.isSystem && !row.supervisionSessionV1;
+}
+
+export function progressFacts(raw: RawSessionListRow, workState: unknown, pendingRequests: number) {
+    const issue = raw.lastRuntimeIssue;
+    return {
+        machineId: raw.machineId, workState, pendingRequests,
+        turn: raw.latestTurnStatus ?? null,
+        running: raw.thinking === true || raw.runtimeActivityState === 'active',
+        lastIssue: issue ? { source: issue.source, occurredAt: issue.occurredAt } : null,
+        pendingMessages: raw.pendingCount ?? null,
+        blockedMessages: raw.pendingBlockedCount ?? null,
+        permissions: raw.pendingPermissionRequestCount ?? null,
+        questions: raw.pendingUserActionRequestCount ?? null,
+        readyAt: raw.latestReadyEventAt ?? null,
+    };
+}
+
+export type SupervisionChange = 'progress' | 'drained';
+
+function queueDrained(previous?: ReturnType<typeof progressFacts>, next?: ReturnType<typeof progressFacts>): boolean {
+    return (previous?.pendingMessages ?? 0) > 0 && next?.pendingMessages === 0;
+}
+
 export function createAccountSessionIndex(params: Readonly<{
-    credentials: Credentials; socket: Socket; signal: AbortSignal; onChange: (sessionId: string) => void; onSnapshotComplete: () => void;
+    credentials: Credentials; socket: Socket; signal: AbortSignal;
+    onChange: (sessionId: string, reason: SupervisionChange) => void; onSnapshotComplete: () => void;
 }>): Readonly<{
     ready: Promise<void>; values: () => readonly SessionSummary[]; has: (id: string) => boolean;
     currentSession: (id: string) => SessionSummary | undefined;
+    progress: (id: string) => ReturnType<typeof progressFacts> | undefined;
+    coverageComplete: () => boolean;
     supervision: (id: string) => SessionSupervisionStateV1 | null; isComplete: () => boolean; stop: () => void;
 }> {
     const rows = new Map<string, SessionSummary>();
     const isComplete = () => complete && params.socket.connected;
+    let unavailable = new Set<string>();
+    let progress = new Map<string, ReturnType<typeof progressFacts>>();
     let versions = new Map<string, string>();
     let supervision = new Map<string, SessionSupervisionStateV1>();
     let tail: Promise<void> = Promise.resolve();
@@ -45,22 +75,30 @@ export function createAccountSessionIndex(params: Readonly<{
                 mode: resolveSessionStoredContentEncryptionMode(raw), ctx: resolveSessionEncryptionContextFromCredentials(params.credentials, raw) }));
         } catch { logger.warn('[supervision] Session agent-state unreadable; keeping account summary', { sessionId: raw.id }); }
         const parsed = SessionSupervisionStateV1Schema.safeParse(agentState?.supervision);
-        return { state: parsed.success ? parsed.data : null, requests: record(agentState?.requests) ?? {} };
+        const unreadable = (raw.agentState != null && !agentState) || (agentState?.supervision != null && !parsed.success);
+        return { state: parsed.success ? parsed.data : null, requests: record(agentState?.requests) ?? {}, unreadable };
     };
-    const progressVersion = (raw: RawSessionListRow, summary: SessionSummary, { state, requests }: ReturnType<typeof readAgentState>) => {
+    const observeProgress = (raw: RawSessionListRow, summary: SessionSummary, { state, requests }: ReturnType<typeof readAgentState>) => {
         const requestFacts = Object.entries(requests).map(([requestId, value]) => {
             const request = record(value);
             return [requestId, request?.occurrenceId, request?.tool, request?.kind, request?.arguments, request?.createdAt];
         }).sort(([left], [right]) => String(left).localeCompare(String(right)));
-        const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: raw });
-        const workState = SessionWorkStateV1Schema.safeParse(metadata?.sessionWorkStateV1);
-        const workFacts = workState.success ? workState.data.items.map(item => [item.id, item.kind, item.status, item.title, item.summary, item.progress, item.statusReason]) : null;
+        const granted = state?.supported && state.enabled && raw.archivedAt === null;
+        const snapshot = granted ? tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: raw })?.sessionWorkStateV1 : undefined;
+        const facts = progressFacts(raw, snapshot, requestFacts.length);
+        const { workState, pendingMessages: _pendingMessages, ...signals } = facts;
+        const parsed = SessionWorkStateV1Schema.safeParse(workState);
+        const workFacts = parsed.success ? [parsed.data.truncated?.reason, parsed.data.items.map(item =>
+            [item.id, item.kind, item.status, item.title, item.statusReason, item.completedAt])] : null;
         const grant = state ? [state.supported, state.enabled, state.supervisorSessionId, state.supervisorRuntimeId] : null;
-        return JSON.stringify([raw.seq, raw.archivedAt, raw.pendingCount, summary.title, summary.path, summary.machineId,
-            record(raw)?.meaningfulActivityAt, record(raw)?.latestTurnStatus, record(raw)?.pendingPermissionRequestCount,
-            record(raw)?.pendingUserActionRequestCount, requestFacts, workFacts, grant]);
+        // A sent follow-up also bumps seq, activity and queue depth. Only material target facts wake supervision.
+        const version = JSON.stringify([raw.archivedAt, summary.path, summary.machineId, raw.latestReadyEventSeq,
+            signals, requestFacts, workFacts, grant]);
+        return { version, facts: granted ? facts : null };
     };
     const readFamilies = async () => {
+        const nextUnavailable = new Set<string>();
+        const nextProgress = new Map<string, ReturnType<typeof progressFacts>>();
         const nextStates = new Map<string, SessionSupervisionStateV1>();
         const nextVersions = new Map<string, string>();
         const families = await Promise.all([false, true].map(archivedOnly => listSessions({ credentials: params.credentials,
@@ -68,17 +106,21 @@ export function createAccountSessionIndex(params: Readonly<{
             onSessionRow: archivedOnly ? undefined : (raw, summary) => {
                 if (raw.agentState == null) return;
                 const observation = readAgentState(raw);
+                if (observation.unreadable && isOwnedSupervisionCandidate(summary)) nextUnavailable.add(summary.id);
                 const state = observation.state;
                 if (state) nextStates.set(summary.id, state);
-                if (state?.supported && state.enabled) nextVersions.set(summary.id, progressVersion(raw, summary, observation));
+                if (!state?.supported || !state.enabled) return;
+                const { version, facts } = observeProgress(raw, summary, observation);
+                if (facts) nextProgress.set(summary.id, facts);
+                nextVersions.set(summary.id, version);
             },
         })));
-        return { families, nextVersions, nextStates };
+        return { families, nextVersions, nextStates, nextProgress, nextUnavailable };
     };
     const snapshot = async () => {
         complete = false;
         const connection = params.socket.id;
-        const { families, nextVersions, nextStates } = await readFamilies().catch((error: unknown) => {
+        const { families, nextVersions, nextStates, nextProgress, nextUnavailable } = await readFamilies().catch((error: unknown) => {
             if (record(error)?.code !== 'archived_cursor_invalid' || stopped || params.signal.aborted
                 || !params.socket.connected || connection !== params.socket.id) throw error;
             // A restored anchor moved between families. Discard both partial reads and restart
@@ -94,15 +136,23 @@ export function createAccountSessionIndex(params: Readonly<{
             if (session.archivedAt != null) {
                 nextStates.delete(session.id);
                 nextVersions.delete(session.id);
+                nextProgress.delete(session.id);
+                nextUnavailable.delete(session.id);
             }
         }
         // Install the complete snapshot before waking the runtime. The target still owns
         // the live grant check, and a replay of the same state must not schedule a second turn.
         const previous = versions;
+        const previousProgress = progress;
         versions = nextVersions;
         supervision = nextStates;
+        progress = nextProgress;
+        unavailable = nextUnavailable;
         complete = true;
-        for (const [id, version] of versions) if (previous.get(id) !== version) params.onChange(id);
+        for (const [id, version] of versions) {
+            if (previous.get(id) !== version) params.onChange(id, 'progress');
+            else if (queueDrained(previousProgress.get(id), progress.get(id))) params.onChange(id, 'drained');
+        }
         params.onSnapshotComplete();
     };
     const ready = snapshot();
@@ -117,29 +167,47 @@ export function createAccountSessionIndex(params: Readonly<{
         if (!id) return;
         const body = record(record(update)?.body);
         tail = tail.catch(() => {}).then(async () => {
-            if (params.signal.aborted) return;
-            if (body?.t === 'delete-session' || body?.t === 'session-share-revoked') { rows.delete(id); versions.delete(id); supervision.delete(id); params.onChange(id); return; }
+            if (stopped || params.signal.aborted) return;
+            const remove = () => {
+                rows.delete(id); versions.delete(id); supervision.delete(id); progress.delete(id); unavailable.delete(id);
+                params.onChange(id, 'progress');
+            };
+            if (body?.t === 'delete-session' || body?.t === 'session-share-revoked') return remove();
             const raw = await fetchSessionById({ token: params.credentials.token, sessionId: id, signal: params.signal });
-            if (params.signal.aborted) return;
-            if (!raw) { rows.delete(id); versions.delete(id); supervision.delete(id); params.onChange(id); return; }
+            if (stopped || params.signal.aborted) return;
+            const recovered = unavailable.delete(id);
+            if (!raw) return remove();
             const summary = summarizeSessionRecord({ credentials: params.credentials, session: raw });
             rows.set(id, summary);
             const observation = readAgentState(raw);
+            if (observation.unreadable && isOwnedSupervisionCandidate(summary)) unavailable.add(id);
             if (observation.state && raw.archivedAt == null) supervision.set(id, observation.state); else supervision.delete(id);
-            const meaningful = progressVersion(raw, summary, observation);
-            const previous = versions.get(id);
-            const messageProgress = body?.t === 'new-message' || body?.t === 'message-updated'
-                || (body?.t === 'update-session' && body.meaningfulActivityAt !== undefined && body.metadata === undefined && body.agentState === undefined);
-            if (meaningful === previous && !messageProgress) return;
-            versions.set(id, meaningful);
-            params.onChange(id);
-        }).catch(error => logger.warn('[supervision] Session progress unavailable', { error: error instanceof Error ? error.name : 'unknown' }));
+            const { version, facts } = observeProgress(raw, summary, observation);
+            if (!recovered && version === versions.get(id)) {
+                const previous = progress.get(id);
+                if (!facts || !previous || previous.pendingMessages === facts.pendingMessages) return;
+                progress.set(id, facts);
+                // Enqueueing the supervisor's own follow-up must not trigger another model turn.
+                // A drained queue, however, may unblock review of the latest result.
+                if (queueDrained(previous, facts)) params.onChange(id, 'drained');
+                return;
+            }
+            if (facts) progress.set(id, facts);
+            else progress.delete(id);
+            versions.set(id, version);
+            params.onChange(id, 'progress');
+        }).catch(error => {
+            unavailable.add(id);
+            logger.warn('[supervision] Session progress unavailable', { error: error instanceof Error ? error.name : 'unknown' });
+        });
     };
     params.socket.on('connect', onConnect);
     params.socket.on('disconnect', onDisconnect);
     params.socket.on('update', onUpdate);
     params.socket.on('session-broadcast', onUpdate);
     return { ready, values: () => [...rows.values()], has: id => rows.has(id), currentSession: id => isComplete() ? rows.get(id) : undefined,
+        progress: id => isComplete() && !unavailable.has(id) ? progress.get(id) : undefined,
+        coverageComplete: () => isComplete() && !unavailable.size,
         supervision: id => supervision.get(id) ?? null, isComplete, stop: () => {
         stopped = true;
         complete = false;

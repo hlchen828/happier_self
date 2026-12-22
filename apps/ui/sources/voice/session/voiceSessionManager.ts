@@ -1,8 +1,12 @@
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { isVoiceScopeCurrent, type SupervisorVoiceScope } from './types';
 import type { VoiceAdapterController, VoiceAdapterId, VoiceSessionSnapshot } from './types';
 import { getVoiceSessionSnapshot, setVoiceSessionSnapshot } from './voiceSessionStore';
 
 export type VoiceSessionManager = Readonly<{
-  toggle: (sessionId: string) => Promise<void>;
+  startSupervisor: (supervisor: SupervisorVoiceScope) => Promise<boolean>;
+  stopSupervisor: (supervisor: SupervisorVoiceScope) => Promise<void>;
+  toggle: (sessionId: string, supervisor?: SupervisorVoiceScope) => Promise<void>;
   stop: (sessionId: string) => Promise<void>;
   interrupt: (sessionId: string) => Promise<void>;
   sendContextUpdate: (sessionId: string, update: string) => void;
@@ -36,7 +40,47 @@ export function createVoiceSessionManager(deps: Readonly<{
     });
   };
 
-  const toggle = async (sessionId: string) => {
+  // Pin the actual adapter: the settings and the preferred snapshot can change before cleanup.
+  let owned: { sessionId: string; adapter: VoiceAdapterController; supervisor: SupervisorVoiceScope; stopping?: Promise<void> } | null = null;
+  const stopSupervisor = async (supervisor: SupervisorVoiceScope) => {
+    const call = owned;
+    if (!call || supervisor !== call.supervisor) return;
+    call.stopping ??= call.adapter.stop({ sessionId: call.sessionId }).finally(() => {
+      owned = null;
+      refreshFromAdapter(call.adapter);
+    });
+    await call.stopping;
+  };
+
+  const startSupervisor = async (supervisor: SupervisorVoiceScope) => {
+    const { sessionId } = supervisor;
+    const adapter = resolveActiveAdapter();
+    if (!sessionId.trim() || sessionId === VOICE_AGENT_GLOBAL_SESSION_ID || owned || !adapter || !isVoiceScopeCurrent(supervisor)
+      || getVoiceSessionSnapshot().status !== 'disconnected' || adapter.getSnapshot().status !== 'disconnected') return false;
+    owned = { sessionId, adapter, supervisor };
+    ensureAdapterSnapshotFallback(adapter.id, sessionId);
+    try {
+      await adapter.start({ sessionId, supervisor: { ...supervisor,
+        isCurrent: () => owned?.supervisor === supervisor && !owned.stopping && supervisor.isCurrent(),
+      } });
+      if (owned?.supervisor !== supervisor || !isVoiceScopeCurrent(supervisor)) return false;
+      refreshFromAdapter(adapter);
+      const { status } = adapter.getSnapshot();
+      return status === 'connected' || status === 'connecting';
+    } catch (error) {
+      await stopSupervisor(supervisor);
+      throw error;
+    }
+  };
+
+  const toggle = async (sessionId: string, supervisor?: SupervisorVoiceScope) => {
+    if (owned || supervisor) {
+      if (!owned || owned.stopping || owned.supervisor !== supervisor || owned.sessionId !== sessionId || !isVoiceScopeCurrent(supervisor)) return;
+      const { adapter } = owned;
+      await adapter.toggle({ sessionId });
+      if (owned?.supervisor === supervisor) refreshFromAdapter(adapter);
+      return;
+    }
     const snap = getVoiceSessionSnapshot();
     const adapterId = deps.resolveActiveAdapterId();
     // If voice is currently active but settings flipped to off, allow toggle to hang up.
@@ -61,6 +105,7 @@ export function createVoiceSessionManager(deps: Readonly<{
   };
 
   const stop = async (sessionId: string) => {
+    if (owned) return stopSupervisor(owned.supervisor);
     const snap = getVoiceSessionSnapshot();
     if (snap.status === 'disconnected') return;
     if (!snap.adapterId) {
@@ -91,6 +136,7 @@ export function createVoiceSessionManager(deps: Readonly<{
   };
 
   const interrupt = async (sessionId: string) => {
+    if (owned && (owned.stopping || owned.sessionId !== sessionId)) return;
     const snap = getVoiceSessionSnapshot();
     if (!snap.adapterId) return;
     const adapter = deps.getAdapter(snap.adapterId);
@@ -106,6 +152,8 @@ export function createVoiceSessionManager(deps: Readonly<{
   };
 
   return {
+    startSupervisor,
+    stopSupervisor,
     toggle,
     stop,
     interrupt,

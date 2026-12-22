@@ -1291,6 +1291,7 @@ export async function fetchAndApplySessions(params: {
     activeSessionIds?: ReadonlyArray<string>;
     requiredHydrationSessionIds?: ReadonlyArray<string>;
     awaitSessionListHydration?: boolean;
+    hydrateProjectSessions?: boolean;
     sessionListEagerHydrationCount?: number;
     sessionListHydrationConcurrencyLimit?: number;
     sessionListBackgroundHydrationConcurrencyLimit?: number;
@@ -1309,7 +1310,7 @@ export async function fetchAndApplySessions(params: {
 }): Promise<SessionListFetchResult> {
     const { credentials, encryption, sessionDataKeys, applySessions, repairInvalidReadStateV1 } = params;
     const requiredOnly = params.sessionListScope === 'required';
-    const awaitSessionListHydration = requiredOnly || params.awaitSessionListHydration === true;
+    const awaitSessionListHydration = requiredOnly || params.hydrateProjectSessions === true || params.awaitSessionListHydration === true;
     const snapshotStartedAtMs = nowMs();
     const request =
         params.request
@@ -1384,6 +1385,7 @@ export async function fetchAndApplySessions(params: {
         })
         : undefined;
     while (fetchedPages < sessionListMaxPages) {
+        if (!shouldContinue()) return buildFetchResult();
         const pageLimit = sessionListPageSize;
         const fetchPageFields = {
             loadedSessions: sessions.length,
@@ -1442,6 +1444,7 @@ export async function fetchAndApplySessions(params: {
         cursor = nextCursor;
     }
 
+    if (!shouldContinue()) return buildFetchResult();
     if (wantsInitialActiveRows && !servedActiveRowsWithInitialPage) {
         const activePageFields = {
             loadedSessions: sessions.length,
@@ -1500,6 +1503,7 @@ export async function fetchAndApplySessions(params: {
     const cachedSessionListEntries = params.cachedSessionListEntries ?? {};
     const requestedRequiredHydrationSessionIds = normalizeSessionListHydrationSessionIds([
         ...(params.requiredHydrationSessionIds ?? []),
+        ...(params.hydrateProjectSessions ? sessions.map(row => row.id) : []),
         ...(requiredOnly ? params.requiredSessionIds ?? [] : []),
     ]);
     const nonAwaitedRequiredHydrationLimit = params.sessionListBackgroundHydrationMaxRows === undefined

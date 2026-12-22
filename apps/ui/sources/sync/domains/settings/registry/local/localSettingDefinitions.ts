@@ -396,6 +396,12 @@ export const LOCAL_SETTING_DEFINITIONS = defineSettingDefinitions({
         description: 'Versioned normalized app-shell pet companion position on this device',
         storageScope: 'local',
     },
+    projectReviews: {
+        schema: z.record(z.string(), z.string()).catch({}),
+        default: {},
+        description: 'Device-local accepted work revisions by scoped project digest',
+        storageScope: 'local',
+    },
     leavingFootDismissals: {
         // One value per server: the leaving batch (by its newest date) or the policy notice (by its
         // start date) the person dismissed on this device. A newer batch or start date shows again.

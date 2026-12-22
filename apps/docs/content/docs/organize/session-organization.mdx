@@ -116,6 +116,48 @@ A card's supervision switch reports an acknowledged target-session grant, not a
 local preference. A relay or Agent without supervision support cannot enable
 it. Viewing results and sending your own messages do not require supervision.
 
+### Review projects across machines
+
+In the custom development build, open **Projects** in the session workbench.
+The list loads the current account’s visible sessions on this Relay, including
+inactive sessions. Archived sessions stay in the archive. Each machine and
+working directory has its own entry. Use **Sessions** or **History** to inspect
+the results on the original cards. Sessions without an identifiable machine
+or directory appear in the ungrouped count.
+
+**Checklist** counts completed items across the sessions, excluding cancelled
+items. A missing, truncated or ambiguous list leaves the percentage unknown.
+The fraction still shows the known items. If the Relay cannot confirm the end
+of the list, retry loading before reviewing a project.
+
+At 100%, check the deliverables and any relevant test or deployment results.
+Use **Accept project** to confirm your review when no work, failures or pending
+requests remain. **Reopen** removes that decision. Acceptance applies to the
+reviewed sessions and work on this device, under this account and Relay.
+New activity or a change in membership can require a fresh review. Acceptance
+leaves the sessions running and does not grant control or archive them.
+
+Ask the running supervisor for progress by machine and directory in chat or
+[by voice](/voice). Its reports cover verified takeovers in the current
+run. A managed supervisor is limited to its own machine. Your project list can
+therefore contain more sessions than the supervisor can discuss. Changes in
+granted sessions can prompt a report in the supervision chat and incur model
+charges. The supervisor can point to the latest reported result and invite
+review. It cannot see your device’s acceptance record or accept work for you.
+
+### Send the same follow-up to several sessions
+
+With supervision available, select the session cards, including cards from
+different machines if needed. Choose **Send follow-up**, enter a message and
+choose **Review recipients and message**. Check the machine, path, session and
+message before confirming. Only selected sessions matching the current filters
+are considered. Unavailable targets show a reason. Slash commands and interrupt
+mode are unsupported here.
+
+Check each delivery separately. If delivery is unconfirmed, open the session
+before retrying to avoid duplicate work. A delivery receipt tells you the
+message reached its destination. Check the Agent’s eventual output separately.
+
 ### Check sessions and review suggestions
 
 In custom builds with supervision enabled, open **Supervisor settings** and

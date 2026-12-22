@@ -192,6 +192,97 @@ describe('local voice engine turn lifecycle (direct session)', () => {
         storage.setState(initialStorageState, true);
     });
 
+    it('relays only the verified supervisor turn and never reveals a reply after revocation', async () => {
+        const { createSupervisorRelay } = await import('@/voice/adapters/realtimeElevenLabs/supervisorRelay');
+        let active = true;
+        const relay = createSupervisorRelay({
+            sessionId: 's1', signal: new AbortController().signal, isCurrent: () => active, verify: async () => active,
+        });
+        await relay({ sessionId: 'another', message: 'bad target' });
+        expect(submitMessage).not.toHaveBeenCalled();
+        const request = relay({ sessionId: 'supervisor', message: 'run the tests' });
+        const localId = await readSubmittedLocalId();
+        expect(submitMessage.mock.calls[0]?.slice(0, 2)).toEqual(['s1', 'run the tests']);
+        active = false;
+        setTurn(localId, 'completed', [{ id: 'secret', kind: 'agent-text', text: 'private reply', seq: 11, localId: null, createdAt: Date.now() }]);
+        expect(await request).not.toContain('private reply');
+    });
+
+    it('speaks the supervisor reply and re-arms hands-free only until interrupted', async () => {
+        storage.setState(state => ({ settings: { ...state.settings,
+            voice: voiceSettingsParse({ providerId: 'local_conversation', adapters: { local_conversation: {
+                conversationMode: 'direct_session', stt: { provider: 'device' }, tts: { provider: 'device' },
+                handsFree: { enabled: true, endpointing: { silenceMs: 0, minSpeechMs: 0 } },
+            } } }),
+        } }));
+        const scope = { sessionId: 's1', signal: new AbortController().signal, isCurrent: () => true, verify: async () => true };
+        recognition.stop.mockImplementationOnce(() => recognition.listeners.get('end')?.({}));
+        await localVoiceEngine.toggleLocalVoiceTurn('s1', scope);
+        recognition.listeners.get('result')?.({ isFinal: true, results: [{ transcript: 'run the tests' }] });
+        const localId = await readSubmittedLocalId();
+        setTurn(localId, 'completed', [{ id: 'answer', kind: 'agent-text', text: 'Tests passed.', seq: 11, localId: null, createdAt: Date.now() }]);
+        await vi.waitFor(() => expect(recognition.start).toHaveBeenCalledTimes(2));
+        expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(['Tests passed.']);
+        await localVoiceEngine.abortLocalVoiceTurn('s1');
+        expect(localVoiceEngine.getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: 's1' });
+        expect(submitMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('cannot retarget an idle supervisor call through a generic microphone shortcut', async () => {
+        configureDirectVoice({ autoSpeakReplies: false });
+        const scope = { sessionId: 's1', signal: new AbortController().signal, isCurrent: () => true, verify: async () => true };
+        await localVoiceEngine.toggleLocalVoiceTurn('s1', scope);
+        await localVoiceEngine.abortLocalVoiceTurn('s1');
+        await localVoiceEngine.toggleLocalVoiceTurn('different-session');
+        expect(localVoiceEngine.getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: 's1' });
+        expect(nativeAudio.record).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not speak a managed reply when private runtime access changed while waiting', async () => {
+        configureDirectVoice({ autoSpeakReplies: true });
+        let authorized = true;
+        const scope = { sessionId: 's1', signal: new AbortController().signal, isCurrent: () => true, verify: async () => authorized };
+        await localVoiceEngine.toggleLocalVoiceTurn('s1', scope);
+        const turn = localVoiceEngine.toggleLocalVoiceTurn('s1');
+        const localId = await readSubmittedLocalId();
+        authorized = false;
+        setTurn(localId, 'completed', [{ id: 'private', kind: 'agent-text', text: 'Private data', seq: 11, localId: null, createdAt: Date.now() }]);
+        await turn;
+        expect(expoSpeechSpeak).not.toHaveBeenCalled();
+    });
+
+    it('rechecks the live runtime before sending each supervisor turn', async () => {
+        configureDirectVoice({ autoSpeakReplies: false });
+        const scope = { sessionId: 's1', signal: new AbortController().signal, isCurrent: () => true, verify: async () => false };
+        await localVoiceEngine.toggleLocalVoiceTurn('s1', scope);
+        await localVoiceEngine.toggleLocalVoiceTurn('s1');
+        expect(transcriptionRequests).toBe(1);
+        expect(submitMessage).not.toHaveBeenCalled();
+    });
+
+    it('discards late supervisor transcription after authorization is revoked', async () => {
+        configureDirectVoice({ autoSpeakReplies: false });
+        let authorized = true;
+        const scope = { sessionId: 's1', isCurrent: () => authorized, verify: async () => true, signal: new AbortController().signal };
+        await localVoiceEngine.toggleLocalVoiceTurn('s1', scope);
+        expect(nativeAudio.record).toHaveBeenCalled();
+        vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
+            authorized = false;
+            return Response.json({ text: 'must not escape' });
+        });
+        await localVoiceEngine.toggleLocalVoiceTurn('s1');
+        expect(authorized).toBe(false);
+        expect(submitMessage).not.toHaveBeenCalled();
+    });
+
+    it('does not begin recording after a supervisor call ends during preparation', async () => {
+        configureDirectVoice({ autoSpeakReplies: false });
+        const abort = new AbortController();
+        nativeAudio.prepare.mockImplementationOnce(async () => { abort.abort(); });
+        await localVoiceEngine.toggleLocalVoiceTurn('s1', { sessionId: 's1', isCurrent: () => true, verify: async () => true, signal: abort.signal });
+        expect(nativeAudio.record).not.toHaveBeenCalled();
+    });
+
     it('stops standalone message playback before starting the microphone', async () => {
         configureDirectVoice({ autoSpeakReplies: true });
         storage.setState(state => ({ settings: { ...state.settings, experiments: true, featureToggles: { voice: true } } }));

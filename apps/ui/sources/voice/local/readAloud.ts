@@ -6,7 +6,7 @@ import { getCachedServerFeaturesSnapshot, subscribeServerFeaturesSnapshot } from
 import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import type { FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
-import { cancelLocalVoiceRecording } from './localVoiceEngine';
+import { cancelLocalVoiceRecording, isLocalVoiceIdle } from './localVoiceEngine';
 
 import { isReadAloudAvailable, resolveLocalVoiceAdapterSettings, type LocalVoiceSettingsInput } from './localVoiceSettings';
 import {
@@ -46,6 +46,18 @@ export async function toggleReadAloud(params: Readonly<{
   if (!canReadAloud(params.settings)) return true;
 
   localVoicePlaybackController.interrupt();
+  return readAloud(params, 'manual');
+}
+
+/** Null means no playback started. Automatic speech must never take over a microphone or live reply. */
+export function tryAnnounceOnDevice(key: string, text: string): Promise<boolean> | null {
+  const { settings } = storage.getState();
+  if (!isLocalVoiceIdle() || getReadAloudActiveKey() || !canReadAloud(settings)
+    || resolveLocalVoiceAdapterSettings(settings).config.tts?.provider !== 'device') return null;
+  return readAloud({ key, text, settings }, 'announcement');
+}
+
+async function readAloud(params: Readonly<{ key: string; text: string; settings: ReadAloudSettings }>, mode: 'manual' | 'announcement') {
   const run = startReadAloudRun(params.key);
   // The playback owner observes revocation even when no transcript row is mounted.
   const stopIfUnavailable = () => {
@@ -71,7 +83,7 @@ export async function toggleReadAloud(params: Readonly<{
   const untrackRun = trackReadAloudStopper(stopRun);
   try {
     let settings = params.settings;
-    const cancellingInput = cancelLocalVoiceRecording();
+    const cancellingInput = mode === 'manual' ? cancelLocalVoiceRecording() : null;
     if (cancellingInput) {
       await cancellingInput;
       if (!isReadAloudRunCurrent(run)) return true;

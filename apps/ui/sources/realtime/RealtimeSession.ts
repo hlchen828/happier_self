@@ -1,4 +1,4 @@
-import type { VoiceSession } from './types';
+import type { VoiceSession, VoiceSessionConfig } from './types';
 import { completeHappierVoiceSession, fetchHappierVoiceToken } from '@/sync/api/voice/apiVoice';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -16,6 +16,8 @@ import { applyVoiceSessionTargetSelection } from '@/voice/sessionBinding/applyVo
 
 let voiceSession: VoiceSession | null = null;
 let voiceSessionStarted: boolean = false;
+// A supervisor relay is not a global voice sink, even during startup and teardown.
+let supervisorRelayActive = false;
 let startInFlight: Promise<void> | null = null;
 let startInFlightAbortController: AbortController | null = null;
 let currentLeaseId: string | null = null;
@@ -54,6 +56,7 @@ function formatVoiceLeaseDurationShort(ms: number): string {
 }
 
 function appendRealtimeLeaseNote(text: string): void {
+    if (supervisorRelayActive) return;
     const controlSessionId = currentControlSessionId;
     if (!controlSessionId) return;
     const binding = resolveVoiceSessionBindingByControlSessionId({
@@ -125,7 +128,7 @@ function appendOptionalWelcomeToContext(baseContext: string | null | undefined, 
 export async function startRealtimeSession(
     sessionId: string,
     initialContext?: string,
-    options?: Readonly<{ textOnly?: boolean }>,
+    options?: Readonly<Pick<VoiceSessionConfig, 'textOnly' | 'supervisorRelay'>>,
 ) {
     const session = voiceSession;
     if (!session) {
@@ -133,11 +136,13 @@ export async function startRealtimeSession(
         return;
     }
 
+    const supervisorRelay = options?.supervisorRelay;
+    if (supervisorRelayActive || (supervisorRelay && (startInFlight || voiceSessionStarted))) return;
     const normalizedSessionId = String(sessionId ?? '').trim();
     const requestedTargetSessionId = normalizeRequestedTargetSessionId(normalizedSessionId);
     const controlSessionId = normalizedSessionId || VOICE_AGENT_GLOBAL_SESSION_ID;
-    latestRequestedTargetSessionId = requestedTargetSessionId;
-    if (requestedTargetSessionId) {
+    latestRequestedTargetSessionId = supervisorRelay ? null : requestedTargetSessionId;
+    if (!supervisorRelay && requestedTargetSessionId) {
         applyVoiceSessionTargetSelection({
             controlSessionId,
             targetSessionId: requestedTargetSessionId,
@@ -157,6 +162,7 @@ export async function startRealtimeSession(
         return;
     }
     
+    supervisorRelayActive = Boolean(supervisorRelay);
     const abortController = new AbortController();
     startInFlightAbortController = abortController;
 
@@ -180,8 +186,8 @@ export async function startRealtimeSession(
 
             const realtimeCfg = settings?.voice?.adapters?.realtime_elevenlabs ?? null;
             const billingMode = realtimeCfg?.billingMode === 'byo' ? 'byo' : 'happier';
-            const effectiveInitialContext = appendOptionalWelcomeToContext(initialContext, realtimeCfg?.welcome);
-            await voiceSessionBindingManager.ensureBound({
+            const effectiveInitialContext = supervisorRelay ? initialContext : appendOptionalWelcomeToContext(initialContext, realtimeCfg?.welcome);
+            if (!supervisorRelay) await voiceSessionBindingManager.ensureBound({
                 adapterId: 'realtime_elevenlabs',
                 controlSessionId,
                 requestedTargetSessionId,
@@ -203,8 +209,9 @@ export async function startRealtimeSession(
                     : await fetchElevenLabsConversationTokenByo({ agentId, apiKey });
                 if (abortController.signal.aborted) return;
 
-                await enableVoiceBackgroundCallAudioMode();
+                if (!supervisorRelay) await enableVoiceBackgroundCallAudioMode();
                 const conversationId = await session.startSession({
+                    ...(supervisorRelay ? { supervisorRelay } : {}),
                     sessionId: controlSessionId,
                     initialContext: effectiveInitialContext,
                     token: token ?? undefined,
@@ -252,8 +259,9 @@ export async function startRealtimeSession(
             });
             if (abortController.signal.aborted) return;
             if (response.allowed) {
-                await enableVoiceBackgroundCallAudioMode();
+                if (!supervisorRelay) await enableVoiceBackgroundCallAudioMode();
                 const conversationId = await session.startSession({
+                    ...(supervisorRelay ? { supervisorRelay } : {}),
                     sessionId: controlSessionId,
                     initialContext: effectiveInitialContext,
                     token: response.token,
@@ -310,6 +318,7 @@ export async function startRealtimeSession(
         await promise;
     } finally {
         if (startInFlight === promise) {
+            if (!voiceSessionStarted) supervisorRelayActive = false;
             startInFlight = null;
             startInFlightAbortController = null;
         }
@@ -356,6 +365,7 @@ export async function stopRealtimeSession() {
         }
 
         voiceSessionStarted = false;
+        supervisorRelayActive = false;
         latestRequestedTargetSessionId = null;
         currentLeaseId = null;
         currentLeaseExpiresAtMs = null;
@@ -379,7 +389,7 @@ export function isVoiceSessionStarted(): boolean {
 }
 
 export function getVoiceSession(): VoiceSession | null {
-    return voiceSession;
+    return supervisorRelayActive ? null : voiceSession;
 }
 
 export function getCurrentRealtimeControlSessionId(): string | null {

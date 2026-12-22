@@ -227,6 +227,23 @@ describe('Realtime voice modes', () => {
     globalThis.fetch = originalFetch;
   });
 
+  it('excludes scoped calls from ambient updates, voice bindings and background audio', async () => {
+    const { registerVoiceSession, startRealtimeSession, getVoiceSession, stopRealtimeSession } = await import('./RealtimeSession');
+    const { session, startSession } = makeVoiceSession('conv');
+    registerVoiceSession(session);
+    state.settings.voice.adapters.realtime_elevenlabs.billingMode = 'byo';
+    state.settings.voice.adapters.realtime_elevenlabs.byo = { agentId: 'agent', apiKey: { value: 'test' } };
+    fetchElevenLabsConversationTokenByo.mockResolvedValue('token');
+    const supervisorRelay = async () => 'ok';
+    await startRealtimeSession('supervisor', 'relay', { supervisorRelay });
+    expect(startSession).toHaveBeenCalledWith(expect.objectContaining({ supervisorRelay }));
+    expect(getVoiceSession()).toBeNull();
+    expect(ensureVoiceBinding).not.toHaveBeenCalled();
+    expect(setAudioModeAsync).not.toHaveBeenCalled();
+    await stopRealtimeSession();
+    expect(getVoiceSession()).toBe(session);
+  });
+
   describe('provider selection', () => {
     it('does nothing when voice provider is off', async () => {
       state.settings.voice.providerId = 'off';

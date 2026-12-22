@@ -81,6 +81,9 @@ test.describe('session workbench in the real app', () => {
                 method: 'POST', headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ tag, metadata: JSON.stringify({ v: 1, name: `Workbench session ${index + 1}`,
                     path: `/tmp/workbench-project-${index % 2}`, machineId: machineIds[index % 2], flavor: 'claude',
+                    ...(index % 2 === 0 ? { sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: Date.now(), items: [
+                        { id: 'test', title: 'Verify output', origin: 'vendor', kind: 'task', status: 'complete', updatedAt: Date.now() },
+                    ] } } : {}),
                     ...(index === 3 ? { supervisionSessionV1: true, homeDir: '/tmp', name: longTitle } : {}) }),
                     agentState: null, dataEncryptionKey: null, encryptionMode: 'plain' }), timeoutMs: 20_000,
             });
@@ -173,6 +176,37 @@ test.describe('session workbench in the real app', () => {
         } catch (error) {
             throw appendBrowserDiagnostics(error, diagnostics());
         }
+    });
+
+    test('reviews scoped projects separately from checklist progress and drills into the right sessions', async ({ page }) => {
+        test.setTimeout(240_000);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await gotoDomContentLoadedWithRetries(page, baseUrl, 180_000);
+        await waitForInitialAppUi({ page, timeoutMs: 120_000 });
+        await gotoDomContentLoadedWithRetries(page, `${baseUrl}/session/workbench?happier_hmr=0`, 120_000);
+        await expect(page.getByTestId('session-workbench')).toBeVisible({ timeout: 60_000 });
+        await page.getByTestId('workbench.projects').click({ timeout: 10_000 });
+        const groups = page.getByTestId('workbench.project');
+        await expect(groups).toHaveCount(2, { timeout: 30_000 });
+        const complete = groups.filter({ hasText: 'workbench-project-0' });
+        await expect(complete).toContainText('100%');
+        await expect(complete).toContainText('2/2');
+        await expect(groups.filter({ hasText: 'workbench-project-1' })).toContainText('1/1', { timeout: 10_000 });
+        const review = complete.getByTestId('project-review');
+        await review.click();
+        await page.getByTestId('web-modal-cancel').click();
+        await review.click();
+        await page.getByTestId('web-modal-confirm').click();
+        await expect(complete.getByTestId('project-reopen')).toBeVisible();
+        await page.screenshot({ path: join(suiteDir, 'project-review.png') });
+        await page.reload();
+        await page.getByTestId('workbench.projects').click({ timeout: 60_000 });
+        await complete.getByTestId('project-reopen').click();
+        await page.getByTestId('web-modal-confirm').click();
+        await expect(review).toBeVisible();
+        await complete.getByTestId('project-open').click();
+        await expect(page.getByTestId('workbench.clear-project')).toContainText('workbench-project-0');
+        await expect(page.locator('[data-testid^="workbench.card."]')).toHaveCount(2);
     });
 
     test('keeps a narrow workbench readable and preserves its draft after full chat', async ({ page }) => {
@@ -371,6 +405,57 @@ test.describe('session workbench in the real app', () => {
         } finally {
             await page.close();
         }
+    });
+
+    test('previews a cross-machine follow-up and only posts to selected sessions', async ({ page }) => {
+        test.setTimeout(180_000);
+        if (!server) throw new Error('Missing workbench Relay');
+        const relay = server.baseUrl;
+        const hosts = machineIds.map(id => createMachineScopedSocketCollector(relay, token, id));
+        try {
+            await page.setViewportSize({ width: 1500, height: 1750 });
+            await gotoDomContentLoadedWithRetries(page, baseUrl, 180_000);
+            await waitForInitialAppUi({ page, timeoutMs: 120_000 });
+            await gotoDomContentLoadedWithRetries(page, `${baseUrl}/session/workbench?happier_hmr=0`, 120_000);
+            await expect(page.getByTestId('workbench.supervisor-voice.settings')).toBeVisible({ timeout: 60_000 });
+            await expect(page.getByTestId('workbench-dispatch')).toHaveCount(0);
+            for (const [index, host] of hosts.entries()) {
+                host.connect();
+                await waitFor(async () => host.isConnected(), { timeoutMs: 20_000, context: 'connect dispatch machine' });
+                host.emit('machine-alive', { machineId: machineIds[index], time: Date.now() });
+            }
+            const draft = page.locator(`[data-testid^="workbench.card."][data-testid$=":${sessionIds[0]}"] textarea`);
+            await draft.fill('Unsent private draft');
+            await draft.blur();
+            const sent: string[] = [];
+            const message = `Check output ${randomUUID()}`;
+            page.on('response', response => {
+                const request = response.request();
+                if (response.ok() && request.method() === 'POST' && request.postData()?.includes(message)) sent.push(request.url());
+            });
+            for (const id of sessionIds.slice(0, 2)) await page.getByTestId(`session-list-selection-checkbox-${id}`).click();
+            await page.getByTestId('workbench-dispatch').click();
+            await page.getByTestId('dispatch-message').fill(message);
+            await page.getByTestId('dispatch-preview').click();
+            for (const id of machineIds) await expect(page.getByRole('dialog')).toContainText(id);
+            await page.getByTestId('dispatch-edit').click();
+            await expect(page.getByTestId('dispatch-message')).toHaveValue(message);
+            expect(sent).toEqual([]);
+            await page.getByTestId('dispatch-preview').click();
+            await page.screenshot({ path: join(suiteDir, 'dispatch.png') });
+            await page.getByTestId('dispatch-confirm').click();
+            for (const id of sessionIds.slice(0, 2)) {
+                // The fixture publishes presence only. No provider consumes the Relay's pending queue.
+                await expect.poll(() => sent.filter(url => url.includes(`/sessions/${id}/`)), { timeout: 20_000 }).toHaveLength(1);
+                const endpoint = sent.find(url => url.includes(`/sessions/${id}/`))!;
+                const receipt = endpoint.includes('/pending') ? 'unconfirmed' : 'delivered';
+                await expect(page.getByTestId(`dispatch-${id}-${receipt}`)).toBeVisible();
+            }
+            expect(sent).toHaveLength(2);
+            await expect(draft).toHaveValue('Unsent private draft');
+            await page.keyboard.press('Escape');
+            await draft.fill('');
+        } finally { for (const host of hosts) host.close(); }
     });
 
     test('renders three equal-height cards with independent inputs and scrollable details', async ({ page }, testInfo) => {

@@ -17,6 +17,7 @@ import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 import { hostIssue } from '@/sync/domains/machines/supervisionHostIssue';
+import { dispatchAccessIssue } from './workbenchDispatchFlow';
 import { runWorkbenchTakeover, targetAccessIssue, targetIssue, type TakeoverAction, type TakeoverNotice } from './workbenchTakeoverFlow';
 
 const styles = StyleSheet.create(theme => ({
@@ -166,7 +167,9 @@ export function WorkbenchTargetActions({ row, presented, displayedIssue, childre
     const denied = typeof host === 'string' ? host : targetIssue(session, host, context.scope);
     // A stopped target can be checked even if this runner cannot resume it.
     const inspectionOnly = denied && host === true && session.machineId === id && !targetAccessIssue(session, true, context.scope);
-    const selectable = !denied || inspectionOnly;
+    // Text follow-ups don't grant control or require a managed machine to be the supervisor host.
+    const selectable = !denied || inspectionOnly || ((typeof host === 'boolean' || host === 'supervision.selectHost')
+        && !dispatchAccessIssue(session, host !== false, context.scope));
     const { busy, run } = context;
     const selection = selectable ? <View testID={`workbench-select-${sessionId}`} pointerEvents={busy ? 'none' : 'auto'}>
         <SessionListSelectionCheckbox emphasized sessionId={sessionId} selectionKey={row.key} style={styles.selection}

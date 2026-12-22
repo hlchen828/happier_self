@@ -284,6 +284,17 @@ describe('RealtimeVoiceSession.web', () => {
     expect(getUserMedia).not.toHaveBeenCalled();
   });
 
+  it('isolates supervisor tools and keeps their messages out of the global transcript', async () => {
+    configureModules({});
+    const session = await mountSessionComponent();
+    const relay = vi.fn(async () => 'ok');
+    await session!.startSession({ sessionId: 'private-session', token: 'token', supervisorRelay: relay });
+    expect(Object.keys(lastStartSessionOptions.clientTools)).toEqual(['sendSessionMessage']);
+    expect(lastStartSessionOptions.dynamicVariables.sessionId).not.toBe('private-session');
+    lastStartSessionOptions.onMessage({ source: 'user', message: 'private' });
+    expect(appendRealtimeVoiceTranscriptEvent).not.toHaveBeenCalled();
+  });
+
   it('starts through the current ElevenLabs Conversation API with mapped language and initial context', async () => {
     const { conversation, getElevenLabsCodeFromPreference } = configureModules({
       globalLanguagePreference: 'fr-pref',

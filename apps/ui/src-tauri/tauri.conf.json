@@ -72,7 +72,7 @@
     ],
     "macOS": {
       "minimumSystemVersion": "13.0",
-      "entitlements": "../../../scripts/pipeline/release/bun-standalone.entitlements.plist",
+      "entitlements": "./Entitlements.plist",
       "dmg": {
         "background": "./dmg/dmg-background.png",
         "windowSize": {

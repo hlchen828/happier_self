@@ -13,9 +13,21 @@ export type VoiceSessionSnapshot = Readonly<{
   errorMessage?: string;
 }>;
 
+/** Captured for the lifetime of a foreground, non-retargetable supervisor call. */
+export type SupervisorVoiceScope = Readonly<{
+  sessionId: string;
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+  verify: () => Promise<boolean>;
+}>;
+
+export function isVoiceScopeCurrent(scope?: SupervisorVoiceScope): boolean {
+  return !scope || (!scope.signal.aborted && scope.isCurrent());
+}
+
 export type VoiceAdapterController = Readonly<{
   id: VoiceAdapterId;
-  start: (opts: Readonly<{ sessionId: string; initialContext?: string }>) => Promise<void>;
+  start: (opts: Readonly<{ sessionId: string; initialContext?: string; supervisor?: SupervisorVoiceScope }>) => Promise<void>;
   stop: (opts: Readonly<{ sessionId: string }>) => Promise<void>;
   toggle: (opts: Readonly<{ sessionId: string }>) => Promise<void>;
   interrupt: (opts: Readonly<{ sessionId: string }>) => Promise<void>;

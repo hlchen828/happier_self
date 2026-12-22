@@ -20,6 +20,10 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 import { WorkbenchBatchControls, WorkbenchTakeoverProvider } from './WorkbenchTakeover';
 import { WorkbenchInspection } from './WorkbenchInspection';
+import type { WorkbenchProject } from '@/sync/domains/session/listing/workbenchProjects';
+import { WorkbenchProjects } from './WorkbenchProjects';
+import { WorkbenchSupervisorVoice } from './WorkbenchSupervisorVoice';
+import { WorkbenchDispatch } from './WorkbenchDispatch';
 import { SessionWorkbenchCard } from './SessionWorkbenchCard';
 
 const styles = StyleSheet.create((theme) => ({
@@ -68,6 +72,7 @@ function SessionWorkbenchContent(props: Readonly<{ scope: ServerAccountScope }>)
     const columns = wide ? preferredColumns : 1;
     const rows = React.useMemo(() => buildSessionWorkbenchViewData({ state, serverId: props.scope.serverId,
         runtime: supervisionRuntime.state, ignored, includeHistory: true }), [props.scope.serverId, state, supervisionRuntime.state, ignored]);
+    const [projects, setProjects] = React.useState(false);
     const [filter, setFilter] = React.useState<WorkbenchFilter>('all');
     const [location, setLocation] = React.useState<{ kind: 'project' | 'machine'; key: string; label: string } | null>(null);
     // Keep a resumed card reachable until the next filter choice, without inflating the count.
@@ -78,6 +83,11 @@ function SessionWorkbenchContent(props: Readonly<{ scope: ServerAccountScope }>)
         setResuming(undefined);
         setLocation({ kind, key, label });
     }, []);
+    const openProject = React.useCallback((project: WorkbenchProject, history: boolean) => {
+        setFilter(history ? 'history' : 'all');
+        filterByLocation('project', project.projectKey, project.path);
+        setProjects(false);
+    }, [filterByLocation]);
     const selection = React.useMemo(() => selectWorkbenchRows(rows, filter, location?.kind === 'project' ? location.key : null,
         focusedKey, resuming, location?.kind === 'machine' ? location.key : undefined), [rows, filter, location, focusedKey, resuming]);
     const previousRows = React.useRef<readonly SessionWorkbenchDisplayItem[]>([]);
@@ -139,7 +149,7 @@ function SessionWorkbenchContent(props: Readonly<{ scope: ServerAccountScope }>)
                 {t('supervision.title')} · {supervisionRuntime.failureHintKey ? `${runtimeLabel} · ${t(supervisionRuntime.failureHintKey)}` : runtimeLabel}
             </Text>
             <Pressable style={styles.control} onPress={openSettings} accessibilityRole="button"><Text style={styles.link}>{t('sessionWorkbench.supervisionSettings')}</Text></Pressable>
-            {wide ? <View style={styles.controls}>
+            {wide && !projects ? <View style={styles.controls}>
                 <Text style={styles.subtitle}>{t('sessionWorkbench.columns')}</Text>
                 {COLUMN_OPTIONS.map((count) => <Pressable
                     key={count}
@@ -153,8 +163,16 @@ function SessionWorkbenchContent(props: Readonly<{ scope: ServerAccountScope }>)
             </View> : null}
         </View>
         <ScrollView horizontal style={styles.filters} contentContainerStyle={styles.filtersContent} keyboardShouldPersistTaps="handled">
-            <WorkbenchInspection runtime={supervisionRuntime} rows={selection.matches} />
-            <WorkbenchBatchControls />
+            <Pressable testID="workbench.projects" accessibilityRole="button" style={[styles.control, projects && styles.selected]}
+                onPress={() => { Keyboard.dismiss(); setFocusedKey(null); setProjects(value => !value); }}>
+                <Text style={styles.link}>{t(projects ? 'sessionWorkbench.projects.sessions' : 'sessionWorkbench.projects.title')}</Text>
+            </Pressable>
+            <WorkbenchSupervisorVoice runtime={supervisionRuntime} scope={props.scope} />
+            {!projects && <>
+                <WorkbenchDispatch scope={props.scope} rows={selection.matches} runtime={supervisionRuntime} />
+                <WorkbenchInspection runtime={supervisionRuntime} rows={selection.matches} />
+                <WorkbenchBatchControls />
+            </>}
             {supervisorId && supervisionRuntime.status === 'running' && <Pressable testID="workbench.supervision-chat"
                 style={styles.control} accessibilityRole="button" onPress={() => navigateToSession(supervisorId, { serverId: props.scope.serverId })}>
                 <Text style={styles.link}>{t('supervision.openChat')}</Text>
@@ -163,6 +181,7 @@ function SessionWorkbenchContent(props: Readonly<{ scope: ServerAccountScope }>)
                 <Text style={styles.link}>{t('supervision.refresh')}</Text>
             </Pressable>
         </ScrollView>
+        {projects ? <WorkbenchProjects rows={rows} scope={props.scope} supervisorId={supervisorId} open={openProject} /> : <>
         <ScrollView horizontal style={styles.filters} contentContainerStyle={styles.filtersContent} keyboardShouldPersistTaps="handled">
             {location ? <Pressable testID={`workbench.clear-${location.kind}`} style={styles.control} accessibilityRole="button"
                 accessibilityLabel={`${t('common.clearSearch')}: ${location.label}`} onPress={() => { setResuming(undefined); setLocation(null); }}>
@@ -193,6 +212,7 @@ function SessionWorkbenchContent(props: Readonly<{ scope: ServerAccountScope }>)
             onEndReached={loadMore}
             ListEmptyComponent={<View style={styles.empty}><Text testID={filtered ? 'workbench.filtered-empty' : undefined} style={styles.subtitle}>{filtered ? t('common.noMatches') : t('sessionWorkbench.empty')}</Text></View>}
         />
+        </>}
     </View>
     </WorkbenchTakeoverProvider>;
 }

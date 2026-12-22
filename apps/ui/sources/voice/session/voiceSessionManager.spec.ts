@@ -69,6 +69,25 @@ describe('voiceSessionManager (core)', () => {
     });
   });
 
+  it('keeps supervisor calls exclusive, including across provider changes and stale cleanups', async () => {
+    const direct = makeAdapter('local_direct');
+    const other = makeAdapter('local_conversation');
+    let adapter = direct;
+    const manager = createVoiceSessionManager({ resolveActiveAdapterId: () => adapter.controller.id,
+      getAdapter: id => id === direct.controller.id ? direct.controller : other.controller });
+    const supervisor = { sessionId: 'verified', signal: new AbortController().signal, isCurrent: () => true, verify: async () => true };
+    expect(await manager.startSupervisor(supervisor)).toBe(true);
+    adapter = other;
+    await manager.toggle('unrelated');
+    expect(other.started).toBe(false);
+    await manager.stopSupervisor(supervisor);
+    expect(direct.controller.getSnapshot().status).toBe('disconnected');
+    await manager.toggle('unrelated');
+    expect(await manager.startSupervisor(supervisor)).toBe(false);
+    await manager.stopSupervisor(supervisor);
+    expect(manager.getSnapshot()).toMatchObject({ status: 'connected', sessionId: 'unrelated' });
+  });
+
   it('starts the active adapter when toggled from disconnected', async () => {
     const a = makeAdapter('test_adapter' as VoiceAdapterId);
     const mgr = createVoiceSessionManager({

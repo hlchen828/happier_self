@@ -55,9 +55,10 @@ export function createLocalDirectVoiceAdapter(): VoiceAdapterController {
     await toggleLocalVoiceTurn(opts.sessionId);
   };
 
-  const start = async (opts: Readonly<{ sessionId: string; initialContext?: string }>) => {
+  const start: VoiceAdapterController['start'] = async (opts) => {
     const snap = getSnapshot();
     if (snap.status !== 'disconnected') return;
+    if (opts.supervisor) return toggleLocalVoiceTurn(opts.sessionId, opts.supervisor);
     await toggle({ sessionId: opts.sessionId });
   };
 

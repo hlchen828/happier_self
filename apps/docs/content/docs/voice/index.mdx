@@ -104,6 +104,30 @@ For local voice agent mode, start location depends on **where** you launch voice
 
 This gives you a neutral default for global voice use, while still letting session-started voice work directly against the current project when you want that behavior.
 
+### Talk to the supervisor
+
+In the custom development build, enable Voice in Features, allow microphone
+access and start the supervisor in the [session workbench](/organize/session-organization#session-workbench).
+For a direct conversation, choose Local voice, **Direct to session** and
+**Auto-speak replies**. Set your preferred language and configure speech
+recognition and playback. Choose **Talk to supervisor** and confirm. The
+transcript goes to the current supervisor and playback waits for its final
+reply. You can interrupt playback, speak again or stop. Device and supported
+local neural recognition also offer hands-free turns. The speech services you
+configure may receive your audio or reply text.
+
+With a configured ElevenLabs agent or an enabled hosted plan, **Via ElevenLabs
+assistant** uses a separate realtime assistant. ElevenLabs receives audio and
+supervisor replies. The assistant can relay messages to the supervisor. Check
+the confirmation before sharing private information. Leaving the workbench
+or moving it into the background ends the call.
+
+For spoken status counts, use Local voice with device speech output and turn
+on **Announce changes on device** in **Projects**. While that view is open,
+changes such as blocks, failures and requests for review can be read aloud
+when voice is idle. The announcement omits paths, titles and chat text.
+Leaving the view turns announcements off.
+
 ## Happier Voice
 
 **Happier Voice** is the managed realtime option.
